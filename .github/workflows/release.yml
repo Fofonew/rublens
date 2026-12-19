@@ -1,0 +1,101 @@
+name: Release
+
+# Build de Rublens pour Windows.
+# - Tag `v*` (ex. `git tag v0.2.0 && git push --tags`, version identique à Cargo.toml) : tests, build,
+#   puis release GitHub avec `rublens.exe` et `latest.json`, que l'application lit pour proposer
+#   la mise à jour (taille et empreinte SHA-256 vérifiées avant de l'installer).
+# - Lancement manuel (onglet Actions) : build seul, binaires en artefacts du workflow.
+#
+# La release paraît dans ce dépôt (public) : l'application y lit latest.json. Runner GitHub, gratuit pour
+# un dépôt public.
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+  RELEASE_REPO: ${{ github.repository }}
+
+jobs:
+  build:
+    name: Build Windows x64
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release
+
+      - name: Le tag correspond à la version
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: |
+          v=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
+          if [ "v$v" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::le tag $GITHUB_REF_NAME ne correspond pas à la version $v de Cargo.toml"
+            exit 1
+          fi
+
+      # Prix embarqués à jour (repli hors ligne au premier lancement). En cas d'échec réseau,
+      # le snapshot du dépôt est gardé.
+      - name: Snapshot des prix
+        continue-on-error: true
+        run: cargo run -p ts-bench --release -- snapshot
+
+      - run: cargo test --workspace
+
+      - run: cargo build --release -p rublens
+
+      - name: Exécutable et manifeste
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tag = $env:GITHUB_REF_NAME
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item target/release/rublens.exe dist/rublens.exe
+          $file = Get-Item dist/rublens.exe
+          $hash = (Get-FileHash $file.FullName -Algorithm SHA256).Hash.ToLower()
+          $base = "https://github.com/$env:RELEASE_REPO/releases"
+          $manifest = [ordered]@{
+            version  = $version
+            notes    = "Rublens v$version"
+            pub_date = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+            url      = "$base/download/v$version/rublens.exe"
+            size     = $file.Length
+            sha256   = $hash
+            page     = "$base/tag/v$version"
+          }
+          $json = $manifest | ConvertTo-Json
+          [System.IO.File]::WriteAllText("$PWD/dist/latest.json", $json, (New-Object System.Text.UTF8Encoding $false))
+          Get-Content dist/latest.json
+
+      - name: Artefacts du workflow
+        uses: actions/upload-artifact@v4
+        with:
+          name: rublens-windows-x64
+          path: dist/*
+          if-no-files-found: error
+
+      - name: Release GitHub
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          target_commitish: ${{ github.sha }}
+          draft: false
+          make_latest: true
+          name: Rublens ${{ github.ref_name }}
+          files: dist/*
+          body: |
+            `rublens.exe` : un seul fichier, sans installation. Jeu en « Fenêtré sans bordure ».
+
+            L'exécutable n'est pas signé : SmartScreen → « Informations complémentaires » → « Exécuter quand même ».
+            Les versions installées proposent la mise à jour depuis le menu de l'icône ₽.

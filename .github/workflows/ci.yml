@@ -1,0 +1,36 @@
+name: CI
+
+# Tout le projet cible Windows (Win32, Direct2D, OCR de Windows) : un seul job Windows.
+# Dépôt public : runners GitHub gratuits. Pas de runner auto-hébergé, car une pull request venue d'un
+# fork exécuterait son code sur la machine du runner.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    name: Windows (format, clippy, tests)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      # Les tests OCR sont ignorés si aucun module OCR Windows n'est installé sur la machine.
+      - run: cargo test --workspace
