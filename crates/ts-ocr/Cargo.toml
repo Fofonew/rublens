@@ -1,0 +1,16 @@
+[package]
+name = "ts-ocr"
+description = "Lecture de texte (OCR) : préparation des images et moteurs interchangeables (Windows.Media.Ocr d'abord)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+ts-platform.workspace = true
+ts-capture.workspace = true
+thiserror.workspace = true
+
+[target.'cfg(windows)'.dependencies.windows]
+workspace = true
+features = ["Foundation", "Foundation_Collections", "Globalization", "Graphics_Imaging", "Media_Ocr", "Storage_Streams"]

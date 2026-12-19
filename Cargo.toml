@@ -1,0 +1,74 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/ts-core",
+    "crates/ts-config",
+    "crates/ts-platform",
+    "crates/ts-capture",
+    "crates/ts-input",
+    "crates/ts-data",
+    "crates/ts-vision",
+    "crates/ts-ocr",
+    "crates/ts-scan",
+    "crates/ts-overlay",
+    "crates/ts-update",
+    "apps/rublens",
+    "apps/ts-collector",
+    "apps/ts-bench",
+]
+
+[workspace.package]
+version = "0.1.0"
+repository = "https://github.com/Fofonew/rublens"
+edition = "2024"
+license = "MIT"
+publish = false
+rust-version = "1.95"
+
+[workspace.dependencies]
+# Internes
+ts-core = { path = "crates/ts-core" }
+ts-config = { path = "crates/ts-config" }
+ts-platform = { path = "crates/ts-platform" }
+ts-capture = { path = "crates/ts-capture" }
+ts-vision = { path = "crates/ts-vision" }
+ts-ocr = { path = "crates/ts-ocr" }
+ts-scan = { path = "crates/ts-scan" }
+ts-overlay = { path = "crates/ts-overlay" }
+ts-input = { path = "crates/ts-input" }
+ts-data = { path = "crates/ts-data" }
+ts-update = { path = "crates/ts-update" }
+
+# Externes
+anyhow = "1.0"
+arc-swap = "1.9"
+clap = { version = "4.6", features = ["derive"] }
+crossbeam-channel = "0.5"
+directories = "6.0"
+# Fenêtre de réglages uniquement (processus à part) : rendu OpenGL, sans
+# accessibilité ni Wayland/X11.
+eframe = { version = "0.38", default-features = false, features = ["glow", "default_fonts"] }
+flate2 = "1"
+png = "0.18"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+thiserror = "2.0"
+toml = "1.2"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std", "ansi"] }
+unicode-normalization = "0.1"
+ureq = { version = "3.6", default-features = false, features = ["native-tls", "gzip"] }
+windows = "0.101"
+windows-numerics = "0.101"
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true
+opt-level = 3
+
+# Les dépendances restent optimisées même en debug : le parsing JSON et l'index
+# de recherche deviennent sinon 10-20x plus lents pendant le développement.
+[profile.dev.package."*"]
+opt-level = 2

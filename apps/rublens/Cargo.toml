@@ -1,0 +1,25 @@
+[package]
+name = "rublens"
+description = "Prix des objets d'Escape from Tarkov en surimpression : survolez un objet, appuyez sur une touche."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+ts-core.workspace = true
+ts-config.workspace = true
+ts-platform.workspace = true
+ts-capture.workspace = true
+ts-input.workspace = true
+ts-data.workspace = true
+ts-ocr.workspace = true
+ts-scan.workspace = true
+ts-overlay.workspace = true
+ts-update.workspace = true
+anyhow.workspace = true
+clap.workspace = true
+crossbeam-channel.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+eframe.workspace = true
