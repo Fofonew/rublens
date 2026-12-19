@@ -1,24 +1,24 @@
-//! Lecture des fichiers de réglages du jeu.
+//! Reading of the game's settings files.
 //!
-//! Le jeu enregistre ses réglages en JSON (malgré l'extension `.ini`) dans
-//! `%APPDATA%\Battlestate Games\Escape from Tarkov\Settings\` :
-//! - `Game.ini` → `"Language": "fr"` : **langue réelle du jeu** ;
+//! The game stores its settings as JSON (despite the `.ini` extension) in
+//! `%APPDATA%\Battlestate Games\Escape from Tarkov\Settings\`:
+//! - `Game.ini` → `"Language": "fr"`: **actual game language**;
 //! - `Graphics.ini` → `DisplaySettings.FullScreenMode`, `Resolution`, `Display`.
 //!
-//! Lecture seule et tolérante : si un fichier ou un champ manque (format
-//! modifié par un patch…), la valeur correspondante vaut `None` et l'appelant
-//! se rabat sur une autre source (réglage manuel, langue du système).
+//! Read-only and tolerant: if a file or a field is missing (format changed by
+//! a patch…), the matching value is `None` and the caller falls back to
+//! another source (manual setting, system language).
 
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 use ts_core::Locale;
 
-/// Mode d'affichage Unity (`UnityEngine.FullScreenMode`).
+/// Unity display mode (`UnityEngine.FullScreenMode`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub enum FullScreenMode {
-    /// Plein écran exclusif : **l'overlay ne peut pas s'afficher par-dessus**.
+    /// Exclusive fullscreen: **the overlay cannot show on top of it**.
     Exclusive,
-    /// Fenêtré sans bordure (recommandé).
+    /// Borderless windowed (recommended).
     Borderless,
     MaximizedWindow,
     Windowed,
@@ -35,7 +35,7 @@ impl FullScreenMode {
         }
     }
 
-    /// L'overlay peut-il s'afficher au-dessus du jeu dans ce mode ?
+    /// Can the overlay show on top of the game in this mode?
     pub fn overlay_compatible(self) -> bool {
         self != FullScreenMode::Exclusive
     }
@@ -43,23 +43,23 @@ impl FullScreenMode {
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct GameSettingsInfo {
-    /// Code de langue brut tel qu'écrit par le jeu.
+    /// Raw language code as written by the game.
     pub language_code: Option<String>,
     pub language: Option<Locale>,
     pub fullscreen_mode: Option<FullScreenMode>,
     pub resolution: Option<(u32, u32)>,
-    /// Indice de l'écran choisi dans le jeu.
+    /// Index of the monitor chosen in the game.
     pub display_index: Option<u32>,
 }
 
-/// Dossier des réglages du jeu.
+/// Folder of the game settings.
 pub fn settings_dir() -> Option<PathBuf> {
     let base = directories::BaseDirs::new()?;
-    // `config_dir` = %APPDATA% (Roaming) sous Windows.
+    // `config_dir` = %APPDATA% (Roaming) on Windows.
     Some(base.config_dir().join("Battlestate Games").join("Escape from Tarkov").join("Settings"))
 }
 
-/// Lit les réglages du jeu sur cette machine.
+/// Reads the game settings on this machine.
 pub fn read() -> GameSettingsInfo {
     match settings_dir() {
         Some(dir) => read_from(&dir),
@@ -67,7 +67,7 @@ pub fn read() -> GameSettingsInfo {
     }
 }
 
-/// Lit les réglages depuis un dossier donné (utile pour les tests).
+/// Reads the settings from a given folder (useful for tests).
 pub fn read_from(dir: &Path) -> GameSettingsInfo {
     let mut info = GameSettingsInfo::default();
     if let Some(game) = read_json(&dir.join("Game.ini")) {
@@ -85,7 +85,7 @@ fn read_json(path: &Path) -> Option<serde_json::Value> {
     match serde_json::from_str(text) {
         Ok(v) => Some(v),
         Err(e) => {
-            tracing::debug!("réglages du jeu illisibles ({}) : {e}", path.display());
+            tracing::debug!("unreadable game settings ({}): {e}", path.display());
             None
         }
     }

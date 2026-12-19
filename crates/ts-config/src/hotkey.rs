@@ -1,14 +1,14 @@
-//! Raccourcis clavier, écrits sous une forme lisible dans la configuration
+//! Keyboard shortcuts, written in a readable form in the configuration
 //! (`"F4"`, `"Ctrl+Shift+F9"`, `"Alt+Num5"`).
 //!
-//! Les touches sont stockées sous forme de code de touche virtuelle Windows
-//! (VK) : c'est un simple nombre, ce module ne dépend donc d'aucune API système.
+//! Keys are stored as Windows virtual key codes (VK): a plain number, so this
+//! module depends on no system API.
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::fmt;
 use std::str::FromStr;
 
-/// Modificateurs combinables.
+/// Combinable modifiers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct Modifiers(u8);
 
@@ -32,7 +32,7 @@ impl Modifiers {
     }
 }
 
-/// Une touche, identifiée par son code de touche virtuelle Windows.
+/// A key, identified by its Windows virtual key code.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Key(u16);
 
@@ -45,7 +45,7 @@ impl Key {
         self.0
     }
 
-    /// Boutons de souris : non gérés par `RegisterHotKey` (ils passeront par
+    /// Mouse buttons: not handled by `RegisterHotKey` (they will go through
     /// Raw Input).
     pub const fn is_mouse_button(self) -> bool {
         matches!(self.0, 0x01..=0x06)
@@ -54,20 +54,20 @@ impl Key {
     pub fn from_name(name: &str) -> Option<Key> {
         let n = name.trim();
         let upper = n.to_ascii_uppercase();
-        // Lettres et chiffres.
+        // Letters and digits.
         if upper.len() == 1 {
             let c = upper.as_bytes()[0];
             if c.is_ascii_uppercase() || c.is_ascii_digit() {
                 return Some(Key(u16::from(c)));
             }
         }
-        // F1 à F24.
+        // F1 to F24.
         if let Some(num) = upper.strip_prefix('F').and_then(|r| r.parse::<u16>().ok())
             && (1..=24).contains(&num)
         {
             return Some(Key(0x6F + num));
         }
-        // Pavé numérique Num0 à Num9.
+        // Numeric keypad Num0 to Num9.
         if let Some(num) = upper.strip_prefix("NUM").and_then(|r| r.parse::<u16>().ok())
             && num <= 9
         {
@@ -88,7 +88,7 @@ impl Key {
     }
 }
 
-/// Touches nommées : (alias acceptés, le premier sert à l'affichage ; code VK).
+/// Named keys: (accepted aliases, the first one is used for display; VK code).
 const NAMED_KEYS: &[(&[&str], u16)] = &[
     (&["Backspace"], 0x08),
     (&["Tab"], 0x09),
@@ -132,7 +132,7 @@ const NAMED_KEYS: &[(&[&str], u16)] = &[
     (&["MouseX2", "XButton2"], 0x06),
 ];
 
-/// Un raccourci : modificateurs + touche.
+/// A hotkey: modifiers + key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Hotkey {
     pub modifiers: Modifiers,
@@ -144,12 +144,12 @@ impl Hotkey {
         Hotkey { modifiers, key }
     }
 
-    /// Analyse un raccourci écrit en dur dans le code (valeurs par défaut).
+    /// Parses a hotkey hard-coded in the code (default values).
     ///
     /// # Panics
-    /// Si le texte est invalide : c'est une erreur de programmation.
+    /// If the text is invalid: this is a programming error.
     pub fn must(s: &str) -> Hotkey {
-        s.parse().unwrap_or_else(|e| panic!("raccourci par défaut invalide « {s} » : {e}"))
+        s.parse().unwrap_or_else(|e| panic!("invalid default hotkey \"{s}\": {e}"))
     }
 }
 
@@ -164,10 +164,10 @@ pub enum HotkeyParseError {
 impl fmt::Display for HotkeyParseError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            HotkeyParseError::Empty => f.write_str("raccourci vide"),
-            HotkeyParseError::UnknownKey(k) => write!(f, "touche inconnue « {k} »"),
-            HotkeyParseError::UnknownModifier(m) => write!(f, "modificateur inconnu « {m} » (Ctrl, Alt, Shift, Win)"),
-            HotkeyParseError::ModifierOnly => f.write_str("un raccourci ne peut pas être composé uniquement de modificateurs"),
+            HotkeyParseError::Empty => f.write_str("empty hotkey"),
+            HotkeyParseError::UnknownKey(k) => write!(f, "unknown key \"{k}\""),
+            HotkeyParseError::UnknownModifier(m) => write!(f, "unknown modifier \"{m}\" (Ctrl, Alt, Shift, Win)"),
+            HotkeyParseError::ModifierOnly => f.write_str("a hotkey cannot be made of modifiers only"),
         }
     }
 }
@@ -192,10 +192,10 @@ impl FromStr for Hotkey {
         if s.is_empty() {
             return Err(HotkeyParseError::Empty);
         }
-        // « Num+ » contient un « + » : on découpe sur les « + » non terminaux.
+        // "Num+" contains a "+": split on the non-final "+" signs.
         let (mods_part, key_part) = match s.rfind('+') {
             Some(i) if i + 1 == s.len() => {
-                // Se termine par « + » : la touche est « +… » (ex. « Ctrl+Num+ »).
+                // Ends with "+": the key is "...+" (e.g. "Ctrl+Num+").
                 match s[..i].rfind('+') {
                     Some(j) => (&s[..j], &s[j + 1..]),
                     None => ("", s),
@@ -258,7 +258,7 @@ mod tests {
         ] {
             let hk: Hotkey = input.parse().unwrap_or_else(|e| panic!("{input}: {e}"));
             assert_eq!(hk.to_string(), expected, "{input}");
-            // Aller-retour.
+            // Round trip.
             assert_eq!(hk.to_string().parse::<Hotkey>().unwrap(), hk);
         }
     }

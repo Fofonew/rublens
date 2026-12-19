@@ -1,39 +1,39 @@
-//! Infobulle de survol.
+//! Hover tooltip.
 //!
-//! En 1.3.5, l'infobulle est un rectangle à fond noir pur bordé d'un liseré gris
-//! d'un pixel, contenant le nom complet de l'objet en blanc. Elle est ancrée au
-//! curseur : en 1080p, son bord gauche est ~10 px à droite du curseur et son
-//! bord bas ~10 px au-dessus (hauteur ~40 px). Près des bords de l'écran, le
-//! jeu peut la décaler : on la cherche donc dans une zone autour du curseur,
-//! et on retient le candidat le plus proche de la position attendue.
+//! In 1.3.5, the tooltip is a pure black rectangle with a one-pixel grey
+//! border, holding the full item name in white. It is anchored to the cursor:
+//! in 1080p, its left edge is ~10 px right of the cursor and its bottom edge
+//! ~10 px above it (height ~40 px). Near the screen edges, the game may shift
+//! it: so we search an area around the cursor, and keep the candidate closest
+//! to the expected position.
 
 use crate::theme::UiTheme;
 use serde::Serialize;
 use ts_capture::Frame;
 use ts_platform::{Point, Rect};
 
-/// Infobulle trouvée.
+/// Tooltip found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct TooltipBox {
-    /// Cadre complet, liseré compris.
+    /// Whole frame, border included.
     pub rect: Rect,
-    /// Intérieur (zone du texte), liseré exclu.
+    /// Inside (text area), border excluded.
     pub text: Rect,
 }
 
-/// Décalage attendu du coin haut-gauche par rapport au curseur, en 1080p.
+/// Expected offset of the top-left corner from the cursor, in 1080p.
 const ANCHOR_DX: f32 = 10.0;
 const ANCHOR_DY: f32 = -49.0;
 
-/// Zone de recherche autour du curseur, en 1080p.
+/// Search area around the cursor, in 1080p.
 fn search_area(cursor: Point, scale: f32) -> Rect {
     let s = |v: f32| (v * scale).round() as i32;
     Rect::new(cursor.x - s(650.0), cursor.y - s(140.0), cursor.x + s(650.0), cursor.y + s(140.0))
 }
 
-/// Cherche l'infobulle près du curseur.
+/// Looks for the tooltip near the cursor.
 ///
-/// `scale` est l'échelle de l'interface (1.0 en 1080p, 1.333 en 1440p).
+/// `scale` is the interface scale (1.0 in 1080p, 1.333 in 1440p).
 pub fn find_tooltip(frame: &Frame, cursor: Point, scale: f32, theme: &UiTheme) -> Option<TooltipBox> {
     let area = frame.to_local(search_area(cursor, scale))?;
     let scale = scale.max(0.5);
@@ -55,7 +55,7 @@ pub fn find_tooltip(frame: &Frame, cursor: Point, scale: f32, theme: &UiTheme) -
             while x < x_end && theme.is_tooltip_border(frame.rgb(x, y)) {
                 x += 1;
             }
-            let x1 = x - 1; // dernier pixel du liseré haut
+            let x1 = x - 1; // last pixel of the top border
             if x1 - x0 + 1 < min_w {
                 continue;
             }
@@ -72,20 +72,20 @@ pub fn find_tooltip(frame: &Frame, cursor: Point, scale: f32, theme: &UiTheme) -
     best.map(|(_, b)| b)
 }
 
-/// Vérifie qu'un liseré haut `[x0, x1]` à la ligne `y` ferme bien un cadre
-/// noir ; renvoie le cadre en coordonnées locales.
+/// Checks that a top border `[x0, x1]` at row `y` does close a black frame;
+/// returns the frame in local coordinates.
 fn check_box(frame: &Frame, theme: &UiTheme, x0: u32, y: u32, x1: u32, min_h: u32, max_h: u32) -> Option<Rect> {
-    // Juste sous le liseré : la marge intérieure, noire.
+    // Just below the border: the inner margin, black.
     let inner = (x0 + 1..x1).filter(|&x| theme.is_tooltip_fill(frame.rgb(x, y + 1))).count() as u32;
     if inner * 10 < (x1 - x0 - 1) * 8 {
         return None;
     }
-    // Descente le long du bord gauche.
+    // Walk down the left edge.
     let mut y2 = y + 1;
     while y2 < frame.height && y2 - y <= max_h && theme.is_tooltip_border(frame.rgb(x0, y2)) {
         y2 += 1;
     }
-    let y2 = y2 - 1; // dernière ligne du liseré gauche = ligne du liseré bas
+    let y2 = y2 - 1; // last row of the left border = row of the bottom border
     if y2 - y + 1 < min_h || y2 - y > max_h {
         return None;
     }
@@ -101,7 +101,7 @@ mod tests {
 
     fn synthetic(w: u32, h: u32, boxes: &[Rect], theme: &UiTheme) -> Frame {
         let mut f = Frame { width: w, height: h, origin: Point::new(1000, 500), bgra: vec![0; (w * h * 4) as usize] };
-        // fond gris moyen
+        // mid-grey background
         for px in f.bgra.as_chunks_mut::<4>().0 {
             *px = [60, 60, 60, 255];
         }
@@ -121,7 +121,7 @@ mod tests {
     #[test]
     fn finds_synthetic_box_and_prefers_expected_anchor() {
         let t = UiTheme::default();
-        // Curseur local (100, 100) ; infobulle attendue en (110, 51).
+        // Local cursor (100, 100); tooltip expected at (110, 51).
         let near = Rect::new(110, 51, 300, 91);
         let far = Rect::new(400, 120, 600, 160);
         let f = synthetic(700, 200, &[far, near], &t);
@@ -134,7 +134,7 @@ mod tests {
     fn rejects_open_or_tiny_frames() {
         let t = UiTheme::default();
         let mut f = synthetic(400, 200, &[Rect::new(110, 51, 300, 91)], &t);
-        // On efface le liseré droit : cadre ouvert.
+        // Erase the right border: open frame.
         for y in 51..91u32 {
             let i = ((y * 400 + 299) * 4) as usize;
             f.bgra[i..i + 4].copy_from_slice(&[60, 60, 60, 255]);

@@ -1,12 +1,12 @@
-//! Mode DPI du processus.
+//! DPI mode of the process.
 //!
-//! À appeler au tout début de `main` : en mode « Per-Monitor V2 », toutes les
-//! API (curseur, fenêtres, écrans, capture) parlent en pixels physiques. Sans
-//! cela, Windows virtualise les coordonnées sur les écrans mis à l'échelle et
-//! les captures tombent à côté (cf. RatScanner #709, décalage en 4K).
+//! Call at the very start of `main`: in "Per-Monitor V2" mode, every API
+//! (cursor, windows, monitors, capture) works in physical pixels. Without it,
+//! Windows virtualizes coordinates on scaled monitors and captures miss their
+//! target (see RatScanner #709, offset in 4K).
 
-/// Active le mode DPI « Per-Monitor V2 ». Renvoie `false` si le mode était
-/// déjà fixé (par un manifeste par exemple), ce qui n'est pas une erreur.
+/// Enables the "Per-Monitor V2" DPI mode. Returns `false` if the mode was
+/// already set (by a manifest, for example), which is not an error.
 pub fn init_per_monitor_v2() -> bool {
     #[cfg(windows)]
     unsafe {

@@ -1,18 +1,18 @@
-//! Emplacements des fichiers de l'application.
+//! Application file locations.
 //!
-//! - **Mode installé** (par défaut) : configuration dans `%APPDATA%\Rublens`,
-//!   cache et journaux dans `%LOCALAPPDATA%\Rublens`.
-//! - **Mode portable** : si un fichier `portable.flag` se trouve à côté de
-//!   l'exécutable, ou si la variable d'environnement `TS_PORTABLE=1` est
-//!   définie, tout est rangé dans un dossier `data` à côté de l'exécutable.
+//! - **Installed mode** (default): configuration in `%APPDATA%\Rublens`,
+//!   cache and logs in `%LOCALAPPDATA%\Rublens`.
+//! - **Portable mode**: if a `portable.flag` file sits next to the
+//!   executable, or if the `TS_PORTABLE=1` environment variable is set,
+//!   everything goes into a `data` folder next to the executable.
 //!
-//! L'application s'appelait « Tarkov Scanner » : [`migrate_legacy`] reprend
-//! ses anciens dossiers au premier lancement.
+//! The application used to be called "Tarkov Scanner": [`migrate_legacy`]
+//! takes over its old folders on first launch.
 
 use std::path::{Path, PathBuf};
 
 const APP_DIR_NAME: &str = "Rublens";
-/// Nom des dossiers avant le renommage de l'application.
+/// Folder name before the application was renamed.
 const LEGACY_DIR_NAME: &str = "TarkovScanner";
 const PORTABLE_FLAG: &str = "portable.flag";
 
@@ -22,20 +22,30 @@ pub struct AppPaths {
     pub config_file: PathBuf,
     pub cache_dir: PathBuf,
     pub logs_dir: PathBuf,
-    /// Anciens dossiers repris par [`AppPaths::resolve`], pour le journal.
+    /// Old folders taken over by [`AppPaths::resolve`], for the log.
     pub migrated: Vec<Migration>,
 }
 
 impl AppPaths {
-    /// Détermine les emplacements selon le mode (installé ou portable). En
-    /// mode installé, reprend d'abord les dossiers de l'ancien nom.
+    /// Finds the locations for the mode (installed or portable), without
+    /// moving anything: for the tools (test bench, collector).
     pub fn resolve() -> std::io::Result<AppPaths> {
+        Self::resolve_inner(false)
+    }
+
+    /// Like [`AppPaths::resolve`], but first takes over the folders of the
+    /// old name in installed mode. Reserved for the application itself.
+    pub fn resolve_migrating() -> std::io::Result<AppPaths> {
+        Self::resolve_inner(true)
+    }
+
+    fn resolve_inner(migrate: bool) -> std::io::Result<AppPaths> {
         if let Some(dir) = portable_root() {
             return Ok(AppPaths::under(&dir.join("data"), true));
         }
-        let migrated = migrate_legacy();
+        let migrated = if migrate { migrate_legacy() } else { Vec::new() };
         let dirs = directories::ProjectDirs::from("", "", APP_DIR_NAME)
-            .ok_or_else(|| std::io::Error::other("impossible de déterminer le dossier utilisateur"))?;
+            .ok_or_else(|| std::io::Error::other("cannot determine the user folder"))?;
         Ok(AppPaths {
             portable: false,
             config_file: dirs.config_dir().join("config.toml"),
@@ -45,7 +55,7 @@ impl AppPaths {
         })
     }
 
-    /// Tous les fichiers sous une même racine (mode portable, tests).
+    /// All files under one root (portable mode, tests).
     pub fn under(root: &Path, portable: bool) -> AppPaths {
         AppPaths {
             portable,
@@ -56,7 +66,7 @@ impl AppPaths {
         }
     }
 
-    /// Crée les dossiers nécessaires.
+    /// Creates the needed folders.
     pub fn ensure_dirs(&self) -> std::io::Result<()> {
         if let Some(parent) = self.config_file.parent() {
             std::fs::create_dir_all(parent)?;
@@ -73,22 +83,22 @@ fn portable_root() -> Option<PathBuf> {
     (forced || exe_dir.join(PORTABLE_FLAG).is_file()).then_some(exe_dir)
 }
 
-/// Ce qu'a donné la reprise d'un ancien dossier.
+/// Outcome of taking over an old folder.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Migration {
-    /// Dossier déplacé tel quel.
+    /// Folder moved as is.
     Moved { from: PathBuf, to: PathBuf },
-    /// Déplacement impossible (fichiers ouverts par l'ancienne version) :
-    /// seule la configuration a été copiée, le cache se reconstruit.
+    /// Move impossible (files held open by the old version): only the
+    /// configuration was copied, the cache rebuilds itself.
     ConfigCopied { from: PathBuf, to: PathBuf, error: String },
-    /// Rien n'a pu être repris.
+    /// Nothing could be taken over.
     Failed { from: PathBuf, error: String },
 }
 
-/// Reprend les dossiers de l'ancien nom (`%APPDATA%\TarkovScanner`,
-/// `%LOCALAPPDATA%\TarkovScanner`) s'ils existent et que les nouveaux
-/// n'existent pas encore. Appelé par [`AppPaths::resolve`]. Ne fait jamais
-/// échouer le démarrage : le résultat sert au journal.
+/// Takes over the folders of the old name (`%APPDATA%\TarkovScanner`,
+/// `%LOCALAPPDATA%\TarkovScanner`) if they exist and the new ones do not exist
+/// yet. Called by [`AppPaths::resolve_migrating`]. Never makes startup fail:
+/// the result goes to the log.
 fn migrate_legacy() -> Vec<Migration> {
     let Some(base) = directories::BaseDirs::new() else { return Vec::new() };
     let mut roots = vec![base.config_dir().to_path_buf()];
@@ -98,8 +108,8 @@ fn migrate_legacy() -> Vec<Migration> {
     roots.iter().filter_map(|root| migrate_dir(&root.join(LEGACY_DIR_NAME), &root.join(APP_DIR_NAME))).collect()
 }
 
-/// Déplace `old` vers `new`. Si le déplacement échoue, copie au moins
-/// `config/config.toml`. `None` quand il n'y a rien à faire.
+/// Moves `old` to `new`. If the move fails, copies at least
+/// `config/config.toml`. `None` when there is nothing to do.
 fn migrate_dir(old: &Path, new: &Path) -> Option<Migration> {
     if !old.is_dir() || new.exists() {
         return None;
@@ -119,7 +129,7 @@ fn migrate_dir(old: &Path, new: &Path) -> Option<Migration> {
         .and_then(|()| std::fs::copy(old.join(&config), new.join(&config)));
     Some(match copied {
         Ok(_) => Migration::ConfigCopied { from: old.to_path_buf(), to: new.to_path_buf(), error },
-        Err(e) => Migration::Failed { from: old.to_path_buf(), error: format!("{error} ; copie : {e}") },
+        Err(e) => Migration::Failed { from: old.to_path_buf(), error: format!("{error}; copy: {e}") },
     })
 }
 
@@ -143,7 +153,7 @@ mod tests {
         assert_eq!(migrate_dir(&old, &new), Some(Migration::Moved { from: old.clone(), to: new.clone() }));
         assert_eq!(std::fs::read_to_string(new.join("config").join("config.toml")).unwrap(), "x = 1");
         assert!(!old.exists());
-        // Déjà fait, ou rien à reprendre : aucun effet.
+        // Already done, or nothing to take over: no effect.
         assert_eq!(migrate_dir(&old, &new), None);
         let _ = std::fs::remove_dir_all(&d);
     }

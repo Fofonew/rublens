@@ -1,15 +1,15 @@
-//! Mises à jour en arrière-plan : recherche (régulière ou demandée) et
-//! installation, toujours sur demande de l'utilisateur.
+//! Background updates: check (periodic or on request) and installation,
+//! always at the user's request.
 //!
-//! Le réseau et l'écriture du fichier se font sur un thread à part ; la boucle
-//! principale ne fait qu'envoyer des demandes et recevoir des événements.
+//! Network access and file writes run on a separate thread. The main loop only
+//! sends requests and receives events.
 
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use std::path::PathBuf;
 use std::time::Duration;
 use ts_update::{Manifest, Updater, Version};
 
-/// Version de l'exécutable en cours.
+/// Version of the running executable.
 pub const CURRENT: &str = env!("CARGO_PKG_VERSION");
 const TIMEOUT: Duration = Duration::from_secs(20);
 
@@ -26,13 +26,13 @@ pub enum Event {
     UpToDate {
         manual: bool,
     },
-    /// `not_found` : aucune release publiée à cette adresse.
+    /// `not_found`: no release published at this address.
     CheckFailed {
         manual: bool,
         error: String,
         not_found: bool,
     },
-    /// Nouvelle version en place : il reste à la lancer.
+    /// New version in place: it still has to be started.
     Installed {
         exe: PathBuf,
         version: String,
@@ -63,7 +63,7 @@ impl UpdateWorker {
             }
         });
         if let Err(e) = spawned {
-            tracing::warn!("mises à jour indisponibles : {e}");
+            tracing::warn!("updates unavailable: {e}");
         }
         UpdateWorker { requests, events }
     }
@@ -82,7 +82,7 @@ fn updater(url: &str) -> Result<Updater, ts_update::UpdateError> {
 }
 
 fn check(url: &str, manual: bool) -> Event {
-    let current: Version = CURRENT.parse().expect("version du paquet");
+    let current: Version = CURRENT.parse().expect("package version");
     match updater(url).and_then(|u| u.check(current)) {
         Ok(Some(manifest)) => Event::Available { manifest, manual },
         Ok(None) => Event::UpToDate { manual },
@@ -92,7 +92,7 @@ fn check(url: &str, manual: bool) -> Event {
 
 fn install(url: &str, manifest: &Manifest) -> Event {
     let run = || -> Result<PathBuf, String> {
-        let exe = std::env::current_exe().map_err(|e| format!("exécutable introuvable : {e}"))?;
+        let exe = std::env::current_exe().map_err(|e| format!("executable not found: {e}"))?;
         let staging = ts_update::staging_path(&exe);
         updater(url).and_then(|u| u.download(manifest, &staging)).map_err(|e| e.to_string())?;
         ts_update::replace_executable(&exe, &staging).map_err(|e| {

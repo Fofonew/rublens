@@ -1,10 +1,10 @@
-//! Chaîne complète sur des extraits de vraies captures (1440p, anglais).
+//! Full chain on crops of real captures (1440p, English).
 
 use std::path::PathBuf;
 use ts_capture::{CaptureError, Frame, ScreenCapturer};
 use ts_ocr::{OcrError, OcrLine, OcrOutput, TextRecognizer};
 use ts_platform::{Point, Rect};
-use ts_scan::{ScanContext, ScanError, ScanKind, ScanTimings, Scanner, ScannerConfig, Target};
+use ts_scan::{Located, ScanContext, ScanError, ScanKind, ScanTimings, Scanner, ScannerConfig, Target};
 
 const SCALE: f32 = 4.0 / 3.0;
 
@@ -13,7 +13,7 @@ fn fixture(name: &str) -> Frame {
     Frame::load_png(&path, Point::new(0, 0)).expect("fixture")
 }
 
-/// « Écran » figé : renvoie des découpes d'une image.
+/// Frozen "screen": returns crops of an image.
 struct StillScreen(Frame);
 
 impl ScreenCapturer for StillScreen {
@@ -26,7 +26,7 @@ impl ScreenCapturer for StillScreen {
     }
 }
 
-/// OCR factice : renvoie un texte fixe et mémorise la taille des images.
+/// Fake OCR: returns a fixed text and records the image sizes.
 struct FakeOcr {
     text: &'static str,
     seen: Vec<(u32, u32)>,
@@ -39,6 +39,23 @@ impl TextRecognizer for FakeOcr {
     fn recognize(&mut self, image: &Frame) -> Result<OcrOutput, OcrError> {
         self.seen.push((image.width, image.height));
         Ok(OcrOutput { lines: vec![OcrLine { text: self.text.into(), left: 0.0, top: 0.0, width: 1.0, height: 1.0 }] })
+    }
+}
+
+/// Fake OCR that returns its texts in turn, then nothing.
+struct SequenceOcr {
+    texts: Vec<&'static str>,
+    seen: Vec<(u32, u32)>,
+}
+
+impl TextRecognizer for SequenceOcr {
+    fn name(&self) -> String {
+        "sequence".into()
+    }
+    fn recognize(&mut self, image: &Frame) -> Result<OcrOutput, OcrError> {
+        self.seen.push((image.width, image.height));
+        let text = if self.texts.is_empty() { "" } else { self.texts.remove(0) };
+        Ok(OcrOutput { lines: vec![OcrLine { text: text.into(), left: 0.0, top: 0.0, width: 1.0, height: 1.0 }] })
     }
 }
 
@@ -95,12 +112,41 @@ fn nothing_on_screen() {
     assert!(matches!(err, ScanError::NothingFound), "{err}");
 }
 
-/// Avec le vrai moteur Windows (ignoré si aucun module OCR n'est installé).
+#[test]
+fn an_empty_short_name_read_is_tried_again_at_another_size() {
+    // Windows OCR returns nothing for some thin short names ("Alkali") at one
+    // size and reads them at another.
+    let frame = fixture("tooltip_salewa.png");
+    let cell = Located {
+        target: Target::Cell,
+        frame,
+        anchor: Rect::new(113, 52, 324, 105),
+        text_rect: Some(Rect::new(120, 58, 200, 72)),
+        clipped: false,
+        cells: Some((1, 2)),
+    };
+    let mut scanner = Scanner::new(SequenceOcr { texts: vec!["", "Alkali"], seen: vec![] }, ScannerConfig::default());
+    let r = scanner.read(&cell, &mut ScanTimings::default()).unwrap();
+    assert_eq!(r.text, "Alkali");
+
+    // Without the second size, the name stays unreadable.
+    let config = ScannerConfig { cell_retry: None, ..ScannerConfig::default() };
+    let mut scanner = Scanner::new(SequenceOcr { texts: vec!["", "Alkali"], seen: vec![] }, config);
+    let err = scanner.read(&cell, &mut ScanTimings::default()).unwrap_err();
+    assert!(matches!(err, ScanError::Unreadable), "{err}");
+
+    // Tooltips are read once.
+    let tooltip = Located { target: Target::Tooltip, ..cell };
+    let mut scanner = Scanner::new(SequenceOcr { texts: vec!["", "Salewa"], seen: vec![] }, ScannerConfig::default());
+    assert!(scanner.read(&tooltip, &mut ScanTimings::default()).is_err());
+}
+
+/// With the real Windows engine (skipped if no OCR pack is installed).
 #[cfg(windows)]
 #[test]
 fn real_ocr_reads_the_tooltip() {
     let Ok(choice) = ts_scan::open_ocr(ts_core::Locale::En) else {
-        eprintln!("aucun moteur OCR Windows : test ignoré");
+        eprintln!("no Windows OCR engine: test skipped");
         return;
     };
     let frame = fixture("tooltip_salewa.png");
@@ -108,5 +154,5 @@ fn real_ocr_reads_the_tooltip() {
     let mut screen = StillScreen(frame);
     let mut scanner = Scanner::new(choice.engine, ScannerConfig::default());
     let r = scanner.scan(&mut screen, &c, ScanKind::Hover, &mut ScanTimings::default()).unwrap();
-    assert!(r.text.to_lowercase().contains("salewa"), "lu : {}", r.text);
+    assert!(r.text.to_lowercase().contains("salewa"), "read: {}", r.text);
 }

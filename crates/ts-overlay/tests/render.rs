@@ -1,4 +1,4 @@
-//! Rendu hors écran (rien n'est affiché).
+//! Off-screen rendering (nothing is shown).
 #![cfg(windows)]
 
 use ts_overlay::{Accent, Card, Row, Style, Tone, render_preview};
@@ -18,7 +18,7 @@ fn sample() -> Card {
     }
 }
 
-/// Compose sur un fond sombre et enregistre l'image, pour inspection.
+/// Composites over a dark background and saves the image, for inspection.
 fn save(name: &str, w: u32, h: u32, bgra: &[u8]) {
     let out = ts_overlay::flatten(bgra, [27, 26, 24]);
     let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
@@ -30,9 +30,9 @@ fn save(name: &str, w: u32, h: u32, bgra: &[u8]) {
 fn card_renders_with_sane_size_and_opaque_text() {
     for scale in [1.0, 4.0 / 3.0, 2.0] {
         let (w, h, px) = render_preview(&sample(), &Style::default(), scale).unwrap();
-        assert!(w as f32 > 200.0 * scale && (w as f32) < 520.0 * scale, "largeur {w} à l'échelle {scale}");
-        assert!(h as f32 > 110.0 * scale && (h as f32) < 260.0 * scale, "hauteur {h} à l'échelle {scale}");
-        // Coins transparents (carte arrondie), centre opaque.
+        assert!(w as f32 > 200.0 * scale && (w as f32) < 520.0 * scale, "width {w} at scale {scale}");
+        assert!(h as f32 > 110.0 * scale && (h as f32) < 260.0 * scale, "height {h} at scale {scale}");
+        // Transparent corners (rounded card), opaque center.
         assert_eq!(px[3], 0);
         let mid = ((h / 2 * w + w / 2) * 4 + 3) as usize;
         assert!(px[mid] > 200);

@@ -1,6 +1,6 @@
 [package]
 name = "ts-update"
-description = "Mise à jour de l'application : manifeste latest.json des releases, téléchargement vérifié (SHA-256), remplacement de l'exécutable."
+description = "Application updates: latest.json release manifest, verified download (SHA-256), executable replacement."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

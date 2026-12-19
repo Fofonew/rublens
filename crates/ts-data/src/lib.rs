@@ -1,24 +1,25 @@
-//! Données de prix : récupération, cache et publication du catalogue.
+//! Price data: fetching, caching and publishing the catalogue.
 //!
-//! Reprend l'approche de RatScanner (dumps JSON statiques de json.tarkov.dev,
-//! fichiers de traduction séparés, cache disque, rafraîchissement en
-//! arrière-plan) en corrigeant ses défauts :
+//! Follows the RatScanner approach (static JSON dumps from json.tarkov.dev,
+//! separate translation files, disk cache, background refresh) and fixes its
+//! flaws:
 //!
-//! | RatScanner | Ici |
+//! | RatScanner | Here |
 //! |---|---|
-//! | prix rafraîchis toutes les heures | toutes les 5 min (réglable), **GET conditionnel ETag** (304 = quasi gratuit) |
-//! | crash au 1er lancement sans réseau | **snapshot embarqué** : on démarre toujours avec des données |
-//! | JSON de 17 Mo parsé en DOM | désérialisation en flux vers des structures réduites |
-//! | `GetItems()` copie tout à chaque appel | catalogue immuable partagé (`Arc`), publié d'un coup (`ArcSwap`) |
+//! | prices refreshed every hour | every 5 min (configurable), **conditional GET with ETag** (304 = almost free) |
+//! | crash on first launch without network | **embedded snapshot**: the app always starts with data |
+//! | 17 MB JSON parsed into a DOM | streaming deserialization into reduced structures |
+//! | `GetItems()` copies everything on each call | shared immutable catalogue (`Arc`), published in one step (`ArcSwap`) |
 //!
-//! Organisation :
-//! - [`resource`] : les 4 ressources (objets, marchands, et leurs traductions) ;
-//! - [`source`] : récupération HTTP (trait [`RemoteSource`], faux serveur en test) ;
-//! - [`cache`] / [`snapshot`] : stockage local, même format ;
-//! - [`loader`] : assemble un [`ts_core::Catalog`] à partir des ressources ;
-//! - [`service`] : thread de rafraîchissement et [`CatalogStore`] partagé.
+//! Layout:
+//! - [`resource`]: the 4 resources (items, traders, and their translations);
+//! - [`source`]: HTTP fetching ([`RemoteSource`] trait, fake server in tests);
+//! - [`cache`] / [`snapshot`]: local storage, same format;
+//! - [`loader`]: builds a [`ts_core::Catalog`] from the resources;
+//! - [`service`]: refresh thread and shared [`CatalogStore`].
 
 pub mod cache;
+pub mod icons;
 pub mod loader;
 mod raw;
 pub mod resource;
@@ -27,27 +28,28 @@ pub mod snapshot;
 pub mod source;
 
 pub use cache::DiskCache;
+pub use icons::{IconConfig, IconLookup, IconStore};
 pub use loader::{Loader, RefreshReport, ResourceOutcome};
 pub use resource::ResourceKey;
 pub use service::{CatalogStore, DataConfig, DataService, DataStatus};
 pub use source::{HttpSource, RemoteSource};
 
-/// Erreurs de la couche données.
+/// Errors of the data layer.
 #[derive(Debug, thiserror::Error)]
 pub enum DataError {
-    #[error("réseau : {0}")]
+    #[error("network: {0}")]
     Network(String),
-    #[error("réponse HTTP {status} pour {url}")]
+    #[error("HTTP response {status} for {url}")]
     Http { status: u16, url: String },
-    #[error("format inattendu pour {resource} : {message}")]
+    #[error("unexpected format for {resource}: {message}")]
     Parse { resource: String, message: String },
-    #[error("entrée/sortie : {0}")]
+    #[error("input/output: {0}")]
     Io(#[from] std::io::Error),
-    #[error("aucune donnée disponible pour {0}")]
+    #[error("no data available for {0}")]
     Missing(String),
 }
 
-/// User-Agent envoyé à tarkov.dev (aucune information personnelle).
+/// User-Agent sent to tarkov.dev (no personal information).
 pub fn default_user_agent() -> String {
     format!("Rublens/{}", env!("CARGO_PKG_VERSION"))
 }

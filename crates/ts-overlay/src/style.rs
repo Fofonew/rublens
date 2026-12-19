@@ -1,6 +1,6 @@
-//! Apparence de la carte.
+//! Appearance of the card.
 
-/// Couleur RVBA (composantes de 0 à 1).
+/// RGBA color (channels from 0 to 1).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Color {
     pub r: f32,
@@ -20,8 +20,8 @@ impl Color {
     }
 }
 
-/// Couleurs, inspirées de l'interface du jeu (fond noir, liseré gris,
-/// accent or).
+/// Colors, inspired by the game interface (black background, grey border,
+/// gold accent).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Palette {
     pub background: Color,
@@ -51,17 +51,17 @@ impl Default for Palette {
     }
 }
 
-/// Espacements.
+/// Spacing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Density {
     #[default]
     Comfortable,
-    /// Marges et interlignes réduits : carte plus petite à texte égal.
+    /// Reduced margins and line spacing: smaller card for the same text.
     Compact,
 }
 
 impl Density {
-    /// Facteur appliqué aux marges et aux espacements.
+    /// Factor applied to margins and spacing.
     pub fn spacing(self) -> f32 {
         match self {
             Density::Comfortable => 1.0,
@@ -72,9 +72,9 @@ impl Density {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Style {
-    /// Police (DirectWrite se replie sur la police système si absente).
+    /// Font (DirectWrite falls back to the system font if missing).
     pub font_family: String,
-    /// Opacité du fond (le texte reste opaque, pour rester lisible).
+    /// Background opacity (the text stays opaque, to stay readable).
     pub background_opacity: f32,
     pub density: Density,
     pub palette: Palette,

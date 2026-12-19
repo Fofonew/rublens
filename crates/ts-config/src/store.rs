@@ -1,4 +1,4 @@
-//! Chargement, sauvegarde et diffusion des réglages.
+//! Loading, saving and broadcasting of the settings.
 
 use crate::settings::Settings;
 use arc_swap::ArcSwap;
@@ -8,18 +8,18 @@ use std::sync::{Arc, Mutex};
 
 #[derive(Debug, thiserror::Error)]
 pub enum ConfigError {
-    #[error("lecture/écriture de {path} : {source}")]
+    #[error("reading/writing {path}: {source}")]
     Io { path: PathBuf, source: std::io::Error },
-    #[error("sérialisation de la configuration : {0}")]
+    #[error("serializing the configuration: {0}")]
     Serialize(#[from] toml::ser::Error),
 }
 
-/// Point d'accès unique aux réglages.
+/// Single access point to the settings.
 ///
-/// - [`get`](Self::get) renvoie un instantané immuable, sans verrou ;
-/// - [`update`](Self::update) valide, sauvegarde de façon atomique puis prévient
-///   les abonnés ([`subscribe`](Self::subscribe)) : chaque module réagit au
-///   changement sans redémarrage de l'application.
+/// - [`get`](Self::get) returns an immutable snapshot, without a lock;
+/// - [`update`](Self::update) validates, saves atomically, then notifies the
+///   subscribers ([`subscribe`](Self::subscribe)): each module reacts to the
+///   change without restarting the application.
 pub struct ConfigStore {
     path: PathBuf,
     current: ArcSwap<Settings>,
@@ -27,11 +27,11 @@ pub struct ConfigStore {
 }
 
 impl ConfigStore {
-    /// Ouvre (ou crée) le fichier de configuration.
+    /// Opens (or creates) the configuration file.
     ///
-    /// Un fichier illisible n'empêche jamais le démarrage : il est mis de côté
-    /// (`config.toml.corrupt-<horodatage>`) et les valeurs par défaut sont
-    /// utilisées. Renvoie aussi la liste des avertissements de validation.
+    /// An unreadable file never prevents startup: it is set aside
+    /// (`config.toml.corrupt-<timestamp>`) and the default values are used.
+    /// Also returns the list of validation warnings.
     pub fn open(path: impl Into<PathBuf>) -> Result<(ConfigStore, Vec<String>), ConfigError> {
         let path = path.into();
         let (mut settings, mut warnings, needs_save) = match std::fs::read_to_string(&path) {
@@ -40,7 +40,7 @@ impl ConfigStore {
                 Err(e) => {
                     let backup = quarantine(&path);
                     let msg = format!(
-                        "configuration invalide ({}) : mise de côté dans {}, valeurs par défaut utilisées",
+                        "invalid configuration ({}): set aside in {}, default values used",
                         e.message(),
                         backup.as_deref().map_or_else(|| "?".into(), |p| p.display().to_string())
                     );
@@ -67,12 +67,12 @@ impl ConfigStore {
         &self.path
     }
 
-    /// Instantané courant (lecture sans verrou).
+    /// Current snapshot (lock-free read).
     pub fn get(&self) -> Arc<Settings> {
         self.current.load_full()
     }
 
-    /// Modifie les réglages, les valide, les sauvegarde et prévient les abonnés.
+    /// Changes the settings, validates them, saves them and notifies the subscribers.
     pub fn update(&self, f: impl FnOnce(&mut Settings)) -> Result<Arc<Settings>, ConfigError> {
         let mut next = (*self.get()).clone();
         f(&mut next);
@@ -86,13 +86,13 @@ impl ConfigStore {
         Ok(next)
     }
 
-    /// Relit le fichier (modifié à la main par exemple) et prévient les abonnés.
+    /// Reads the file again (edited by hand, for example) and notifies the subscribers.
     pub fn reload(&self) -> Result<Arc<Settings>, ConfigError> {
         let text = std::fs::read_to_string(&self.path).map_err(|source| ConfigError::Io { path: self.path.clone(), source })?;
         let mut next = match toml::from_str::<Settings>(&text) {
             Ok(s) => s,
             Err(e) => {
-                tracing::warn!("rechargement ignoré, configuration invalide : {}", e.message());
+                tracing::warn!("reload ignored, invalid configuration: {}", e.message());
                 return Ok(self.get());
             }
         };
@@ -105,7 +105,7 @@ impl ConfigStore {
         Ok(next)
     }
 
-    /// Reçoit chaque nouvelle version des réglages.
+    /// Receives each new version of the settings.
     pub fn subscribe(&self) -> Receiver<Arc<Settings>> {
         let (tx, rx) = unbounded();
         self.subscribers.lock().unwrap_or_else(|p| p.into_inner()).push(tx);
@@ -117,7 +117,7 @@ impl ConfigStore {
         subs.retain(|tx| tx.send(s.clone()).is_ok());
     }
 
-    /// Écriture atomique : fichier temporaire puis renommage.
+    /// Atomic write: temporary file, then rename.
     fn save(&self, s: &Settings) -> Result<(), ConfigError> {
         let text = toml::to_string_pretty(s)?;
         let io_err = |source| ConfigError::Io { path: self.path.clone(), source };
@@ -131,7 +131,7 @@ impl ConfigStore {
     }
 }
 
-const HEADER: &str = "# Configuration de Rublens.\n# Modifiable à la main : les valeurs invalides sont corrigées au chargement.\n\n";
+const HEADER: &str = "# Rublens configuration.\n# Can be edited by hand: invalid values are corrected on load.\n\n";
 
 fn quarantine(path: &Path) -> Option<PathBuf> {
     let backup = path.with_extension(format!("toml.corrupt-{}", ts_core::time::now_unix()));

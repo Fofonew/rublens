@@ -1,6 +1,6 @@
 [package]
 name = "ts-scan"
-description = "Chaîne de scan : zone autour du curseur → détection → OCR → identification de l'objet."
+description = "Scan chain: region around the cursor → detection → OCR → item identification."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

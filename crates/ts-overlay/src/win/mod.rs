@@ -1,9 +1,8 @@
-//! Fenêtres Windows : la carte (layered, transparente aux clics, jamais
-//! active), le panneau fixe (layered, jamais actif, déplaçable à la souris
-//! quand il est déverrouillé) et une fenêtre cachée qui porte l'icône de
-//! notification. Toutes vivent sur un thread dédié avec sa propre boucle de
-//! messages ; les autres threads lui parlent par un canal, réveillé par
-//! `PostMessage`.
+//! Windows windows: the card (layered, click-through, never active), the
+//! fixed panel (layered, never active, movable with the mouse when unlocked)
+//! and a hidden window that holds the notification icon. They all live on a
+//! dedicated thread with its own message loop; the other threads talk to it
+//! through a channel, woken up by `PostMessage`.
 
 mod render;
 mod tray;
@@ -23,22 +22,26 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, FindWindowW, GWL_EXSTYLE, GetCursorPos, GetMessageW,
     GetWindowLongPtrW, GetWindowRect, HTCAPTION, HTTRANSPARENT, HWND_TOPMOST, IDC_SIZEALL, KillTimer, LoadCursorW, MA_NOACTIVATE, MSG,
     PostMessageW, PostQuitMessage, RegisterClassExW, RegisterWindowMessageW, SW_HIDE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-    SWP_SHOWWINDOW, SetCursor, SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage, ULW_ALPHA, UpdateLayeredWindow,
-    WM_APP, WM_ENTERSIZEMOVE, WM_EXITSIZEMOVE, WM_MOUSEACTIVATE, WM_NCHITTEST, WM_SETCURSOR, WM_TIMER, WNDCLASSEXW, WS_EX_LAYERED,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    SWP_SHOWWINDOW, SetCursor, SetTimer, SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage,
+    ULW_ALPHA, UpdateLayeredWindow, WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WM_APP, WM_ENTERSIZEMOVE, WM_EXITSIZEMOVE, WM_MOUSEACTIVATE,
+    WM_NCHITTEST, WM_SETCURSOR, WM_TIMER, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
+    WS_POPUP,
 };
 use windows::core::w;
 
-/// Réveille le thread : des commandes attendent dans le canal.
+/// Wakes the thread up: commands are waiting in the channel.
 const WM_WAKE: u32 = WM_APP + 1;
-/// Messages de l'icône de notification.
+/// Notification icon messages.
 pub(crate) const WM_TRAY: u32 = WM_APP + 2;
-/// Message d'une autre instance (fenêtre de réglages) : `wparam` = code.
+/// Message from another instance (settings window): `wparam` = code.
 const WM_EXTERNAL: u32 = WM_APP + 3;
 const TIMER_HIDE: usize = 1;
 const TIMER_WATCH: usize = 2;
 const TIMER_PANEL_REVERT: usize = 3;
-/// Intervalle de surveillance du curseur quand une carte est affichée.
+/// Animation of the loading bar (about 60 frames per second).
+const TIMER_PROGRESS: usize = 4;
+const PROGRESS_FRAME_MS: u32 = 16;
+/// Cursor watch interval while a card is shown.
 const WATCH_MS: u32 = 50;
 const HOST_CLASS: windows::core::PCWSTR = w!("RublensHost");
 
@@ -49,11 +52,16 @@ enum Command {
     SetTray(TrayMenu),
     Panel(Box<Card>, PanelRequest, Option<Duration>),
     PanelHide,
+    /// Loading bar on the item at this rectangle, at this UI scale.
+    Progress(Rect, f32),
+    ProgressHide,
+    /// Keeps the overlay out of screen captures (ours included).
+    ExcludeFromCapture(bool),
     Quit,
 }
 
-/// Prévient l'instance qui tourne (voir [`crate::external`]). `false` si
-/// aucune n'est lancée.
+/// Notifies the running instance (see [`crate::external`]). `false` if none
+/// is running.
 pub fn notify_running(code: u32) -> bool {
     unsafe {
         match FindWindowW(HOST_CLASS, None) {
@@ -63,7 +71,7 @@ pub fn notify_running(code: u32) -> bool {
     }
 }
 
-/// Fil d'affichage. Le fermer (drop) retire l'icône et détruit les fenêtres.
+/// Display thread. Closing it (drop) removes the icon and destroys the windows.
 pub struct Overlay {
     tx: Sender<Command>,
     hwnd: isize,
@@ -71,8 +79,8 @@ pub struct Overlay {
 }
 
 impl Overlay {
-    /// Démarre le thread d'affichage. `tray` : menu de l'icône de
-    /// notification (aucune icône si `None`).
+    /// Starts the display thread. `tray`: menu of the notification icon (no
+    /// icon if `None`).
     pub fn start(style: Style, tray: Option<TrayMenu>) -> Result<(Overlay, Receiver<OverlayEvent>), OverlayError> {
         let (tx, rx) = unbounded::<Command>();
         let (event_tx, event_rx) = unbounded();
@@ -85,7 +93,7 @@ impl Overlay {
         Ok((Overlay { tx, hwnd, thread: Some(thread) }, event_rx))
     }
 
-    /// Affiche (ou remplace) la carte.
+    /// Shows (or replaces) the card.
     pub fn show(&self, card: Card, request: ShowRequest) {
         self.send(Command::Show(Box::new(card), request));
     }
@@ -102,20 +110,37 @@ impl Overlay {
         self.send(Command::SetTray(menu));
     }
 
-    /// Affiche `card` dans le panneau fixe ; elle y reste jusqu'au prochain
-    /// appel.
+    /// Shows `card` in the fixed panel; it stays there until the next call.
     pub fn panel(&self, card: Card, request: PanelRequest) {
         self.send(Command::Panel(Box::new(card), request, None));
     }
 
-    /// Affiche `card` dans le panneau pendant `duration`, puis revient au
-    /// contenu précédent (messages d'erreur, notifications).
+    /// Shows `card` in the panel for `duration`, then goes back to the
+    /// previous content (error messages, notifications).
     pub fn panel_flash(&self, card: Card, request: PanelRequest, duration: Duration) {
         self.send(Command::Panel(Box::new(card), request, Some(duration)));
     }
 
     pub fn panel_hide(&self) {
         self.send(Command::PanelHide);
+    }
+
+    /// Shows a thin loading bar along the bottom of the item at `cell` until
+    /// a card replaces it or [`Overlay::progress_hide`] is called. Showing it
+    /// again for the same item does not restart the animation.
+    pub fn progress(&self, cell: Rect, scale: f32) {
+        self.send(Command::Progress(cell, scale));
+    }
+
+    pub fn progress_hide(&self) {
+        self.send(Command::ProgressHide);
+    }
+
+    /// Hides the card, panel and loading bar from screen captures, so that a
+    /// read never sees our own card over the game's text. They stay visible
+    /// on screen. Screenshots and streams no longer show them either.
+    pub fn exclude_from_capture(&self, on: bool) {
+        self.send(Command::ExcludeFromCapture(on));
     }
 
     fn send(&self, cmd: Command) {
@@ -136,8 +161,8 @@ impl Drop for Overlay {
     }
 }
 
-/// Dessine une carte hors écran et renvoie `(largeur, hauteur, BGRA
-/// prémultiplié)`. Pour les tests et les outils : rien n'est affiché.
+/// Draws a card off screen and returns `(width, height, premultiplied
+/// BGRA)`. For tests and tools: nothing is shown.
 pub fn render_preview(card: &Card, style: &Style, scale: f32) -> Result<(u32, u32, Vec<u8>), OverlayError> {
     let sys = |e: windows::core::Error| OverlayError::System(e.to_string());
     let mut renderer = Renderer::new().map_err(sys)?;
@@ -151,7 +176,7 @@ pub fn render_preview(card: &Card, style: &Style, scale: f32) -> Result<(u32, u3
     Ok((w, h, out))
 }
 
-/// État du thread d'affichage, accessible depuis la procédure de fenêtre.
+/// State of the display thread, reachable from the window procedure.
 struct State {
     card: HWND,
     panel: HWND,
@@ -165,13 +190,24 @@ struct State {
     watch: Option<(Point, u32)>,
     keep_inside: Option<Rect>,
     panel_state: PanelState,
+    progress: HWND,
+    progress_bar: Option<ProgressBar>,
+}
+
+/// Loading bar on screen.
+struct ProgressBar {
+    /// Item the bar belongs to.
+    cell: Rect,
+    rect: Rect,
+    started: std::time::Instant,
+    surface: render::Surface,
 }
 
 #[derive(Default)]
 struct PanelState {
-    /// Contenu durable (rétabli après un message temporaire).
+    /// Lasting content (restored after a temporary message).
     content: Option<(Box<Card>, PanelRequest)>,
-    /// Dernière demande affichée (zone de référence pour un déplacement).
+    /// Last request shown (reference area for a move).
     shown: Option<PanelRequest>,
     visible: bool,
     locked: Option<bool>,
@@ -179,8 +215,8 @@ struct PanelState {
 
 thread_local! {
     static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
-    /// Lus par la procédure de fenêtre sans emprunter l'état (le
-    /// déplacement du panneau est une boucle modale).
+    /// Read by the window procedure without borrowing the state (moving the
+    /// panel is a modal loop).
     static PANEL_HWND: Cell<isize> = const { Cell::new(0) };
     static PANEL_LOCKED: Cell<bool> = const { Cell::new(true) };
 }
@@ -192,10 +228,10 @@ fn run(
     events: Sender<OverlayEvent>,
     ready: Sender<Result<isize, String>>,
 ) {
-    let setup = || -> windows::core::Result<(HWND, HWND, HWND, Renderer)> {
+    let setup = || -> windows::core::Result<(HWND, HWND, HWND, HWND, Renderer)> {
         unsafe {
             let instance = GetModuleHandleW(None)?.into();
-            for class in [w!("RublensCard"), HOST_CLASS, w!("RublensPanel")] {
+            for class in [w!("RublensCard"), HOST_CLASS, w!("RublensPanel"), w!("RublensProgress")] {
                 let wc = WNDCLASSEXW {
                     cbSize: size_of::<WNDCLASSEXW>() as u32,
                     lpfnWndProc: Some(wndproc),
@@ -207,8 +243,8 @@ fn run(
                     return Err(windows::core::Error::from_thread());
                 }
             }
-            // Carte : layered (alpha par pixel), transparente aux clics,
-            // jamais activée, hors barre des tâches, au premier plan.
+            // Card: layered (per-pixel alpha), click-through, never
+            // activated, out of the taskbar, topmost.
             let card = CreateWindowExW(
                 WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
                 w!("RublensCard"),
@@ -223,12 +259,12 @@ fn run(
                 Some(instance),
                 None,
             )?;
-            // Panneau fixe : comme la carte, mais déplaçable quand il est
-            // déverrouillé (il ne prend jamais le focus pour autant).
+            // Fixed panel: like the card, but movable when unlocked (it
+            // still never takes focus).
             let panel = CreateWindowExW(
                 WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
                 w!("RublensPanel"),
-                w!("Rublens (panneau)"),
+                w!("Rublens (panel)"),
                 WS_POPUP,
                 0,
                 0,
@@ -239,11 +275,26 @@ fn run(
                 Some(instance),
                 None,
             )?;
-            // Hôte de l'icône de notification : jamais affiché.
+            // Loading bar: same behaviour as the card.
+            let progress = CreateWindowExW(
+                WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
+                w!("RublensProgress"),
+                w!("Rublens (progress)"),
+                WS_POPUP,
+                0,
+                0,
+                1,
+                1,
+                None,
+                None,
+                Some(instance),
+                None,
+            )?;
+            // Host of the notification icon: never shown.
             let host = CreateWindowExW(
                 WS_EX_TOOLWINDOW,
                 HOST_CLASS,
-                w!("Rublens (icône)"),
+                w!("Rublens (icon)"),
                 WS_POPUP,
                 0,
                 0,
@@ -254,10 +305,10 @@ fn run(
                 Some(instance),
                 None,
             )?;
-            Ok((card, panel, host, Renderer::new()?))
+            Ok((card, panel, progress, host, Renderer::new()?))
         }
     };
-    let (card, panel, host, mut renderer) = match setup() {
+    let (card, panel, progress, host, mut renderer) = match setup() {
         Ok(v) => v,
         Err(e) => {
             let _ = ready.send(Err(e.to_string()));
@@ -268,7 +319,7 @@ fn run(
     let tray = tray_menu.and_then(|menu| match Tray::add(host, menu, &mut renderer, &style) {
         Ok(t) => Some(t),
         Err(e) => {
-            tracing::warn!("icône de notification indisponible : {e}");
+            tracing::warn!("notification icon unavailable: {e}");
             None
         }
     });
@@ -288,6 +339,8 @@ fn run(
             watch: None,
             keep_inside: None,
             panel_state: PanelState::default(),
+            progress,
+            progress_bar: None,
         });
     });
     let _ = ready.send(Ok(host.0 as isize));
@@ -301,10 +354,11 @@ fn run(
     }
     STATE.with(|s| {
         if let Some(state) = s.borrow_mut().take() {
-            drop(state.tray); // retire l'icône
+            drop(state.tray); // removes the icon
             unsafe {
                 let _ = DestroyWindow(state.card);
                 let _ = DestroyWindow(state.panel);
+                let _ = DestroyWindow(state.progress);
                 let _ = DestroyWindow(host);
             }
         }
@@ -314,9 +368,9 @@ fn run(
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     let is_panel = PANEL_HWND.with(Cell::get) == hwnd.0 as isize;
     match msg {
-        // Jamais activé par un clic : le jeu garde le focus.
+        // Never activated by a click: the game keeps focus.
         WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
-        // Panneau déverrouillé : on le saisit n'importe où pour le déplacer.
+        // Unlocked panel: grab it anywhere to move it.
         WM_NCHITTEST if is_panel => {
             return LRESULT(if PANEL_LOCKED.with(Cell::get) { HTTRANSPARENT as isize } else { HTCAPTION as isize });
         }
@@ -339,9 +393,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         }
         _ => {}
     }
-    // Seuls nos messages touchent l'état. `try_borrow_mut` : le menu de
-    // l'icône lance une boucle modale qui peut nous rappeler ; on ne doit
-    // jamais paniquer ici (panic = abort).
+    // Only our messages touch the state. `try_borrow_mut`: the icon menu
+    // runs a modal loop that can call us back; we must never panic here
+    // (panic = abort).
     let handled = match msg {
         WM_WAKE | WM_TIMER | WM_TRAY => true,
         m => STATE.with(|s| s.try_borrow().ok().and_then(|st| st.as_ref().map(|st| st.taskbar_created == m)).unwrap_or(false)),
@@ -363,6 +417,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             watch(st);
             false
         }
+        WM_TIMER if wparam.0 == TIMER_PROGRESS => {
+            progress_frame(st);
+            false
+        }
         WM_TIMER if wparam.0 == TIMER_PANEL_REVERT => {
             unsafe {
                 let _ = KillTimer(Some(st.panel), TIMER_PANEL_REVERT);
@@ -375,7 +433,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         }
         WM_TIMER => false,
         _ => {
-            // Explorer a redémarré : l'icône doit être recréée.
+            // Explorer restarted: the icon must be recreated.
             if let Some(t) = st.tray.as_mut() {
                 t.readd();
             }
@@ -388,8 +446,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
     LRESULT(0)
 }
 
-/// Clic sur l'icône de notification. Le menu est modal : on copie ce qu'il
-/// faut de l'état et on relâche l'emprunt avant de l'ouvrir.
+/// Click on the notification icon. The menu is modal: we copy what we need
+/// from the state and release the borrow before opening it.
 fn on_tray(hwnd: HWND, lparam: LPARAM) {
     use windows::Win32::UI::WindowsAndMessaging::{WM_CONTEXTMENU, WM_LBUTTONDBLCLK, WM_RBUTTONUP};
     match (lparam.0 as u32) & 0xFFFF {
@@ -412,11 +470,14 @@ fn with_state<R>(f: impl FnOnce(&mut State) -> R) -> Option<R> {
     STATE.with(|s| s.try_borrow_mut().ok().and_then(|mut st| st.as_mut().map(f)))
 }
 
-/// Traite les commandes en attente ; `true` s'il faut quitter.
+/// Handles the pending commands; `true` if we must quit.
 fn drain(st: &mut State) -> bool {
     while let Ok(cmd) = st.commands.try_recv() {
         match cmd {
-            Command::Show(card, req) => show(st, &card, req),
+            Command::Show(card, req) => {
+                progress_hide(st);
+                show(st, &card, req);
+            }
             Command::Hide => hide(st),
             Command::SetStyle(style) => st.style = style,
             Command::SetTray(menu) => {
@@ -424,9 +485,25 @@ fn drain(st: &mut State) -> bool {
                     t.update(menu);
                 }
             }
-            Command::Panel(card, req, temporary) => panel_show(st, card, req, temporary),
+            Command::Panel(card, req, temporary) => {
+                progress_hide(st);
+                panel_show(st, card, req, temporary);
+            }
             Command::PanelHide => panel_hide(st),
+            Command::Progress(cell, scale) => progress_show(st, cell, scale),
+            Command::ProgressHide => progress_hide(st),
+            Command::ExcludeFromCapture(on) => {
+                let affinity = if on { WDA_EXCLUDEFROMCAPTURE } else { WDA_NONE };
+                for hwnd in [st.card, st.panel, st.progress] {
+                    // Windows 10 2004 and later; older systems keep the overlay in captures.
+                    if let Err(e) = unsafe { SetWindowDisplayAffinity(hwnd, affinity) } {
+                        tracing::warn!("capture exclusion unavailable: {e}");
+                        break;
+                    }
+                }
+            }
             Command::Quit => {
+                progress_hide(st);
                 hide(st);
                 panel_hide(st);
                 return true;
@@ -440,7 +517,7 @@ fn show(st: &mut State, card: &Card, req: ShowRequest) {
     let (surface, w, h) = match st.renderer.render_card(card, &st.style, req.scale) {
         Ok(v) => v,
         Err(e) => {
-            tracing::error!("dessin de la carte impossible : {e}");
+            tracing::error!("cannot draw the card: {e}");
             return;
         }
     };
@@ -459,10 +536,10 @@ fn show(st: &mut State, card: &Card, req: ShowRequest) {
             ULW_ALPHA,
         );
         if let Err(e) = r {
-            tracing::error!("affichage de la carte impossible : {e}");
+            tracing::error!("cannot show the card: {e}");
             return;
         }
-        // Premier plan, sans jamais activer la fenêtre.
+        // Topmost, without ever activating the window.
         let _ = SetWindowPos(st.card, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
         let ms = req.duration.as_millis().clamp(100, u128::from(u32::MAX)) as u32;
         SetTimer(Some(st.card), TIMER_HIDE, ms, None);
@@ -475,6 +552,59 @@ fn show(st: &mut State, card: &Card, req: ShowRequest) {
         }
     }
     st.visible = true;
+}
+
+fn progress_show(st: &mut State, cell: Rect, scale: f32) {
+    if st.progress_bar.as_ref().is_some_and(|b| b.cell == cell) {
+        return; // already running for this item
+    }
+    progress_hide(st);
+    let Some(rect) = crate::progress::bar_rect(cell, scale) else { return };
+    let surface = match render::Surface::new(rect.width(), rect.height()) {
+        Ok(s) => s,
+        Err(e) => {
+            tracing::debug!("loading bar unavailable: {e}");
+            return;
+        }
+    };
+    st.progress_bar = Some(ProgressBar { cell, rect, started: std::time::Instant::now(), surface });
+    progress_frame(st);
+    unsafe {
+        let _ = SetWindowPos(st.progress, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        SetTimer(Some(st.progress), TIMER_PROGRESS, PROGRESS_FRAME_MS, None);
+    }
+}
+
+fn progress_frame(st: &mut State) {
+    let accent = st.style.palette.best;
+    let Some(bar) = st.progress_bar.as_mut() else { return };
+    let elapsed = bar.started.elapsed().as_millis() as u64;
+    let phase = (elapsed % crate::progress::PERIOD_MS) as f32 / crate::progress::PERIOD_MS as f32;
+    let (w, h) = (bar.rect.width(), bar.rect.height());
+    crate::progress::draw_bar(bar.surface.pixels_mut(), w, h, phase, accent);
+    let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA as u8 };
+    unsafe {
+        let _ = UpdateLayeredWindow(
+            st.progress,
+            None,
+            Some(&POINT { x: bar.rect.left, y: bar.rect.top }),
+            Some(&SIZE { cx: w as i32, cy: h as i32 }),
+            Some(bar.surface.dc()),
+            Some(&POINT { x: 0, y: 0 }),
+            COLORREF(0),
+            Some(&blend),
+            ULW_ALPHA,
+        );
+    }
+}
+
+fn progress_hide(st: &mut State) {
+    if st.progress_bar.take().is_some() {
+        unsafe {
+            let _ = KillTimer(Some(st.progress), TIMER_PROGRESS);
+            let _ = ShowWindow(st.progress, SW_HIDE);
+        }
+    }
 }
 
 fn hide(st: &mut State) {
@@ -508,14 +638,14 @@ fn watch(st: &mut State) {
     }
 }
 
-/// Affiche une carte dans le panneau ; `temporary` : pendant cette durée,
-/// puis retour au contenu durable.
+/// Shows a card in the panel; `temporary`: for this duration, then back to
+/// the lasting content.
 fn panel_show(st: &mut State, card: Box<Card>, req: PanelRequest, temporary: Option<Duration>) {
     set_panel_locked(st, req.locked);
     let (surface, w, h) = match st.renderer.render_card(&card, &st.style, req.scale) {
         Ok(v) => v,
         Err(e) => {
-            tracing::error!("dessin du panneau impossible : {e}");
+            tracing::error!("cannot draw the panel: {e}");
             return;
         }
     };
@@ -534,7 +664,7 @@ fn panel_show(st: &mut State, card: Box<Card>, req: PanelRequest, temporary: Opt
             ULW_ALPHA,
         );
         if let Err(e) = r {
-            tracing::error!("affichage du panneau impossible : {e}");
+            tracing::error!("cannot show the panel: {e}");
             return;
         }
         let _ = SetWindowPos(st.panel, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
@@ -562,8 +692,8 @@ fn panel_hide(st: &mut State) {
     st.panel_state.visible = false;
 }
 
-/// Verrouillé : transparent aux clics (le jeu les reçoit). Déverrouillé : le
-/// panneau capte la souris pour être déplacé.
+/// Locked: click-through (the game receives the clicks). Unlocked: the panel
+/// captures the mouse so it can be moved.
 fn set_panel_locked(st: &mut State, locked: bool) {
     if st.panel_state.locked == Some(locked) {
         return;
@@ -577,8 +707,8 @@ fn set_panel_locked(st: &mut State, locked: bool) {
     }
 }
 
-/// Fin d'un déplacement à la souris : nouvelle position en fractions de la
-/// zone de référence, remontée à l'application qui l'enregistre.
+/// End of a mouse move: new position as fractions of the reference area,
+/// sent up to the application, which saves it.
 fn panel_moved(hwnd: HWND) {
     let mut r = RECT::default();
     if unsafe { GetWindowRect(hwnd, &mut r) }.is_err() {

@@ -1,19 +1,19 @@
-//! Langues supportées par tarkov.dev (et donc par le jeu).
+//! Languages supported by tarkov.dev (and therefore by the game).
 
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::str::FromStr;
 
-/// Système d'écriture : il détermine le moteur / modèle OCR à utiliser.
+/// Writing system: it decides which OCR engine / model to use.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Script {
     Latin,
     Cyrillic,
-    /// Chinois, japonais, coréen.
+    /// Chinese, Japanese, Korean.
     Cjk,
 }
 
-/// Les 16 langues de l'enum `LanguageCode` de l'API tarkov.dev.
+/// The 16 languages of the `LanguageCode` enum in the tarkov.dev API.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum Locale {
@@ -56,7 +56,7 @@ impl Locale {
         Locale::Zh,
     ];
 
-    /// Code à deux lettres utilisé par l'API (`items_fr`, `lang: fr`…).
+    /// Two-letter code used by the API (`items_fr`, `lang: fr`, ...).
     pub const fn code(self) -> &'static str {
         match self {
             Locale::Cs => "cs",
@@ -78,7 +78,7 @@ impl Locale {
         }
     }
 
-    /// Nom de la langue dans cette langue (pour les menus de réglages).
+    /// Name of the language in that language (for the settings menus).
     pub const fn native_name(self) -> &'static str {
         match self {
             Locale::Cs => "Čeština",
@@ -108,7 +108,7 @@ impl Locale {
         }
     }
 
-    /// Accepte `fr`, `FR`, `fr-FR`, `fr_CA`, `zh-Hans-CN`…
+    /// Accepts `fr`, `FR`, `fr-FR`, `fr_CA`, `zh-Hans-CN`, ...
     pub fn from_tag(tag: &str) -> Option<Locale> {
         let primary = tag.trim().split(['-', '_']).next().unwrap_or_default().to_ascii_lowercase();
         Locale::ALL.into_iter().find(|l| l.code() == primary)
@@ -126,7 +126,7 @@ pub struct UnknownLocale(pub String);
 
 impl fmt::Display for UnknownLocale {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "langue inconnue : « {} »", self.0)
+        write!(f, "unknown language: \"{}\"", self.0)
     }
 }
 

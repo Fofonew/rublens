@@ -1,39 +1,38 @@
-//! Objet d'une grille (inventaire, coffre, butin) et son nom court.
+//! Grid item (inventory, container, loot) and its short name.
 //!
-//! En 1.3.5, chaque objet posé dans une grille est entouré d'un liseré
-//! gris-bleu (≈ RVB 80, 88, 88), sur une grille de 63 px en 1080p ; son nom
-//! court est écrit en blanc, cerné de noir, dans le coin haut-droit. Lire ce
-//! nom ne demande pas d'attendre l'infobulle : c'est la lecture la plus rapide.
+//! In 1.3.5, each item placed in a grid has a blue-grey border (≈ RGB 80, 88,
+//! 88), on a 63 px grid in 1080p; its short name is written in white, outlined
+//! in black, in the top-right corner. Reading this name does not require
+//! waiting for the tooltip: it is the fastest read.
 //!
-//! Depuis le curseur, on relève les liserés candidats à gauche, à droite, puis
-//! en haut et en bas. Une paire n'est retenue que si l'écart tombe sur un
-//! nombre entier de cases : un trait gris dans le dessin d'une icône ne tombe
-//! presque jamais juste.
+//! From the cursor, we collect candidate borders on the left, on the right,
+//! then above and below. A pair is kept only if the gap is a whole number of
+//! cells: a grey line in an icon drawing almost never lands exactly.
 
 use crate::theme::UiTheme;
 use serde::Serialize;
 use ts_capture::Frame;
 use ts_platform::{Point, Rect};
 
-/// Côté d'une case en 1080p (liseré compris).
+/// Side of a cell in 1080p (border included).
 pub const CELL_PX: f32 = 63.0;
-/// Taille maximale d'un objet cherchée autour du curseur, en cases.
+/// Largest item size searched around the cursor, in cells.
 pub const MAX_CELLS: u32 = 7;
 
-/// Objet trouvé sous le curseur.
+/// Item found under the cursor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct ItemCell {
-    /// Cadre de l'objet (entre les liserés), pixels du bureau.
+    /// Item frame (between the borders), desktop pixels.
     pub rect: Rect,
-    /// Taille en cases (largeur, hauteur).
+    /// Size in cells (width, height).
     pub cells: (u32, u32),
-    /// Texte du nom court (coin haut-droit), s'il est visible.
+    /// Short name text (top-right corner), if visible.
     pub name: Option<Rect>,
 }
 
-/// Cherche l'objet de grille sous le curseur.
+/// Looks for the grid item under the cursor.
 ///
-/// `scale` est l'échelle de l'interface (1.0 en 1080p, 1.333 en 1440p).
+/// `scale` is the interface scale (1.0 in 1080p, 1.333 in 1440p).
 pub fn find_item_cell(frame: &Frame, cursor: Point, scale: f32, theme: &UiTheme) -> Option<ItemCell> {
     let scale = scale.max(0.5);
     let local = Point::new(cursor.x - frame.origin.x, cursor.y - frame.origin.y);
@@ -45,20 +44,20 @@ pub fn find_item_cell(frame: &Frame, cursor: Point, scale: f32, theme: &UiTheme)
     let (w, h) = (frame.width as i32, frame.height as i32);
     let half = (9.0 * scale).round() as i32;
 
-    // Liserés verticaux près de la ligne du curseur.
+    // Vertical borders near the cursor row.
     let col = |x: i32| fraction(local.y - half..local.y + half, |y| border(frame, theme, x, y)) >= 0.9;
     let lefts = candidates((local.x - reach).max(0)..=local.x, true, col);
     let rights = candidates(local.x..=(local.x + reach).min(w - 1), false, col);
     let (left, right, cols) = best_pair(&lefts, &rights, pitch)?;
 
-    // Liserés horizontaux sur toute la largeur trouvée.
+    // Horizontal borders across the whole width found.
     let row = |y: i32| fraction(left + 2..right - 1, |x| border(frame, theme, x, y)) >= 0.85;
     let tops = candidates((local.y - reach).max(0)..=local.y, true, row);
     let bottoms = candidates(local.y..=(local.y + reach).min(h - 1), false, row);
     let (top, bottom, rows) = best_pair(&tops, &bottoms, pitch)?;
 
-    // Les liserés verticaux doivent tenir sur toute la hauteur (une infobulle
-    // peut en masquer une partie).
+    // The vertical borders must span the whole height (a tooltip may hide
+    // part of them).
     let full = |x: i32| fraction(top + 1..bottom, |y| border(frame, theme, x, y));
     if full(left) < 0.5 || full(right) < 0.5 {
         return None;
@@ -70,18 +69,18 @@ pub fn find_item_cell(frame: &Frame, cursor: Point, scale: f32, theme: &UiTheme)
     Some(ItemCell { rect, cells: (cols, rows), name })
 }
 
-/// Zone (locale) du nom court : en haut de l'objet, le texte clair calé à
-/// droite. On part du bord droit et on remonte les colonnes claires tant que
-/// les blancs restent ceux d'un mot (lettres, espaces).
+/// Short name area (local): at the top of the item, the bright text aligned
+/// right. We start from the right edge and walk back over the bright columns
+/// as long as the gaps stay those of a word (letters, spaces).
 fn name_text(frame: &Frame, item: Rect, scale: f32) -> Option<Rect> {
     let band_h = (13.0 * scale).round() as i32;
     let band = Rect::new(item.left, item.top, item.right, (item.top + band_h).min(item.bottom));
     let lit = |x: i32| (band.top..band.bottom).any(|y| bright(frame.rgb(x as u32, y as u32)));
-    // Étiquette posée par le joueur (fond rouge, bleu…) à gauche du nom : on
-    // s'arrête à son fond coloré.
+    // Tag set by the player (red, blue… background) left of the name: we stop
+    // at its colored background.
     let tag_min = ((band.bottom - band.top) as f32 * 0.4) as usize;
     let tag = |x: i32| (band.top..band.bottom).filter(|&y| saturated(frame.rgb(x as u32, y as u32))).count() >= tag_min;
-    // Espace entre deux mots (« Razor HD Gen.2 ») : ~7 px en 1440p.
+    // Space between two words ("Razor HD Gen.2"): ~7 px in 1440p.
     let max_gap = (9.0 * scale).round() as i32;
     let start_within = (12.0 * scale).round() as i32;
 
@@ -106,13 +105,13 @@ fn name_text(frame: &Frame, item: Rect, scale: f32) -> Option<Rect> {
     }
     let rows: Vec<i32> = (band.top..band.bottom).filter(|&y| (leftmost..=first).any(|x| bright(frame.rgb(x as u32, y as u32)))).collect();
     let (&y0, &y1) = (rows.first()?, rows.last()?);
-    // Marge d'un ou deux pixels : le liseré noir des lettres aide l'OCR.
+    // One or two pixels of margin: the black outline of the letters helps OCR.
     let m = (1.5 * scale).round() as i32;
     Rect::new(leftmost - m, y0 - m, first + m + 1, y1 + m + 1).intersect(&band)
 }
 
-/// Positions où `test` est vrai, en partant du curseur : la première de chaque
-/// trait (un liseré fait un ou deux pixels d'épaisseur).
+/// Positions where `test` is true, starting from the cursor: the first of each
+/// line (a border is one or two pixels thick).
 fn candidates(range: std::ops::RangeInclusive<i32>, reverse: bool, test: impl Fn(i32) -> bool) -> Vec<i32> {
     const MAX: usize = 8;
     let mut out = Vec::new();
@@ -141,8 +140,8 @@ fn candidates(range: std::ops::RangeInclusive<i32>, reverse: bool, test: impl Fn
     out
 }
 
-/// La paire (avant, après) la plus serrée dont l'écart fait un nombre entier
-/// de cases ; renvoie aussi ce nombre.
+/// The tightest (before, after) pair whose gap is a whole number of cells;
+/// also returns that number.
 fn best_pair(before: &[i32], after: &[i32], pitch: f32) -> Option<(i32, i32, u32)> {
     let mut best: Option<(i32, i32, u32)> = None;
     for &a in before {
@@ -170,14 +169,14 @@ fn border(frame: &Frame, theme: &UiTheme, x: i32, y: i32) -> bool {
     x >= 0 && y >= 0 && (x as u32) < frame.width && (y as u32) < frame.height && theme.is_grid_border(frame.rgb(x as u32, y as u32))
 }
 
-/// Fond d'étiquette : couleur franche.
+/// Tag background: strong color.
 #[inline]
 fn saturated([r, g, b]: [u8; 3]) -> bool {
     let (lo, hi) = (r.min(g).min(b), r.max(g).max(b));
     hi >= 110 && hi - lo >= 90
 }
 
-/// Pixel du texte : clair et peu saturé.
+/// Text pixel: bright and lightly saturated.
 #[inline]
 fn bright([r, g, b]: [u8; 3]) -> bool {
     let (lo, hi) = (r.min(g).min(b), r.max(g).max(b));
@@ -191,8 +190,8 @@ mod tests {
     const BG: [u8; 3] = [32, 32, 30];
     const LINE: [u8; 3] = [80, 88, 88];
 
-    /// Grille de `cols` × `rows` cases de `pitch` px, liserés d'un pixel, avec
-    /// un objet de 2×1 en (1, 1) et un « nom » clair dans son coin haut-droit.
+    /// Grid of `cols` × `rows` cells of `pitch` px, one-pixel borders, with a
+    /// 2×1 item at (1, 1) and a bright "name" in its top-right corner.
     fn grid(pitch: i32, cols: i32, rows: i32) -> Frame {
         let (w, h) = (pitch * cols + 1, pitch * rows + 1);
         let mut f = Frame { width: w as u32, height: h as u32, origin: Point::new(500, 300), bgra: vec![0; (w * h * 4) as usize] };
@@ -203,12 +202,12 @@ mod tests {
         for y in 0..h {
             for x in 0..w {
                 let on_line = x % pitch == 0 || y % pitch == 0;
-                // Pas de liseré entre les deux cases de l'objet 2×1.
+                // No border between the two cells of the 2×1 item.
                 let inside_item = x == 2 * pitch && y > pitch && y < 2 * pitch;
                 put(x, y, if on_line && !inside_item { LINE } else { BG });
             }
         }
-        // « Nom » : 3 traits clairs en haut à droite de l'objet.
+        // "Name": 3 bright strokes at the top right of the item.
         for x in [3 * pitch - 12, 3 * pitch - 9, 3 * pitch - 6, 3 * pitch - 4] {
             for y in pitch + 4..pitch + 12 {
                 put(x, y, [220, 220, 220]);
@@ -222,7 +221,7 @@ mod tests {
         let pitch = 84;
         let f = grid(pitch, 5, 4);
         let t = UiTheme::default();
-        // Curseur dans la moitié gauche de l'objet.
+        // Cursor in the left half of the item.
         let c = find_item_cell(&f, Point::new(500 + pitch + 20, 300 + pitch + 40), 4.0 / 3.0, &t).unwrap();
         assert_eq!(c.cells, (2, 1));
         assert_eq!(c.rect, Rect::new(500 + pitch + 1, 300 + pitch + 1, 500 + 3 * pitch, 300 + 2 * pitch));
@@ -234,7 +233,7 @@ mod tests {
     fn ignores_lines_that_are_off_the_grid() {
         let pitch = 84;
         let mut f = grid(pitch, 5, 4);
-        // Trait vertical gris dans le dessin de l'objet, hors grille.
+        // Grey vertical line in the item drawing, off the grid.
         let w = f.width as i32;
         for y in pitch + 1..2 * pitch {
             let x = pitch + 30;

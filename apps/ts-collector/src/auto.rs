@@ -1,16 +1,16 @@
-//! Collecte automatique.
+//! Automatic collection.
 //!
-//! Toutes les `poll_ms`, on lit (sans rien simuler) la position du curseur,
-//! l'état des boutons de la souris, la visibilité du curseur et la fenêtre au
-//! premier plan. Quand le curseur est immobile depuis `rest_ms` dans la fenêtre
-//! du jeu, on capture la zone autour de lui et on cherche une infobulle et des
-//! fenêtres d'inspection. Une détection **nouvelle** (empreinte jamais vue
-//! récemment) est enregistrée.
+//! Every `poll_ms`, the collector reads (without simulating anything) the
+//! cursor position, the mouse button state, the cursor visibility and the
+//! foreground window. When the cursor has been still for `rest_ms` inside the
+//! game window, it captures the region around it and looks for a tooltip and
+//! inspection windows. A **new** detection (fingerprint not seen recently) is
+//! saved.
 //!
-//! Rien n'est capturé si le jeu n'est pas au premier plan, s'il est réduit ou
-//! en raid. En raid, le jeu verrouille le curseur au centre exact de sa
-//! fenêtre : c'est ce critère qui est utilisé, plus fiable que l'indicateur de
-//! visibilité de Windows (qui est seulement relevé pour le diagnostic).
+//! Nothing is captured if the game is not in the foreground, is minimized or
+//! is in raid. In raid, the game locks the cursor at the exact center of its
+//! window: this is the criterion used. It is more reliable than the Windows
+//! visibility flag (which is only recorded for diagnostics).
 
 use crate::session::{Detections, Env, Kind, Session, Shot, Trigger};
 use anyhow::Result;
@@ -21,16 +21,16 @@ use ts_config::{AutoCollectSettings, RegionSpec, Settings};
 use ts_platform::{GameWindow, Point};
 use ts_vision::{UiTheme, find_inspect_windows, find_tooltip, signature};
 
-/// Empreintes récentes gardées pour éviter les doublons.
+/// Recent fingerprints kept to avoid duplicates.
 const RECENT: usize = 512;
-/// Déplacement du curseur considéré comme une activité (pixels).
+/// Cursor movement counted as activity (pixels).
 const MOVE_EPSILON: i32 = 2;
-/// Fréquence de rafraîchissement complet de la fenêtre du jeu.
+/// How often the game window is fully re-read.
 const GAME_REFRESH: Duration = Duration::from_secs(2);
-/// Écart moyen (0-255) entre vignettes pour considérer que l'écran a changé.
+/// Mean difference (0-255) between thumbnails above which the screen counts as changed.
 const SCREEN_CHANGED: u32 = 6;
 
-/// Compteurs, pour comprendre ce que fait (ou ne fait pas) la collecte.
+/// Counters, to understand what the collection does (or does not do).
 #[derive(Default, Debug, Clone, Copy)]
 pub struct Stats {
     pub ticks: u32,
@@ -48,13 +48,13 @@ pub struct Stats {
 }
 
 impl Stats {
-    /// Résumé lisible de la période écoulée.
+    /// Readable summary of the elapsed period.
     pub fn summary(&self) -> String {
         let pct = |n: u32| n as f64 * 100.0 / self.ticks.max(1) as f64;
         format!(
-            "jeu absent {:.0} %, autre fenêtre active {:.0} %, curseur hors du jeu {:.0} %, raid (curseur verrouillé) {:.0} %, \
-             curseur en mouvement {:.0} %, immobile {:.0} % ; indicateur « curseur masqué » de Windows {:.0} % ; \
-             {} analyses → {} infobulles, {} inspections, {} écrans",
+            "game absent {:.0} %, other window active {:.0} %, cursor outside the game {:.0} %, raid (cursor locked) {:.0} %, \
+             cursor moving {:.0} %, still {:.0} %; Windows \"cursor hidden\" flag {:.0} %; \
+             {} probes → {} tooltips, {} inspections, {} screens",
             pct(self.no_game),
             pct(self.background),
             pct(self.outside),
@@ -110,7 +110,7 @@ impl AutoCollector {
         Duration::from_millis(self.cfg.poll_ms)
     }
 
-    /// Une itération ; renvoie les lignes à afficher.
+    /// One iteration; returns the lines to print.
     pub fn tick(&mut self, session: &mut Session, capturer: &mut dyn ScreenCapturer) -> Result<Vec<String>> {
         let mut log = Vec::new();
         if self.stopped {
@@ -159,7 +159,7 @@ impl AutoCollector {
         self.last_probe = Some(now);
         self.probed_since_activity = true;
 
-        // Capture de la zone autour du curseur et détection.
+        // Capture of the region around the cursor, and detection.
         let Some(env) = Env::new(cursor, Some(game)) else { return Ok(log) };
         let Some(requested) = env.region(self.probe_region) else { return Ok(log) };
         let t = Instant::now();
@@ -195,7 +195,7 @@ impl AutoCollector {
                 self.stats.inspects += 1;
             }
             log.push(format!(
-                "[{:>4}] auto {:<10} {}  ({:.0} ms, {} fenêtre(s) d'inspection)",
+                "[{:>4}] auto {:<10} {}  ({:.0} ms, {} inspection window(s))",
                 session.count(),
                 kind.label(),
                 image,
@@ -204,8 +204,8 @@ impl AutoCollector {
             ));
         }
 
-        // Écran entier, seulement dans un menu (détection présente), espacé et
-        // si l'écran a changé.
+        // Full screen, only in a menu (something detected), spaced out, and
+        // only if the screen has changed.
         if !det.is_empty() && self.fullscreen_due(now) {
             self.last_fullscreen = Some(now);
             let t = Instant::now();
@@ -233,10 +233,7 @@ impl AutoCollector {
 
         if session.bytes() >= self.cfg.max_session_mb * 1_000_000 {
             self.stopped = true;
-            log.push(format!(
-                "collecte automatique arrêtée : limite de {} Mo atteinte (collector.auto.max_session_mb)",
-                self.cfg.max_session_mb
-            ));
+            log.push(format!("automatic collection stopped: {} MB limit reached (collector.auto.max_session_mb)", self.cfg.max_session_mb));
         }
         Ok(log)
     }
@@ -249,7 +246,7 @@ impl AutoCollector {
         }
     }
 
-    /// Fenêtre du jeu, relue complètement au plus toutes les 2 s.
+    /// Game window, fully re-read at most every 2 s.
     fn game_window(&mut self, now: Instant) -> Option<GameWindow> {
         let stale = self.game.as_ref().is_none_or(|(_, at)| now - *at >= GAME_REFRESH);
         if stale {
@@ -262,7 +259,7 @@ impl AutoCollector {
         self.game.as_ref().map(|(g, _)| g.clone())
     }
 
-    /// Mémorise une empreinte ; `true` si elle est nouvelle.
+    /// Remembers a fingerprint; `true` if it is new.
     fn remember(&mut self, sig: u64) -> bool {
         if sig == 0 || self.recent.contains(&sig) {
             return false;
@@ -280,13 +277,13 @@ impl AutoCollector {
     }
 }
 
-/// En raid, le jeu ramène le curseur au centre de sa fenêtre à chaque image.
+/// In raid, the game moves the cursor back to the center of its window on every frame.
 fn cursor_locked(client: ts_platform::Rect, cursor: Point) -> bool {
     let c = client.center();
     (cursor.x - c.x).abs() <= 1 && (cursor.y - c.y).abs() <= 1
 }
 
-/// Plus petite zone contenant les deux.
+/// Smallest region that contains both.
 fn union(a: RegionSpec, b: RegionSpec) -> RegionSpec {
     let left = a.left.min(b.left);
     let top = a.top.min(b.top);
@@ -295,7 +292,7 @@ fn union(a: RegionSpec, b: RegionSpec) -> RegionSpec {
     RegionSpec { left, top, width: (right - left) as u32, height: (bottom - top) as u32 }
 }
 
-/// Vignette 64×36 en niveaux de gris (moyenne par bloc).
+/// 64×36 grayscale thumbnail (block average).
 fn thumbnail(f: &Frame) -> Vec<u8> {
     const TW: u32 = 64;
     const TH: u32 = 36;

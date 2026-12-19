@@ -1,9 +1,9 @@
-//! Contenu des cartes à partir des prix et du résultat du scan (logique pure,
-//! sans dépendance à l'affichage Windows).
+//! Card contents from the prices and the scan result (pure logic, with no
+//! dependency on the Windows display).
 
 use crate::labels::Labels;
 use ts_config::OverlayFields;
-use ts_core::format::{ago_at, group_thousands, money, rub};
+use ts_core::format::{group_thousands, money, rub};
 use ts_core::{AdviceReason, BestSale, Catalog, DataOrigin, GameMode, Item, Locale, PriceSummary, SellRules};
 use ts_data::DataStatus;
 use ts_overlay::{Accent, Card, Row, Tone};
@@ -15,13 +15,13 @@ pub struct PriceInput<'a> {
     pub ident: &'a Identification,
     pub catalog: &'a Catalog,
     pub fields: OverlayFields,
-    /// Seuils du conseil (pour l'expliquer quand il n'est pas atteint).
+    /// Advice thresholds (to explain the advice when a threshold is not met).
     pub rules: &'a SellRules,
     pub labels: &'a Labels,
     pub now: i64,
 }
 
-/// Carte de prix d'un objet identifié.
+/// Price card of an identified item.
 pub fn price_card(p: &PriceInput) -> Card {
     let (l, s, item) = (p.labels, p.summary, p.item);
     let slots = u64::from(s.slots.max(1));
@@ -100,7 +100,7 @@ pub fn price_card(p: &PriceInput) -> Card {
         let others: Vec<String> =
             p.ident.alternatives.iter().filter_map(|m| p.catalog.item(m.item_index)).map(|i| i.display_name()).take(2).collect();
         if !others.is_empty() {
-            line.push_str(&format!(" · {} : {}", l.others, others.join(", ")));
+            line.push_str(&format!(" · {}", l.pair(l.others, &others.join(", "))));
         }
         footer.push(line);
     }
@@ -108,7 +108,7 @@ pub fn price_card(p: &PriceInput) -> Card {
     if p.fields.freshness
         && let Some(u) = s.flea.as_ref().and_then(|f| f.updated).or(item.updated)
     {
-        freshness.push(l.ago(&ago_at(u, p.now)));
+        freshness.push(l.ago(&l.elapsed(u, p.now)));
     }
     if p.fields.freshness && p.catalog.origin() == DataOrigin::Snapshot {
         freshness.push(l.offline_data.to_owned());
@@ -126,8 +126,8 @@ pub fn price_card(p: &PriceInput) -> Card {
     }
 }
 
-/// Conseil de vente, en tête de carte : « Vendre  Flea  +12 400 ₽ net · +38 % »
-/// ou « Vendre  Therapist  flea +6 % (seuil 10 %) ».
+/// Sale advice, at the top of the card: "Sell  Flea  +12 400 ₽ net · +38 %"
+/// or "Sell  Therapist  flea +6 % (threshold 10 %)".
 fn advice_row(s: &PriceSummary, rules: &SellRules, l: &Labels) -> Option<Row> {
     let a = &s.advice;
     let trader = s.best_trader.as_ref().map(|t| t.trader_name.clone());
@@ -155,7 +155,7 @@ fn advice_row(s: &PriceSummary, rules: &SellRules, l: &Labels) -> Option<Row> {
     Some(Row::new(l.sell, value).accent(accent).detail(detail))
 }
 
-/// « +38 % » (ou « 10 % » sans signe), décimale seulement sous 10 %.
+/// "+38 %" (or "10 %" without a sign), with a decimal only below 10 %.
 fn percent(v: f32, signed: bool, l: &Labels) -> String {
     let sign = match (signed, v < 0.0) {
         (true, true) => "−",
@@ -167,7 +167,7 @@ fn percent(v: f32, signed: bool, l: &Labels) -> String {
     format!("{sign}{}\u{202F}%", if l.decimal_comma { n.replace('.', ",") } else { n })
 }
 
-/// Tendance sur 48 h : « ▲ 3,4 % ».
+/// 48 h trend: "▲ 3,4 %".
 fn trend(change: f32, l: &Labels) -> String {
     let (arrow, v) = match change {
         c if c >= 0.05 => ("▲", c),
@@ -178,7 +178,7 @@ fn trend(change: f32, l: &Labels) -> String {
     format!("{arrow} {}\u{202F}%", if l.decimal_comma { n.replace('.', ",") } else { n })
 }
 
-/// Pourquoi aucun prix ne peut être affiché.
+/// Why no price can be shown.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Failure {
     NothingFound,
@@ -193,7 +193,7 @@ pub fn failure_card(f: &Failure, l: &Labels) -> Card {
     let (title, footer) = match f {
         Failure::NothingFound => (l.nothing_found.to_owned(), Some(l.nothing_hint.to_owned())),
         Failure::Unreadable => (l.unreadable.to_owned(), Some(l.unreadable_hint.to_owned())),
-        Failure::Unknown(text) => (l.unknown_item.to_owned(), Some(format!("« {text} »"))),
+        Failure::Unknown(text) => (l.unknown_item.to_owned(), Some(l.quote(text))),
         Failure::DataLoading => (l.data_loading.to_owned(), None),
         Failure::OutsideGame => (l.outside_game.to_owned(), None),
         Failure::Capture => (l.capture_failed.to_owned(), None),
@@ -201,7 +201,7 @@ pub fn failure_card(f: &Failure, l: &Labels) -> Card {
     Card::message(title, footer, Tone::Error)
 }
 
-/// Carte de démarrage : raccourcis, mode, langue, état des données.
+/// Startup card: shortcuts, mode, language, data status.
 pub struct ReadyInput<'a> {
     pub labels: &'a Labels,
     pub scan_key: String,
@@ -213,7 +213,7 @@ pub struct ReadyInput<'a> {
     pub warning: Option<&'a str>,
     pub now: i64,
     pub version: &'a str,
-    /// Lancé juste après une mise à jour.
+    /// Started right after an update.
     pub just_updated: bool,
 }
 
@@ -244,7 +244,7 @@ pub fn ready_card(r: &ReadyInput) -> Card {
     }
 }
 
-/// « 5 462 objets · Prix relevés il y a 3 min » (aussi pour l'icône).
+/// "5 462 items · Prices from 3 min ago" (also used for the icon).
 pub fn data_line(l: &Labels, s: &DataStatus, now: i64) -> String {
     if s.items == 0 {
         return l.data_loading.to_owned();
@@ -252,7 +252,7 @@ pub fn data_line(l: &Labels, s: &DataStatus, now: i64) -> String {
     let mut line = format!("{} {}", group_thousands(s.items as u64), l.items);
     if let Some(t) = s.fetched_at {
         line.push_str(" · ");
-        line.push_str(&l.ago(&ago_at(t, now)));
+        line.push_str(&l.ago(&l.elapsed(t, now)));
     }
     if s.origin == DataOrigin::Snapshot {
         line.push_str(" · ");
@@ -261,7 +261,7 @@ pub fn data_line(l: &Labels, s: &DataStatus, now: i64) -> String {
     line
 }
 
-/// Carte d'exemple (aperçu des réglages), avec des prix plausibles.
+/// Sample card (settings preview), with plausible prices.
 pub fn sample_card(fields: OverlayFields, rules: &SellRules, labels: &Labels, mode: GameMode) -> Card {
     use ts_core::{FleaMarket, ItemFlags, Trader, TraderOffer};
     let item = Item {
@@ -288,7 +288,7 @@ pub fn sample_card(fields: OverlayFields, rules: &SellRules, labels: &Labels, mo
     };
     let traders = vec![Trader { id: "t".into(), name: "Peacekeeper".into(), normalized_name: "peacekeeper".into(), image_link: None }];
     let catalog = Catalog::new(mode, Locale::En, ts_core::DataOrigin::Network, 1_000, vec![item], traders, FleaMarket::default());
-    let it = catalog.item(0).expect("objet d'exemple");
+    let it = catalog.item(0).expect("sample item");
     let summary = ts_core::pricing::summarize(it, &catalog, rules);
     let ident = Identification { item_index: 0, score: 1.0, confidence: Confidence::High, doubt: None, alternatives: vec![] };
     price_card(&PriceInput { item: it, summary: &summary, ident: &ident, catalog: &catalog, fields, rules, labels, now: 1_000 + 180 })
@@ -360,7 +360,7 @@ mod tests {
         assert_eq!(card.title, "Salewa first aid kit");
         assert_eq!(card.subtitle.as_deref(), Some("Salewa · 1×2 · PvP"));
         assert_eq!(card.tone, Tone::Normal);
-        // Conseil en tête : taxe déduite, le flea rapporte bien plus que le seuil de 10 %.
+        // Advice at the top: after the fee, the flea pays well above the 10 % threshold.
         let advice = &card.rows[0];
         assert_eq!((advice.label.as_str(), advice.value.as_str()), ("Vendre", "Flea"));
         let f = summary.flea.as_ref().unwrap();
@@ -373,7 +373,7 @@ mod tests {
         assert_eq!(card.rows[2].detail.as_deref(), Some("▲ 3,4\u{202F}%"));
         let trader = card.rows.iter().find(|r| r.label == "Therapist").unwrap();
         assert_eq!(trader.value, "14\u{202F}200 ₽");
-        // Le flea rapporte plus que le marchand, même après les frais.
+        // The flea pays more than the trader, even after the fees.
         assert_eq!(flea.accent, Accent::Best);
         assert_eq!(card.footer.as_deref(), Some("Prix relevés il y a 6 min"));
     }
@@ -399,7 +399,7 @@ mod tests {
         });
         assert_eq!(card.tone, Tone::Uncertain);
         let footer = card.footer.unwrap();
-        assert!(footer.starts_with("Uncertain read (71\u{202F}%) · others : Grizzly medical kit"), "{footer}");
+        assert!(footer.starts_with("Uncertain read (71\u{202F}%) · others: Grizzly medical kit"), "{footer}");
     }
 
     #[test]
@@ -448,11 +448,11 @@ mod tests {
         assert_eq!(advice.value, "Therapist");
         let pct = summary.advice.flea_gain_percent.unwrap().round();
         assert_eq!(advice.detail.as_deref(), Some(format!("flea +{pct}\u{202F}% (seuil 50\u{202F}%)").as_str()));
-        // La ligne du marchand passe en or, plus celle du flea.
+        // The trader row turns gold, the flea row no longer does.
         assert_eq!(card.rows.iter().find(|r| r.label == "Therapist").unwrap().accent, Accent::Best);
         assert_eq!(card.rows[1].accent, Accent::Normal);
 
-        // Le conseil peut être masqué.
+        // The advice can be hidden.
         let fields = OverlayFields { advice: false, ..OverlayFields::default() };
         let card = price_card(&PriceInput {
             item: it,

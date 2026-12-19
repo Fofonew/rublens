@@ -1,8 +1,8 @@
-//! Format brut de json.tarkov.dev et conversion vers le modèle.
+//! Raw json.tarkov.dev format and conversion to the model.
 //!
-//! Seuls les champs utiles sont déclarés : serde saute tout le reste en flux
-//! (propriétés d'armes, descriptions…), sans jamais construire d'arbre JSON
-//! complet en mémoire.
+//! Only the useful fields are declared: serde skips everything else while
+//! streaming (weapon properties, descriptions…), without ever building a full
+//! JSON tree in memory.
 
 use crate::resource::{ItemsPayload, NamesPayload, TradersPayload};
 use serde::Deserialize;
@@ -12,7 +12,7 @@ use std::fmt;
 use std::marker::PhantomData;
 use ts_core::{FleaMarket, Item, ItemFlags, Trader, TraderOffer};
 
-// ---------- Objets ----------
+// ---------- Items ----------
 
 #[derive(Deserialize)]
 pub(crate) struct ItemsFile {
@@ -154,7 +154,7 @@ impl RawItem {
     }
 }
 
-// ---------- Marchands ----------
+// ---------- Traders ----------
 
 #[derive(Deserialize)]
 pub(crate) struct TradersFile {
@@ -189,7 +189,7 @@ impl TradersFile {
     }
 }
 
-// ---------- Traductions ----------
+// ---------- Translations ----------
 
 #[derive(Deserialize)]
 pub(crate) struct NamesFile {
@@ -202,11 +202,11 @@ impl NamesFile {
     }
 }
 
-/// Suffixes des clés de traduction conservées.
+/// Suffixes of the translation keys that are kept.
 const KEPT_SUFFIXES: [&str; 3] = [" Name", " ShortName", " Nickname"];
 
-/// Ne garde que les traductions utiles (les descriptions, majoritaires en
-/// volume, sont sautées sans être allouées).
+/// Keeps only the useful translations (descriptions, most of the volume, are
+/// skipped without being allocated).
 struct FilteredNames(HashMap<String, String>);
 
 impl<'de> Deserialize<'de> for FilteredNames {
@@ -215,7 +215,7 @@ impl<'de> Deserialize<'de> for FilteredNames {
         impl<'de> Visitor<'de> for V {
             type Value = FilteredNames;
             fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
-                f.write_str("un objet de traductions")
+                f.write_str("a translations object")
             }
             fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
                 let mut out = HashMap::new();
@@ -235,9 +235,9 @@ impl<'de> Deserialize<'de> for FilteredNames {
     }
 }
 
-// ---------- Utilitaires serde ----------
+// ---------- serde helpers ----------
 
-/// Désérialise un objet `{ "<id>": T, … }` en `Vec<T>` (clés ignorées).
+/// Deserializes an object `{ "<id>": T, … }` into a `Vec<T>` (keys ignored).
 struct MapValues<T>(Vec<T>);
 
 impl<'de, T: Deserialize<'de>> Deserialize<'de> for MapValues<T> {
@@ -246,7 +246,7 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for MapValues<T> {
         impl<'de, T: Deserialize<'de>> Visitor<'de> for V<T> {
             type Value = MapValues<T>;
             fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
-                f.write_str("un objet indexé par identifiant")
+                f.write_str("an object keyed by id")
             }
             fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
                 let mut out = Vec::with_capacity(map.size_hint().unwrap_or(0));
@@ -260,13 +260,13 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for MapValues<T> {
     }
 }
 
-/// Entier positif tolérant : accepte entier, flottant ou `null`.
+/// Lenient positive integer: accepts an integer, a float or `null`.
 fn lenient_u64<'de, D: Deserializer<'de>>(d: D) -> Result<Option<u64>, D::Error> {
     struct V;
     impl<'de> Visitor<'de> for V {
         type Value = Option<u64>;
         fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
-            f.write_str("un nombre ou null")
+            f.write_str("a number or null")
         }
         fn visit_u64<E: de::Error>(self, v: u64) -> Result<Self::Value, E> {
             Ok(Some(v))
@@ -327,8 +327,8 @@ mod tests {
         assert_eq!(p.items.len(), 2);
         let m4 = p.items.iter().find(|i| i.id.starts_with("5447")).unwrap();
         assert_eq!(m4.last_low_price, Some(88_888));
-        assert_eq!(m4.avg24h_price, Some(102_530)); // flottant arrondi
-        assert_eq!(m4.low24h_price, None); // 0 → absent
+        assert_eq!(m4.avg24h_price, Some(102_530)); // rounded float
+        assert_eq!(m4.low24h_price, None); // 0 → missing
         assert_eq!(m4.high24h_price, None);
         assert!(m4.flags.contains(ItemFlags::GUN));
         assert_eq!(m4.sell_to_trader.len(), 2);

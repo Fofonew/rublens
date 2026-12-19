@@ -1,18 +1,17 @@
-//! Lecture de texte (OCR).
+//! Text reading (OCR).
 //!
-//! - [`prepare`] : découpe et prépare une zone (niveaux de gris, inversion
-//!   clair/sombre, agrandissement, marge) ; c'est souvent là que se joue la
-//!   précision ;
-//! - [`TextRecognizer`] : interface commune des moteurs, pour les comparer et
-//!   en changer sans toucher au reste ;
-//! - [`WinOcr`] : moteur intégré à Windows (Windows.Media.Ocr), gratuit, sans
-//!   modèle à embarquer.
+//! - [`prepare`]: crops and prepares a region (greyscale, light/dark
+//!   inversion, upscaling, padding); accuracy is often decided here;
+//! - [`TextRecognizer`]: common interface of the engines, to compare them and
+//!   switch between them without touching the rest;
+//! - [`WinOcr`]: engine built into Windows (Windows.Media.Ocr), free, with no
+//!   model to embed.
 
 pub mod prepare;
 #[cfg(windows)]
 mod winocr;
 
-pub use prepare::{Prepare, prepare};
+pub use prepare::{Prepare, prepare, stretch_levels};
 #[cfg(windows)]
 pub use winocr::WinOcr;
 
@@ -20,17 +19,17 @@ use ts_capture::Frame;
 
 #[derive(Debug, thiserror::Error)]
 pub enum OcrError {
-    #[error("aucun moteur OCR disponible pour « {0} » (module de langue Windows absent ?)")]
+    #[error("no OCR engine available for \"{0}\" (Windows language pack missing?)")]
     NoEngine(String),
-    #[error("image trop grande pour le moteur ({0} px, maximum {1})")]
+    #[error("image too large for the engine ({0} px, maximum {1})")]
     TooLarge(u32, u32),
-    #[error("zone vide")]
+    #[error("empty region")]
     Empty,
-    #[error("erreur système : {0}")]
+    #[error("system error: {0}")]
     System(String),
 }
 
-/// Ligne de texte reconnue, en coordonnées de l'image donnée au moteur.
+/// Recognized text line, in the coordinates of the image given to the engine.
 #[derive(Debug, Clone, PartialEq)]
 pub struct OcrLine {
     pub text: String,
@@ -46,24 +45,24 @@ pub struct OcrOutput {
 }
 
 impl OcrOutput {
-    /// Toutes les lignes, séparées par une espace.
+    /// All lines, separated by a space.
     pub fn text(&self) -> String {
         self.lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>().join(" ")
     }
 }
 
-/// Corrige les confusions dues à la police du jeu, avant la recherche du nom :
-/// le zéro barré de Tarkov est lu « @ » ou « Ø ».
+/// Fixes the confusions caused by the game font, before the name lookup:
+/// Tarkov's slashed zero is read as "@" or "Ø".
 pub fn clean_text(raw: &str) -> String {
     let fixed: String = raw.chars().map(|c| if matches!(c, '@' | 'Ø' | 'ø') { '0' } else { c }).collect();
     fixed.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// Moteur de reconnaissance de texte.
+/// Text recognition engine.
 pub trait TextRecognizer {
-    /// Nom du moteur (pour les mesures).
+    /// Engine name (for measurements).
     fn name(&self) -> String;
-    /// Lit le texte d'une image déjà préparée.
+    /// Reads the text of an already prepared image.
     fn recognize(&mut self, image: &Frame) -> Result<OcrOutput, OcrError>;
 }
 

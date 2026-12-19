@@ -1,5 +1,5 @@
-//! Assemble un catalogue à partir des 4 ressources, depuis le réseau, le cache
-//! disque ou le snapshot.
+//! Builds a catalogue from the 4 resources, from the network, the disk cache
+//! or the snapshot.
 
 use crate::cache::DiskCache;
 use crate::raw::{ItemsFile, NamesFile, TradersFile};
@@ -33,14 +33,14 @@ struct Parts {
     trader_names: Option<Slot<NamesPayload>>,
 }
 
-/// Résultat du rafraîchissement d'une ressource.
+/// Result of refreshing one resource.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ResourceOutcome {
-    /// Nouveau contenu téléchargé et analysé.
+    /// New content downloaded and parsed.
     Downloaded,
-    /// 304 : la copie locale est à jour.
+    /// 304: the local copy is up to date.
     NotModified,
-    /// Échec ; la copie locale (si elle existe) reste utilisée.
+    /// Failure; the local copy (if any) stays in use.
     Failed(String),
 }
 
@@ -54,7 +54,7 @@ pub struct ResourceReport {
 #[derive(Debug, Clone)]
 pub struct RefreshReport {
     pub resources: Vec<ResourceReport>,
-    /// Construction du catalogue et de ses index.
+    /// Building the catalogue and its indexes.
     pub build_ms: u128,
     pub total_ms: u128,
 }
@@ -68,14 +68,14 @@ impl RefreshReport {
         self.resources
             .iter()
             .filter_map(|r| match &r.outcome {
-                ResourceOutcome::Failed(e) => Some(format!("{} : {e}", r.key)),
+                ResourceOutcome::Failed(e) => Some(format!("{}: {e}", r.key)),
                 _ => None,
             })
             .collect()
     }
 }
 
-/// Chargeur de données (sans thread : utilisé par le service et par le banc d'essai).
+/// Data loader (no thread: used by the service and by the test bench).
 pub struct Loader {
     source: Arc<dyn RemoteSource>,
     cache: DiskCache,
@@ -89,8 +89,8 @@ impl Loader {
         Loader { source, cache, target: None, parts: Parts::default(), use_snapshot: true }
     }
 
-    /// Active ou non le repli sur le snapshot embarqué (désactivé dans les tests
-    /// pour ne pas dépendre des données réelles).
+    /// Enables or disables the fallback to the embedded snapshot (disabled in
+    /// tests so they do not depend on real data).
     pub fn with_snapshot(mut self, enabled: bool) -> Self {
         self.use_snapshot = enabled;
         self
@@ -100,17 +100,17 @@ impl Loader {
         &self.cache
     }
 
-    /// Catalogue construit uniquement à partir des données locales (cache
-    /// disque, sinon snapshot). Rapide : à utiliser au démarrage.
+    /// Catalogue built only from local data (disk cache, else snapshot).
+    /// Fast: use it at startup.
     pub fn load_local(&mut self, mode: GameMode, locale: Locale) -> Option<Catalog> {
         self.switch_target(mode, locale);
         self.build(mode, locale)
     }
 
-    /// Revalide / télécharge les 4 ressources puis construit le catalogue.
+    /// Revalidates / downloads the 4 resources, then builds the catalogue.
     ///
-    /// Une ressource en échec n'empêche pas les autres : la copie locale est
-    /// conservée. Erreur seulement si aucune donnée d'objets n'est disponible.
+    /// A failed resource does not block the others: the local copy is kept.
+    /// Error only if no item data is available.
     pub fn refresh(&mut self, mode: GameMode, locale: Locale) -> Result<(Catalog, RefreshReport), DataError> {
         let t0 = Instant::now();
         if self.target != Some((mode, locale)) {
@@ -161,7 +161,7 @@ impl Loader {
                     _ => None,
                 })
                 .collect();
-            DataError::Missing(format!("{} ({})", ResourceKey::Items(mode), errors.join(" ; ")))
+            DataError::Missing(format!("{} ({})", ResourceKey::Items(mode), errors.join("; ")))
         })?;
         let report = RefreshReport { resources: reports, build_ms: b0.elapsed().as_millis(), total_ms: t0.elapsed().as_millis() };
         Ok((catalog, report))
@@ -172,7 +172,7 @@ impl Loader {
         self.parts = Parts {
             items: load_slot(cache, snap, &ResourceKey::Items(mode)),
             traders: load_slot(cache, snap, &ResourceKey::Traders(mode)),
-            // Repli sur l'anglais si la langue demandée n'est pas encore disponible.
+            // Fall back to English if the requested language is not available yet.
             item_names: load_slot(cache, snap, &ResourceKey::ItemNames(mode, locale))
                 .or_else(|| load_slot(cache, snap, &ResourceKey::ItemNames(mode, Locale::En))),
             trader_names: load_slot(cache, snap, &ResourceKey::TraderNames(mode, locale))
@@ -210,9 +210,9 @@ impl Loader {
             Provenance::Disk => DataOrigin::Cache,
             Provenance::Snapshot => DataOrigin::Snapshot,
         };
-        // Le catalogue annonce la langue de ses noms **réels** : en cas de
-        // repli sur l'anglais, il le dit (l'appelant sait alors qu'il faut
-        // télécharger la langue demandée).
+        // The catalogue reports the language of its **actual** names: on a
+        // fallback to English, it says so (the caller then knows it must
+        // download the requested language).
         let wanted = ResourceKey::ItemNames(mode, locale).url_path();
         let actual_locale = match self.parts.item_names.as_ref() {
             Some(s) if s.entry.resource == wanted => locale,
@@ -222,7 +222,7 @@ impl Loader {
     }
 }
 
-/// Lit une ressource locale : la plus récente entre le cache disque et le snapshot.
+/// Reads a local resource: the newer of the disk cache and the snapshot.
 fn load_slot<T: DeserializeOwned>(cache: &DiskCache, use_snapshot: bool, key: &ResourceKey) -> Option<Slot<T>> {
     let disk = cache.read::<T>(key).map(|entry| Slot { entry, from: Provenance::Disk });
     let snap = if use_snapshot { snapshot::read::<T>(key).map(|entry| Slot { entry, from: Provenance::Snapshot }) } else { None };
@@ -242,8 +242,8 @@ fn refresh_slot<T: Serialize>(
 ) {
     let start = Instant::now();
     let path = key.url_path();
-    // Les validateurs d'une ressource de repli (noms anglais) ne valent pas
-    // pour la ressource demandée.
+    // The validators of a fallback resource (English names) do not apply
+    // to the requested resource.
     let validators = slot.as_ref().filter(|s| s.entry.resource == path).map(|s| s.entry.validators.clone()).unwrap_or_default();
     let now = ts_core::time::now_unix();
 
@@ -254,30 +254,30 @@ fn refresh_slot<T: Serialize>(
                 s.from = Provenance::Network;
                 ResourceOutcome::NotModified
             }
-            None => ResourceOutcome::Failed("304 reçu sans copie locale".into()),
+            None => ResourceOutcome::Failed("304 received without a local copy".into()),
         },
         Ok(Fetched::Body { body, validators }) => match parse(body) {
             Ok(payload) => {
                 let entry = CacheEntry { format: FORMAT_VERSION, resource: path.clone(), validators, fetched_at: now, payload };
                 if let Err(e) = cache.write(&key, &entry) {
-                    tracing::warn!("écriture du cache {key} impossible : {e}");
+                    tracing::warn!("cannot write cache {key}: {e}");
                 }
                 *slot = Some(Slot { entry, from: Provenance::Network });
                 ResourceOutcome::Downloaded
             }
-            Err(e) => ResourceOutcome::Failed(format!("analyse : {e}")),
+            Err(e) => ResourceOutcome::Failed(format!("parse: {e}")),
         },
         Err(e) => ResourceOutcome::Failed(e.to_string()),
     };
     match &outcome {
-        ResourceOutcome::Failed(e) => tracing::warn!("{key} : {e}"),
-        o => tracing::debug!("{key} : {o:?} en {} ms", start.elapsed().as_millis()),
+        ResourceOutcome::Failed(e) => tracing::warn!("{key}: {e}"),
+        o => tracing::debug!("{key}: {o:?} in {} ms", start.elapsed().as_millis()),
     }
     reports.push(ResourceReport { key, outcome, elapsed_ms: start.elapsed().as_millis() });
 }
 
-/// Télécharge une ressource sans validateurs et renvoie l'entrée prête à être
-/// écrite (génération du snapshot).
+/// Downloads a resource without validators and returns the entry ready to be
+/// written (snapshot generation).
 pub fn fetch_entry(source: &dyn RemoteSource, key: ResourceKey) -> Result<Vec<u8>, DataError> {
     let path = key.url_path();
     let (body, validators) = match source.get(&path, &Validators::default())? {
@@ -309,10 +309,10 @@ pub(crate) mod tests {
     use std::collections::HashMap;
     use std::sync::Mutex;
 
-    /// Faux serveur : contenu, ETag et compteur d'appels par chemin.
+    /// Fake server: content, ETag and call count per path.
     #[derive(Default)]
     pub struct FakeSource {
-        pub files: Mutex<HashMap<String, (String, String)>>, // chemin → (etag, corps)
+        pub files: Mutex<HashMap<String, (String, String)>>, // path → (etag, body)
         pub calls: Mutex<Vec<(String, Option<String>)>>,
         pub offline: Mutex<bool>,
     }
@@ -327,7 +327,7 @@ pub(crate) mod tests {
         fn get(&self, path: &str, v: &Validators) -> Result<Fetched, DataError> {
             self.calls.lock().unwrap().push((path.into(), v.etag.clone()));
             if *self.offline.lock().unwrap() {
-                return Err(DataError::Network("hors ligne".into()));
+                return Err(DataError::Network("offline".into()));
             }
             let files = self.files.lock().unwrap();
             let (etag, body) = files.get(path).ok_or(DataError::Http { status: 404, url: path.into() })?;
@@ -381,7 +381,7 @@ pub(crate) mod tests {
         let m = cat.search("Trousse de secour Salewa", &Default::default());
         assert_eq!(cat.item(m[0].item_index).unwrap().id, "i1");
 
-        // Deuxième passage : tout est revalidé par ETag (304), rien n'est retéléchargé.
+        // Second pass: everything is revalidated by ETag (304), nothing is downloaded again.
         let (_, report) = loader.refresh(GameMode::Regular, Locale::Fr).unwrap();
         assert!(report.resources.iter().all(|r| r.outcome == ResourceOutcome::NotModified), "{report:?}");
         let calls = server.calls.lock().unwrap();
@@ -397,7 +397,7 @@ pub(crate) mod tests {
         let (cat, report) = loader.refresh(GameMode::Regular, Locale::Fr).unwrap();
         assert_eq!(report.resources[0].outcome, ResourceOutcome::Downloaded);
         assert_eq!(cat.item_by_id("i1").unwrap().last_low_price, Some(25000));
-        // Les noms n'ont pas changé : 304, mais toujours appliqués.
+        // The names did not change: 304, but still applied.
         assert_eq!(report.resources[2].outcome, ResourceOutcome::NotModified);
         assert_eq!(cat.item_by_id("i1").unwrap().short_name, "Salewa");
     }
@@ -408,13 +408,13 @@ pub(crate) mod tests {
         let cache_dir = temp_cache("offline").dir().to_path_buf();
         Loader::new(server.clone(), DiskCache::new(&cache_dir)).with_snapshot(false).refresh(GameMode::Regular, Locale::Fr).unwrap();
 
-        // « Redémarrage » hors ligne.
+        // Offline "restart".
         *server.offline.lock().unwrap() = true;
         let mut loader = Loader::new(server.clone(), DiskCache::new(&cache_dir)).with_snapshot(false);
         let local = loader.load_local(GameMode::Regular, Locale::Fr).unwrap();
         assert_eq!(local.origin(), DataOrigin::Cache);
         assert_eq!(local.item_by_id("i1").unwrap().name, "Trousse de secours Salewa");
-        // Le rafraîchissement échoue partout mais renvoie quand même les données locales.
+        // The refresh fails everywhere but still returns the local data.
         let (cat, report) = loader.refresh(GameMode::Regular, Locale::Fr).unwrap();
         assert!(!report.all_ok());
         assert_eq!(cat.origin(), DataOrigin::Cache);
@@ -436,12 +436,12 @@ pub(crate) mod tests {
         server.put("regular/traders_en", "\"ten\"", r#"{"data":{"t1 Nickname":"Therapist"}}"#);
         let cache_dir = temp_cache("fallback").dir().to_path_buf();
         Loader::new(server.clone(), DiskCache::new(&cache_dir)).with_snapshot(false).refresh(GameMode::Regular, Locale::En).unwrap();
-        // Passage en allemand hors ligne : pas de noms « de » en cache → anglais.
+        // Switch to German while offline: no "de" names in cache → English.
         *server.offline.lock().unwrap() = true;
         let mut loader = Loader::new(server, DiskCache::new(&cache_dir)).with_snapshot(false);
         let cat = loader.load_local(GameMode::Regular, Locale::De).unwrap();
         assert_eq!(cat.item_by_id("i1").unwrap().name, "Salewa first aid kit");
-        // Le catalogue signale le repli : il contient des noms anglais.
+        // The catalogue reports the fallback: it holds English names.
         assert_eq!(cat.locale(), Locale::En);
     }
 }

@@ -1,5 +1,5 @@
-//! Dessin de la carte avec Direct2D/DirectWrite dans une DIB 32 bits
-//! (alpha prémultiplié), prête pour `UpdateLayeredWindow`.
+//! Drawing of the card with Direct2D/DirectWrite into a 32-bit DIB
+//! (premultiplied alpha), ready for `UpdateLayeredWindow`.
 
 use crate::{Accent, Card, Color, Style, Tone};
 use windows::Win32::Foundation::{D2DERR_RECREATE_TARGET, RECT};
@@ -22,7 +22,7 @@ use windows::Win32::Graphics::Gdi::{
 use windows::core::{HSTRING, Result};
 use windows_numerics::{Matrix3x2, Vector2};
 
-/// DIB 32 bits sélectionnée dans un DC mémoire.
+/// 32-bit DIB selected into a memory DC.
 pub(crate) struct Surface {
     dc: HDC,
     bitmap: HBITMAP,
@@ -33,12 +33,12 @@ pub(crate) struct Surface {
 }
 
 impl Surface {
-    fn new(width: u32, height: u32) -> Result<Surface> {
+    pub(crate) fn new(width: u32, height: u32) -> Result<Surface> {
         let info = BITMAPINFO {
             bmiHeader: BITMAPINFOHEADER {
                 biSize: size_of::<BITMAPINFOHEADER>() as u32,
                 biWidth: width as i32,
-                biHeight: -(height as i32), // de haut en bas
+                biHeight: -(height as i32), // top-down
                 biPlanes: 1,
                 biBitCount: 32,
                 biCompression: BI_RGB.0,
@@ -72,15 +72,15 @@ impl Surface {
         self.width
     }
 
-    /// Pixels BGRA (prémultipliés), ligne par ligne.
+    /// BGRA pixels (premultiplied), row by row.
     pub(crate) fn pixels(&self) -> &[u8] {
-        // SAFETY : la DIB fait width × height × 4 octets et vit tant que self.
+        // SAFETY: the DIB is width × height × 4 bytes and lives as long as self.
         unsafe { std::slice::from_raw_parts(self.bits, (self.width * self.height * 4) as usize) }
     }
 
-    /// Pixels BGRA (prémultipliés), ligne par ligne.
+    /// BGRA pixels (premultiplied), row by row.
     pub(crate) fn pixels_mut(&mut self) -> &mut [u8] {
-        // SAFETY : la DIB fait width × height × 4 octets et vit tant que self.
+        // SAFETY: the DIB is width × height × 4 bytes and lives as long as self.
         unsafe { std::slice::from_raw_parts_mut(self.bits, (self.width * self.height * 4) as usize) }
     }
 }
@@ -95,7 +95,7 @@ impl Drop for Surface {
     }
 }
 
-/// Formats de texte pour une police et une échelle données.
+/// Text formats for a given font and scale.
 struct Fonts {
     family: String,
     scale: f32,
@@ -115,7 +115,7 @@ pub(crate) struct Renderer {
     fonts: Option<Fonts>,
 }
 
-/// Texte mis en forme et mesuré.
+/// Laid out and measured text.
 struct Text {
     layout: IDWriteTextLayout,
     width: f32,
@@ -131,14 +131,14 @@ impl Renderer {
         }
     }
 
-    /// Dessine la carte ; renvoie la surface et la taille utile en pixels.
+    /// Draws the card; returns the surface and the used size in pixels.
     pub(crate) fn render_card(&mut self, card: &Card, style: &Style, scale: f32) -> Result<(&Surface, u32, u32)> {
         let k = scale.clamp(0.5, 4.0);
         self.ensure_fonts(style, k)?;
         let layout = self.layout(card, k, style.density.spacing())?;
         let (w, h) = (layout.width, layout.height);
         self.ensure_surface(w, h)?;
-        // Une cible perdue (pilote réinitialisé) est recréée une fois.
+        // A lost target (driver reset) is recreated once.
         if let Err(e) = self.draw(&layout, card, style, k) {
             if e.code() != D2DERR_RECREATE_TARGET {
                 return Err(e);
@@ -146,16 +146,16 @@ impl Renderer {
             self.target = None;
             self.draw(&layout, card, style, k)?;
         }
-        let surface = self.surface.as_ref().expect("surface créée ci-dessus");
+        let surface = self.surface.as_ref().expect("surface created above");
         Ok((surface, w, h))
     }
 
-    /// Icône de l'application (carré arrondi or, symbole rouble), en BGRA
-    /// prémultiplié sur une surface carrée.
+    /// Application icon (gold rounded square, rouble sign), as premultiplied
+    /// BGRA on a square surface.
     pub(crate) fn render_icon(&mut self, size: u32, style: &Style) -> Result<&mut Surface> {
         self.ensure_surface_exact(size)?;
         let target = self.target()?;
-        let surface = self.surface.as_ref().expect("surface créée ci-dessus");
+        let surface = self.surface.as_ref().expect("surface created above");
         let s = size as f32;
         unsafe {
             target.BindDC(surface.dc(), &RECT { left: 0, top: 0, right: size as i32, bottom: size as i32 })?;
@@ -184,7 +184,7 @@ impl Renderer {
             );
             target.EndDraw(None, None)?;
         }
-        Ok(self.surface.as_mut().expect("surface créée ci-dessus"))
+        Ok(self.surface.as_mut().expect("surface created above"))
     }
 
     fn target(&mut self) -> Result<ID2D1DCRenderTarget> {
@@ -192,19 +192,19 @@ impl Renderer {
             return Ok(t.clone());
         }
         let props = D2D1_RENDER_TARGET_PROPERTIES {
-            // Rendu logiciel : une carte se dessine en moins d'une ms sur le
-            // processeur, sans créer de périphérique sur le GPU du jeu (ni la
-            // mémoire du pilote qui va avec).
+            // Software rendering: a card draws in under a ms on the CPU,
+            // without creating a device on the game's GPU (nor the driver
+            // memory that comes with it).
             r#type: D2D1_RENDER_TARGET_TYPE_SOFTWARE,
             pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
-            // 96 dpi : on dessine en pixels physiques, l'échelle est gérée ici.
+            // 96 dpi: we draw in physical pixels, the scale is handled here.
             dpiX: 96.0,
             dpiY: 96.0,
             usage: D2D1_RENDER_TARGET_USAGE_NONE,
             minLevel: D2D1_FEATURE_LEVEL_DEFAULT,
         };
         let target = unsafe { self.d2d.CreateDCRenderTarget(&props)? };
-        // ClearType exige un fond opaque : niveaux de gris sur fond transparent.
+        // ClearType needs an opaque background: greyscale on a transparent one.
         unsafe { target.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE) };
         self.target = Some(target.clone());
         Ok(target)
@@ -213,7 +213,7 @@ impl Renderer {
     fn ensure_surface(&mut self, w: u32, h: u32) -> Result<()> {
         let big_enough = self.surface.as_ref().is_some_and(|s| s.width >= w && s.height >= h);
         if !big_enough {
-            // Marge pour éviter de réallouer à chaque carte un peu plus grande.
+            // Headroom to avoid reallocating for each slightly larger card.
             self.surface = Some(Surface::new(w.next_multiple_of(64), h.next_multiple_of(64))?);
         }
         Ok(())
@@ -257,7 +257,7 @@ impl Renderer {
     }
 
     fn layout(&self, card: &Card, k: f32, spacing: f32) -> Result<CardLayout> {
-        let f = self.fonts.as_ref().expect("polices créées avant la mise en page");
+        let f = self.fonts.as_ref().expect("fonts created before layout");
         let dw = &self.dwrite;
         let max_w = 440.0 * k;
         let title = measure(dw, &card.title, &f.title, max_w, true)?;
@@ -323,7 +323,7 @@ impl Renderer {
 
     fn draw(&mut self, l: &CardLayout, card: &Card, style: &Style, k: f32) -> Result<()> {
         let target = self.target()?;
-        let surface = self.surface.as_ref().expect("surface créée avant le dessin");
+        let surface = self.surface.as_ref().expect("surface created before drawing");
         let p = &style.palette;
         let (w, h) = (l.width as f32, l.height as f32);
         let m = &l.metrics;
@@ -335,14 +335,14 @@ impl Renderer {
             let brush: ID2D1SolidColorBrush = target.CreateSolidColorBrush(&color(p.background), None)?;
             let set = |c: Color| brush.SetColor(&color(c));
 
-            // Fond et liseré.
+            // Background and border.
             let card_rect = D2D1_ROUNDED_RECT { rect: rect_f(0.5, 0.5, w - 0.5, h - 0.5), radiusX: 6.0 * k, radiusY: 6.0 * k };
             set(p.background.with_alpha(style.background_opacity.clamp(0.2, 1.0)));
             target.FillRoundedRectangle(&card_rect, &brush);
             set(p.border);
             target.DrawRoundedRectangle(&card_rect, &brush, 1.0, None);
 
-            // Bande d'accent à gauche : sa couleur dit si le résultat est sûr.
+            // Accent stripe on the left: its color tells whether the result is certain.
             let tone = match card.tone {
                 Tone::Normal => p.best,
                 Tone::Uncertain => p.uncertain,
@@ -409,7 +409,7 @@ impl Renderer {
     }
 }
 
-/// Espacements, proportionnels à l'échelle.
+/// Spacing, proportional to the scale.
 struct Metrics {
     pad: f32,
     stripe_x: f32,
@@ -424,7 +424,7 @@ struct Metrics {
 }
 
 impl Metrics {
-    /// `spacing` : facteur des marges et espacements (densité).
+    /// `spacing`: factor of the margins and spacing (density).
     fn new(k: f32, spacing: f32) -> Self {
         let s = k * spacing;
         let stripe_x = (7.0 * s).round().max(3.0);
@@ -458,7 +458,7 @@ struct CardLayout {
     metrics: Metrics,
 }
 
-/// Ligne mise en forme, et son ordonnée une fois placée.
+/// Laid out row, and its y coordinate once placed.
 struct RowText {
     label: Text,
     value: Text,

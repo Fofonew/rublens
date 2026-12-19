@@ -1,7 +1,7 @@
-//! Bruit d'OCR synthétique, pour évaluer la recherche floue avant d'avoir de
-//! vraies captures.
+//! Synthetic OCR noise, to evaluate the fuzzy search before having real
+//! captures.
 
-/// Générateur pseudo-aléatoire minimal (xorshift64*), reproductible.
+/// Minimal, reproducible pseudo-random generator (xorshift64*).
 pub struct Rng(u64);
 
 impl Rng {
@@ -27,7 +27,7 @@ impl Rng {
     }
 }
 
-/// Confusions typiques d'un OCR sur une police condensée.
+/// Typical OCR confusions on a condensed font.
 fn confusable(c: char) -> Option<&'static str> {
     Some(match c {
         'l' => "I",
@@ -54,8 +54,8 @@ fn confusable(c: char) -> Option<&'static str> {
     })
 }
 
-/// Applique, caractère par caractère avec la probabilité `p`, une confusion,
-/// une suppression ou un espace parasite ; tronque parfois le nom avec « ... ».
+/// Applies, character by character with probability `p`, a confusion, a
+/// deletion or a stray space; sometimes truncates the name with "...".
 pub fn corrupt(s: &str, p: f64, rng: &mut Rng) -> String {
     let mut out = String::with_capacity(s.len() + 8);
     for c in s.chars() {
@@ -68,14 +68,14 @@ pub fn corrupt(s: &str, p: f64, rng: &mut Rng) -> String {
                 Some(r) => out.push_str(r),
                 None => out.push(c),
             },
-            2 => {} // caractère perdu
+            2 => {} // character lost
             _ => {
                 out.push(c);
                 out.push(' ');
             }
         }
     }
-    // 10 % des noms longs tronqués par l'interface.
+    // 10 % of long names are truncated by the interface.
     let len = out.chars().count();
     if len > 30 && rng.chance(0.10) {
         let keep = 20 + rng.below(len - 25);

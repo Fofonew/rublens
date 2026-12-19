@@ -1,6 +1,6 @@
-//! Formatage des montants et des durées pour l'affichage.
+//! Formatting of amounts and durations for display.
 
-/// `88888` → `88 888 ₽` (espace fine insécable comme séparateur de milliers).
+/// `88888` → `88 888 ₽` (narrow no-break space as the thousands separator).
 pub fn rub(v: u64) -> String {
     let mut out = group_thousands(v);
     out.push_str(" ₽");
@@ -20,7 +20,7 @@ pub fn group_thousands(v: u64) -> String {
     out
 }
 
-/// Montant dans une devise : `12 345 ₽`, `$1 234`, `€987`.
+/// Amount in a currency: `12 345 ₽`, `$1 234`, `€987`.
 pub fn money(v: u64, currency: &str) -> String {
     match currency {
         "RUB" => rub(v),
@@ -30,19 +30,20 @@ pub fn money(v: u64, currency: &str) -> String {
     }
 }
 
-/// Durée écoulée depuis un horodatage Unix, en clair.
-pub fn ago(unix: i64) -> String {
-    ago_at(unix, crate::time::now_unix())
+/// Time elapsed since a Unix timestamp, in readable form. `day` is the
+/// language's abbreviation for days ("d", "j").
+pub fn ago(unix: i64, day: &str) -> String {
+    ago_at(unix, crate::time::now_unix(), day)
 }
 
-/// Comme [`ago`], avec une date de référence explicite (tests).
-pub fn ago_at(unix: i64, now: i64) -> String {
+/// Like [`ago`], with an explicit reference time (tests).
+pub fn ago_at(unix: i64, now: i64, day: &str) -> String {
     let d = (now - unix).max(0);
     match d {
         0..60 => format!("{d} s"),
         60..3600 => format!("{} min", d / 60),
         3600..86_400 => format!("{} h {:02} min", d / 3600, (d % 3600) / 60),
-        _ => format!("{} j", d / 86_400),
+        _ => format!("{} {day}", d / 86_400),
     }
 }
 
@@ -62,8 +63,9 @@ mod tests {
     fn currencies_and_durations() {
         assert_eq!(money(1234, "USD"), "$1\u{202F}234");
         assert_eq!(money(5, "EUR"), "€5");
-        assert_eq!(ago_at(100, 130), "30 s");
-        assert_eq!(ago_at(0, 3 * 3600 + 5 * 60), "3 h 05 min");
-        assert_eq!(ago_at(0, 3 * 86_400), "3 j");
+        assert_eq!(ago_at(100, 130, "d"), "30 s");
+        assert_eq!(ago_at(0, 3 * 3600 + 5 * 60, "d"), "3 h 05 min");
+        assert_eq!(ago_at(0, 3 * 86_400, "d"), "3 d");
+        assert_eq!(ago_at(0, 3 * 86_400, "j"), "3 j");
     }
 }

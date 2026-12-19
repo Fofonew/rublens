@@ -1,201 +1,113 @@
-//! Textes de l'interface (français, anglais par défaut pour les autres
-//! langues en attendant de vrais fichiers de traduction).
+//! Texts of the cards, tray menu and notifications, from the language files
+//! (`locales/<code>.toml`, section `[card]`).
 
+use crate::i18n::{self, Texts};
+use std::collections::HashMap;
+use std::sync::OnceLock;
 use ts_core::Locale;
 
-pub struct Labels {
-    /// Virgule décimale (« 3,4 % ») plutôt que point.
-    pub decimal_comma: bool,
-    pub flea_recent: &'static str,
-    pub avg24h: &'static str,
-    pub flea_fee: &'static str,
-    pub flea: &'static str,
-    pub flea_banned: &'static str,
-    pub no_price: &'static str,
-    pub no_trader: &'static str,
-    pub traders: &'static str,
-    pub per_slot: &'static str,
-    pub net: &'static str,
-    pub sell: &'static str,
-    pub version: &'static str,
-    pub just_updated: &'static str,
-    pub update_available: &'static str,
-    pub update_hint: &'static str,
-    pub up_to_date: &'static str,
-    pub update_failed: &'static str,
-    pub update_installing: &'static str,
-    pub no_release: &'static str,
-    pub menu_install_update: &'static str,
-    pub menu_check_update: &'static str,
-    pub threshold: &'static str,
-    pub flea_banned_short: &'static str,
-    pub no_flea_price: &'static str,
-    pub no_trader_short: &'static str,
-    pub updated_ago: &'static str,
-    pub offline_data: &'static str,
-    pub uncertain: &'static str,
-    pub others: &'static str,
-    pub nothing_found: &'static str,
-    pub nothing_hint: &'static str,
-    pub unreadable: &'static str,
-    pub unreadable_hint: &'static str,
-    pub unknown_item: &'static str,
-    pub data_loading: &'static str,
-    pub outside_game: &'static str,
-    pub capture_failed: &'static str,
-    pub ready: &'static str,
-    pub scan_key: &'static str,
-    pub mode: &'static str,
-    pub game_language: &'static str,
-    pub items: &'static str,
-    pub menu_refresh: &'static str,
-    pub menu_settings: &'static str,
-    pub menu_logs: &'static str,
-    pub menu_quit: &'static str,
-    pub menu_auto: &'static str,
-    pub menu_panel: &'static str,
-    pub menu_move_panel: &'static str,
-    pub quick_key: &'static str,
-    pub auto_scan: &'static str,
-    pub on: &'static str,
-    pub off: &'static str,
-    pub panel_hint: &'static str,
-    pub click: &'static str,
-    pub right_click: &'static str,
-    pub middle_click: &'static str,
+macro_rules! labels {
+    ($($field:ident),* $(,)?) => {
+        pub struct Labels {
+            /// Decimal comma ("3,4 %") rather than point.
+            pub decimal_comma: bool,
+            $(pub $field: &'static str,)*
+        }
+
+        impl Labels {
+            fn from_texts(t: &'static Texts) -> Labels {
+                Labels {
+                    decimal_comma: t.get("card.decimal_comma") == "true",
+                    $($field: t.get(concat!("card.", stringify!($field))),)*
+                }
+            }
+        }
+    };
 }
 
-static FR: Labels = Labels {
-    decimal_comma: true,
-    flea_recent: "Flea (récent)",
-    avg24h: "Moyenne 24 h",
-    flea_fee: "Frais de vente",
-    flea: "Flea",
-    flea_banned: "Interdit",
-    no_price: "Pas de prix",
-    no_trader: "Aucun rachat",
-    traders: "Marchands",
-    per_slot: "/case",
-    net: "net",
-    sell: "Vendre",
-    version: "Version",
-    just_updated: "mise à jour installée",
-    update_available: "Mise à jour disponible",
-    update_hint: "Menu de l'icône ₽ → Installer la mise à jour",
-    up_to_date: "Rublens est à jour",
-    update_failed: "Mise à jour impossible",
-    update_installing: "Installation de la mise à jour…",
-    no_release: "Aucune version publiée pour l'instant",
-    menu_install_update: "Installer la mise à jour",
-    menu_check_update: "Rechercher les mises à jour",
-    threshold: "seuil",
-    flea_banned_short: "interdit au flea",
-    no_flea_price: "pas de prix flea",
-    no_trader_short: "aucun marchand",
-    updated_ago: "Prix relevés il y a {}",
-    offline_data: "Données hors ligne",
-    uncertain: "Lecture incertaine",
-    others: "autres",
-    nothing_found: "Aucun objet sous le curseur",
-    nothing_hint: "Survolez un objet (infobulle visible) ou une fenêtre d'inspection",
-    unreadable: "Nom illisible",
-    unreadable_hint: "Réessayez quand l'infobulle est entièrement affichée",
-    unknown_item: "Objet inconnu",
-    data_loading: "Données en cours de chargement",
-    outside_game: "Curseur hors de la fenêtre du jeu",
-    capture_failed: "Capture d'écran impossible",
-    ready: "Rublens est prêt",
-    scan_key: "Scanner",
-    mode: "Mode",
-    game_language: "Langue du jeu",
-    items: "objets",
-    menu_refresh: "Actualiser les prix",
-    menu_settings: "Réglages…",
-    menu_logs: "Ouvrir le dossier des journaux",
-    menu_quit: "Quitter",
-    menu_auto: "Scan automatique au survol",
-    menu_panel: "Panneau fixe (au lieu de la carte)",
-    menu_move_panel: "Déplacer le panneau",
-    quick_key: "Lecture rapide",
-    auto_scan: "Scan auto",
-    on: "activé",
-    off: "désactivé",
-    panel_hint: "Glissez pour déplacer · verrouillez depuis l'icône ₽",
-    click: "clic",
-    right_click: "clic droit",
-    middle_click: "clic molette",
-};
+labels!(
+    colon,
+    quoted,
+    days,
+    settings_title,
+    ocr_missing,
+    flea_recent,
+    avg24h,
+    flea_fee,
+    flea,
+    flea_banned,
+    no_price,
+    no_trader,
+    traders,
+    per_slot,
+    net,
+    sell,
+    version,
+    just_updated,
+    update_available,
+    update_hint,
+    up_to_date,
+    update_failed,
+    update_installing,
+    no_release,
+    menu_install_update,
+    menu_check_update,
+    threshold,
+    flea_banned_short,
+    no_flea_price,
+    no_trader_short,
+    updated_ago,
+    offline_data,
+    uncertain,
+    others,
+    nothing_found,
+    nothing_hint,
+    unreadable,
+    unreadable_hint,
+    unknown_item,
+    data_loading,
+    outside_game,
+    capture_failed,
+    ready,
+    scan_key,
+    mode,
+    game_language,
+    items,
+    menu_refresh,
+    menu_settings,
+    menu_logs,
+    menu_quit,
+    menu_auto,
+    menu_panel,
+    menu_move_panel,
+    quick_key,
+    auto_scan,
+    on,
+    off,
+    panel_hint,
+    click,
+    right_click,
+    middle_click,
+);
 
-static EN: Labels = Labels {
-    decimal_comma: false,
-    flea_recent: "Flea (recent)",
-    avg24h: "24 h average",
-    flea_fee: "Listing fee",
-    flea: "Flea",
-    flea_banned: "Banned",
-    no_price: "No price",
-    no_trader: "No buyer",
-    traders: "Traders",
-    per_slot: "/slot",
-    net: "net",
-    sell: "Sell",
-    version: "Version",
-    just_updated: "update installed",
-    update_available: "Update available",
-    update_hint: "Tray icon ₽ menu → Install the update",
-    up_to_date: "Rublens is up to date",
-    update_failed: "Update failed",
-    update_installing: "Installing the update…",
-    no_release: "No release published yet",
-    menu_install_update: "Install the update",
-    menu_check_update: "Check for updates",
-    threshold: "threshold",
-    flea_banned_short: "flea banned",
-    no_flea_price: "no flea price",
-    no_trader_short: "no trader",
-    updated_ago: "Prices from {} ago",
-    offline_data: "Offline data",
-    uncertain: "Uncertain read",
-    others: "others",
-    nothing_found: "No item under the cursor",
-    nothing_hint: "Hover an item (tooltip visible) or an inspect window",
-    unreadable: "Unreadable name",
-    unreadable_hint: "Try again once the tooltip is fully shown",
-    unknown_item: "Unknown item",
-    data_loading: "Loading data",
-    outside_game: "Cursor outside the game window",
-    capture_failed: "Screen capture failed",
-    ready: "Rublens is ready",
-    scan_key: "Scan",
-    mode: "Mode",
-    game_language: "Game language",
-    items: "items",
-    menu_refresh: "Refresh prices",
-    menu_settings: "Settings…",
-    menu_logs: "Open logs folder",
-    menu_quit: "Quit",
-    menu_auto: "Automatic scan on hover",
-    menu_panel: "Fixed panel (instead of the card)",
-    menu_move_panel: "Move the panel",
-    quick_key: "Quick read",
-    auto_scan: "Auto scan",
-    on: "on",
-    off: "off",
-    panel_hint: "Drag to move · lock it from the ₽ icon",
-    click: "click",
-    right_click: "right click",
-    middle_click: "middle click",
-};
-
+/// Labels of `locale` (English when the language has no file).
 pub fn for_locale(locale: Locale) -> &'static Labels {
-    match locale {
-        Locale::Fr => &FR,
-        _ => &EN,
-    }
+    static CACHE: OnceLock<HashMap<&'static str, &'static Labels>> = OnceLock::new();
+    let texts = i18n::texts(locale);
+    let cache = CACHE.get_or_init(|| {
+        i18n::available()
+            .into_iter()
+            .map(|l| {
+                let t = i18n::texts(l);
+                (t.code(), &*Box::leak(Box::new(Labels::from_texts(t))))
+            })
+            .collect()
+    });
+    cache.get(texts.code()).copied().unwrap_or_else(|| Box::leak(Box::new(Labels::from_texts(texts))))
 }
 
 impl Labels {
-    /// Raccourci lisible : « Shift+clic » plutôt que « Shift+MouseLeft ».
+    /// Readable shortcut: "Shift+click" rather than "Shift+MouseLeft".
     pub fn key(&self, hotkey: &ts_config::Hotkey) -> String {
         hotkey
             .to_string()
@@ -208,7 +120,27 @@ impl Labels {
         if on { self.on } else { self.off }
     }
 
-    /// « Prix relevés il y a 6 min » / « Prices from 6 min ago ».
+    /// `label: value`, with the language's punctuation.
+    pub fn pair(&self, label: &str, value: &str) -> String {
+        format!("{label}{}{value}", self.colon)
+    }
+
+    /// `text` between the language's quotation marks.
+    pub fn quote(&self, text: &str) -> String {
+        self.quoted.replace("{}", text)
+    }
+
+    /// Time since a Unix timestamp ("6 min", "2 h 05 min", "3 d").
+    pub fn elapsed(&self, unix: i64, now: i64) -> String {
+        ts_core::format::ago_at(unix, now, self.days)
+    }
+
+    /// The OCR engine cannot read the game's script.
+    pub fn ocr_missing(&self, engine: &str, game: &str) -> String {
+        self.ocr_missing.replace("{engine}", engine).replace("{game}", game)
+    }
+
+    /// "Prices from 6 min ago".
     pub fn ago(&self, duration: &str) -> String {
         self.updated_ago.replace("{}", duration)
     }

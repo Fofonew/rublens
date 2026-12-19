@@ -1,7 +1,7 @@
-//! Moteur intégré à Windows (Windows.Media.Ocr).
+//! Engine built into Windows (Windows.Media.Ocr).
 //!
-//! Disponible pour les langues dont le module « OCR » est installé dans
-//! Windows (Paramètres › Heure et langue). Aucun modèle à embarquer.
+//! Available for the languages whose "OCR" pack is installed in Windows
+//! (Settings › Time & language). No model to embed.
 
 use crate::{OcrError, OcrLine, OcrOutput, TextRecognizer};
 use ts_capture::Frame;
@@ -22,17 +22,17 @@ pub struct WinOcr {
 }
 
 impl WinOcr {
-    /// Moteur pour une langue (`en-US`, `fr`, `ru`…) ; erreur
-    /// [`OcrError::NoEngine`] si le module de langue n'est pas installé.
+    /// Engine for a language (`en-US`, `fr`, `ru`…); error
+    /// [`OcrError::NoEngine`] if the language pack is not installed.
     pub fn new(language_tag: &str) -> Result<WinOcr, OcrError> {
         let lang = Language::CreateLanguage(&HSTRING::from(language_tag)).map_err(sys)?;
         let engine = OcrEngine::TryCreateFromLanguage(&lang).map_err(|_| OcrError::NoEngine(language_tag.to_owned()))?;
         Self::wrap(engine)
     }
 
-    /// Moteur pour les langues du profil Windows.
+    /// Engine for the languages of the Windows profile.
     pub fn from_user_profile() -> Result<WinOcr, OcrError> {
-        let engine = OcrEngine::TryCreateFromUserProfileLanguages().map_err(|_| OcrError::NoEngine("profil".into()))?;
+        let engine = OcrEngine::TryCreateFromUserProfileLanguages().map_err(|_| OcrError::NoEngine("user profile".into()))?;
         Self::wrap(engine)
     }
 
@@ -42,7 +42,7 @@ impl WinOcr {
         Ok(WinOcr { engine, language, max_dim })
     }
 
-    /// Langues pour lesquelles Windows sait faire de l'OCR sur ce PC.
+    /// Languages for which Windows can run OCR on this PC.
     pub fn available_languages() -> Vec<String> {
         let Ok(list) = OcrEngine::AvailableRecognizerLanguages() else { return Vec::new() };
         let n = list.Size().unwrap_or(0);
@@ -78,7 +78,7 @@ impl TextRecognizer for WinOcr {
         for i in 0..lines.Size().map_err(sys)? {
             let line = lines.GetAt(i).map_err(sys)?;
             let text = line.Text().map_err(sys)?.to_string_lossy();
-            // Boîte englobante de la ligne = union des mots.
+            // Bounding box of the line = union of the words.
             let words = line.Words().map_err(sys)?;
             let (mut l, mut t, mut r, mut b) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
             for j in 0..words.Size().map_err(sys)? {

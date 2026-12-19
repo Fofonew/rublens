@@ -1,15 +1,15 @@
-//! Configuration de Rublens.
+//! Rublens configuration.
 //!
-//! Principe : tout ce qui varie selon le joueur ou sa machine (langue du jeu,
-//! mode PvP/PvE, raccourcis, apparence…) est un réglage, avec une valeur par
-//! défaut raisonnable et, quand c'est possible, une détection automatique
-//! (`LanguageSetting::Auto`). Aucun module ne lit de valeur codée en dur.
+//! Principle: everything that varies with the player or their machine (game
+//! language, PvP/PvE mode, hotkeys, appearance, ...) is a setting, with a
+//! sensible default value and, when possible, automatic detection
+//! (`LanguageSetting::Auto`). No module reads a hard-coded value.
 //!
-//! - [`Settings`] : la structure complète, sérialisée en TOML ;
-//! - [`ConfigStore`] : chargement, validation, sauvegarde atomique et
-//!   notification des abonnés à chaque changement ;
-//! - [`AppPaths`] : emplacements des fichiers (mode installé ou portable) ;
-//! - [`Hotkey`] : raccourcis clavier lisibles (`"Ctrl+Shift+F9"`).
+//! - [`Settings`]: the full structure, serialized as TOML;
+//! - [`ConfigStore`]: loading, validation, atomic saving and notification of
+//!   subscribers on each change;
+//! - [`AppPaths`]: file locations (installed or portable mode);
+//! - [`Hotkey`]: readable keyboard shortcuts (`"Ctrl+Shift+F9"`).
 
 pub mod hotkey;
 pub mod paths;

@@ -1,23 +1,23 @@
-//! Normalisation de texte multilingue.
+//! Multilingual text normalization.
 //!
-//! Le même traitement est appliqué aux noms du catalogue et aux sorties OCR :
-//! la comparaison se fait donc toujours entre formes normalisées, quelle que
-//! soit la langue du jeu.
+//! The same processing is applied to catalog names and to OCR output, so the
+//! comparison is always between normalized forms, whatever the game
+//! language.
 //!
-//! Étapes :
-//! 1. décomposition de compatibilité Unicode (NFKD) : `ﬁ` → `fi`, chiffres
-//!    pleine chasse → ASCII, `é` → `e` + accent ;
-//! 2. suppression des diacritiques latins/cyrilliques (U+0300 à U+036F). Les
-//!    marques des écritures CJK (dakuten japonais…) sont conservées ;
-//! 3. repli des homoglyphes cyrilliques sur le latin (`а` cyrillique → `a`) :
-//!    l'OCR confond souvent les deux, le même repli des deux côtés supprime le
-//!    problème (RatScanner fait l'équivalent avec `CyrillicToLatin`) ;
-//! 4. minuscules ;
-//! 5. ponctuation et séparateurs → espace unique.
+//! Steps:
+//! 1. Unicode compatibility decomposition (NFKD): `ﬁ` → `fi`, full-width
+//!    digits → ASCII, `é` → `e` + accent;
+//! 2. removal of Latin/Cyrillic diacritics (U+0300 to U+036F). The marks of
+//!    CJK scripts (Japanese dakuten, ...) are kept;
+//! 3. folding of Cyrillic homoglyphs to Latin (Cyrillic `а` → `a`): OCR often
+//!    confuses the two, and the same folding on both sides removes the
+//!    problem (RatScanner does the same with `CyrillicToLatin`);
+//! 4. lowercase;
+//! 5. punctuation and separators → single space.
 
 use unicode_normalization::UnicodeNormalization;
 
-/// Normalise une chaîne pour la comparaison floue.
+/// Normalizes a string for fuzzy comparison.
 pub fn normalize(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     let mut pending_space = false;
@@ -33,8 +33,8 @@ pub fn normalize(input: &str) -> String {
             pending_space = false;
             out.extend(c.to_lowercase());
         } else if is_kept_mark(c) {
-            // Marques combinantes non latines (ex. dakuten) : on les garde
-            // collées au caractère précédent.
+            // Non-Latin combining marks (e.g. dakuten): keep them attached
+            // to the previous character.
             out.push(c);
         } else {
             pending_space = true;
@@ -43,8 +43,8 @@ pub fn normalize(input: &str) -> String {
     out
 }
 
-/// Indique si la chaîne se termine par des points de suspension, ce qui
-/// signale un nom tronqué par l'interface du jeu.
+/// Tells whether the string ends with an ellipsis, which marks a name
+/// truncated by the game interface.
 pub fn has_ellipsis(input: &str) -> bool {
     let t = input.trim_end();
     t.ends_with("...") || t.ends_with('…')
@@ -58,7 +58,7 @@ fn is_kept_mark(c: char) -> bool {
     matches!(c, '\u{3099}' | '\u{309A}')
 }
 
-/// Homoglyphes cyrilliques → latin (majuscules et minuscules).
+/// Cyrillic homoglyphs → Latin (uppercase and lowercase).
 fn fold_confusable(c: char) -> char {
     match c {
         'А' => 'A',
@@ -110,16 +110,16 @@ mod tests {
 
     #[test]
     fn cyrillic_and_latin_lookalikes_converge() {
-        // « АК-74М » écrit en cyrillique vs le même texte lu en latin par l'OCR.
+        // "АК-74М" written in Cyrillic vs the same text read as Latin by the OCR.
         assert_eq!(normalize("АК-74М"), normalize("AK-74M"));
         assert_eq!(normalize("Сок"), normalize("Cok"));
-        // Les lettres sans équivalent restent cyrilliques ; с, о, е sont repliées.
+        // Letters without an equivalent stay Cyrillic; с, о, е are folded.
         assert_eq!(normalize("Пистолет"), "\u{43f}\u{438}c\u{442}o\u{43b}e\u{442}");
     }
 
     #[test]
     fn keeps_cjk() {
-        // La sortie est en forme décomposée (NFKD) : le dakuten reste présent.
+        // The output is in decomposed form (NFKD): the dakuten is still there.
         let expected: String = "ガスマスク gp 5".nfkd().collect();
         assert_eq!(normalize("ガスマスク GP-5"), expected);
         assert_eq!(normalize("医疗包"), "医疗包");

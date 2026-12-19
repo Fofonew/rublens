@@ -1,8 +1,8 @@
-//! Embarque les fichiers du snapshot (`snapshot/*.json.gz`) dans le binaire.
+//! Embeds the snapshot files (`snapshot/*.json.gz`) in the binary.
 //!
-//! Si le dossier est vide ou absent, le crate compile quand même : le snapshot
-//! est simplement vide (l'application démarre alors sur le cache disque ou se
-//! télécharge les données au premier lancement). Les fichiers se génèrent avec
+//! If the folder is empty or missing, the crate still builds: the snapshot is
+//! just empty (the application then starts from the disk cache or downloads
+//! the data on first launch). Generate the files with
 //! `cargo run -p ts-bench --release -- snapshot`.
 
 use std::path::PathBuf;
@@ -19,8 +19,7 @@ fn main() {
         .unwrap_or_default();
     files.sort();
 
-    let mut out =
-        String::from("/// Fichiers du snapshot embarqué : (nom, contenu gzip).\npub static SNAPSHOT_FILES: &[(&str, &[u8])] = &[\n");
+    let mut out = String::from("/// Embedded snapshot files: (name, gzip content).\npub static SNAPSHOT_FILES: &[(&str, &[u8])] = &[\n");
     for f in &files {
         println!("cargo:rerun-if-changed={}", f.display());
         let name = f.file_name().unwrap().to_string_lossy();

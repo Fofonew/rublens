@@ -1,92 +1,92 @@
-# Développement
+# Development
 
-Rust 2024, Windows uniquement. L'étude des technologies, les mesures et la feuille de route sont dans [PLAN.md](../PLAN.md).
+Rust 2024, Windows only. The technology study, the measurements and the roadmap are in [PLAN.md](../PLAN.md).
 
-## Construire et vérifier
+## Build and check
 
 ```sh
-cargo build --release                                 # exécutables dans target/release/
+cargo build --release                                 # executables in target/release/
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 
-Si `rublens.exe` tourne, Windows refuse de l'écraser (« Accès refusé »). Renommez-le avant de recompiler : il continue de tourner sous son nouveau nom.
+If `rublens.exe` is running, Windows refuses to overwrite it ("Access denied"). Rename it before rebuilding: it keeps running under its new name.
 
-## Organisation
+## Layout
 
-| Crate | Rôle |
+| Crate | Role |
 |---|---|
-| `ts-core` | logique pure : recherche floue, prix, taxe flea, conseil de vente |
-| `ts-data` | téléchargement et cache des données tarkov.dev, snapshot embarqué |
-| `ts-config` | réglages : valeurs par défaut, validation, fichier `config.toml` |
-| `ts-platform` | fenêtre du jeu, langue, résolution, processus |
-| `ts-capture` | capture de la fenêtre du jeu |
-| `ts-vision` | détection de l'infobulle, de la fenêtre d'inspection et du nom court |
-| `ts-ocr` | OCR de Windows (Windows.Media.Ocr) |
-| `ts-input` | raccourcis et lecture de la souris, sans crochet |
-| `ts-overlay` | carte et panneau (Win32, Direct2D, DirectWrite) |
-| `ts-scan` | chaîne de scan et minuterie du scan automatique |
-| `ts-update` | manifeste, téléchargement vérifié, remplacement de l'exécutable |
-| `apps/rublens` | l'application ; fenêtre de réglages (egui) avec `--settings` |
-| `apps/ts-bench` | mesures et diagnostics |
-| `apps/ts-collector` | collecte de captures de référence |
+| `ts-core` | pure logic: fuzzy search, prices, flea fee, selling advice |
+| `ts-data` | download and cache of the tarkov.dev data, embedded snapshot |
+| `ts-config` | settings: default values, validation, `config.toml` file |
+| `ts-platform` | game window, language, resolution, processes |
+| `ts-capture` | capture of the game window |
+| `ts-vision` | detection of the tooltip, the inspection window and the short name |
+| `ts-ocr` | Windows OCR (Windows.Media.Ocr) |
+| `ts-input` | hotkeys and mouse reading, without hooks |
+| `ts-overlay` | card and panel (Win32, Direct2D, DirectWrite) |
+| `ts-scan` | scan pipeline and automatic scan timer |
+| `ts-update` | manifest, verified download, executable replacement |
+| `apps/rublens` | the application; settings window (egui) with `--settings` |
+| `apps/ts-bench` | measurements and diagnostics |
+| `apps/ts-collector` | collection of reference captures |
 
-## Vérifier un rendu sans fenêtre
+## Check a rendering without a window
 
 ```sh
-rublens --preview "Graphics card" carte.png    # carte d'un objet avec les vrais prix
-rublens --readme-images docs/img               # images du README
+rublens --preview "Graphics card" card.png     # card of an item with the real prices
+rublens --readme-images docs/img               # README images
 ```
 
-`--readme-images` rend hors écran la fenêtre de réglages (rastérisation logicielle des triangles d'egui) et les cartes de trois objets. Rien ne s'affiche : la commande peut tourner pendant une partie. L'image `docs/img/in-game.jpg` est un montage fait à la main : une capture du stash recadrée, sans pseudo ni solde, et la carte `card-scissors.png` placée comme l'application la place.
+`--readme-images` renders the settings window off-screen (software rasterization of the egui triangles) and the cards of three items. Nothing is shown on screen: the command can run during a game. The image `docs/img/in-game.jpg` is a montage made by hand: a cropped stash capture, without player name or balance, and the `card-scissors.png` card placed where the application places it.
 
 ## `ts-bench`
 
 ```sh
-ts-bench env                          # ce qui est détecté : langue du jeu, mode d'affichage, écrans, HDR, échelle de l'UI
-ts-bench data                         # télécharge ou revalide les prix et affiche les temps
-ts-bench price "Graphics card"        # prix flea, moyenne 24 h, taxe, meilleur marchand, conseil de vente
-ts-bench search "Salewa flrst ald"    # recherche floue (simule une lecture OCR imparfaite)
-ts-bench match-bench --noise 0.08     # robustesse de la recherche face au bruit OCR
-ts-bench snapshot                     # régénère les données embarquées (crates/ts-data/snapshot)
-ts-bench detect captures/session_…    # rejoue les détecteurs sur un dossier de captures
-ts-bench ocr captures/session_…       # compare les réglages d'OCR sur les infobulles et titres détectés
-ts-bench scan captures/session_…      # rejoue la chaîne de l'application avec la vraie position du curseur
-ts-bench probe                        # ce que voit la collecte automatique (lecture seule)
+ts-bench env                          # what is detected: game language, display mode, monitors, HDR, UI scale
+ts-bench data                         # downloads or revalidates the prices and prints the timings
+ts-bench price "Graphics card"        # flea price, 24 h average, fee, best trader, selling advice
+ts-bench search "Salewa flrst ald"    # fuzzy search (simulates an imperfect OCR read)
+ts-bench match-bench --noise 0.08     # search robustness against OCR noise
+ts-bench snapshot                     # regenerates the embedded data (crates/ts-data/snapshot)
+ts-bench detect captures/session_…    # replays the detectors on a capture folder
+ts-bench ocr captures/session_…       # compares OCR settings on the detected tooltips and titles
+ts-bench scan captures/session_…      # replays the application pipeline with the real cursor position
+ts-bench probe                        # what the automatic collection sees (read-only)
 ```
 
-Options communes : `--mode regular|pve` et `--lang fr`. Par défaut, la langue est celle du jeu, lue dans `Game.ini`.
+Common options: `--mode regular|pve` and `--lang fr`. By default, the language is the game language, read from `Game.ini`.
 
 ## `ts-collector`
 
 ```sh
-ts-collector --auto    # collecte automatique pendant que vous jouez
+ts-collector --auto    # automatic collection while you play
 ```
 
-En mode automatique, l'outil enregistre chaque nouvelle infobulle ou fenêtre d'inspection dès que le curseur s'immobilise dans un menu du jeu. Il enregistre aussi l'écran entier de temps en temps. Aucune touche n'est simulée. Rien n'est capturé en raid, ni quand le jeu n'est pas au premier plan. Réglages : section `[collector.auto]` de `config.toml`.
+In automatic mode, the tool saves each new tooltip or inspection window as soon as the cursor stops in a game menu. It also saves the full screen from time to time. No key is simulated. Nothing is captured in raid, or when the game is not in the foreground. Settings: section `[collector.auto]` of `config.toml`.
 
-| Touche | Capture |
+| Key | Capture |
 |---|---|
-| F7 | infobulle : survolez un objet, attendez l'infobulle, appuyez |
-| F8 | fenêtre d'inspection, curseur dessus |
-| F9 | icône, curseur sur l'objet dans l'inventaire |
-| F10 | écran entier |
+| F7 | tooltip: hover an item, wait for the tooltip, press |
+| F8 | inspection window, cursor on it |
+| F9 | icon, cursor on the item in the inventory |
+| F10 | full screen |
 
-Les captures sont limitées à la fenêtre du jeu. Chacune produit :
-- un PNG ;
-- un JSON de métadonnées : échelle de l'UI, DPI, HDR, langue, position du curseur, éléments détectés.
+Captures are limited to the game window. Each one produces:
+- a PNG;
+- a metadata JSON: UI scale, DPI, HDR, language, cursor position, detected elements.
 
-Elles sont rangées dans `captures/session_<horodatage>/`, avec un `manifest.jsonl`. Ce dossier est exclu du dépôt : les captures peuvent montrer le pseudo ou le solde.
+They are stored in `captures/session_<timestamp>/`, with a `manifest.jsonl`. This folder is excluded from the repository: captures can show the player name or the balance.
 
-## Releases et CI
+## Releases and CI
 
-- `.github/workflows/ci.yml` : à chaque push sur `main` et à chaque pull request, vérifie le format, lance clippy (`-D warnings`) et les tests, sous Windows.
-- `.github/workflows/release.yml` : sur un tag `vX.Y.Z` égal à la version de `Cargo.toml`, il rafraîchit le snapshot des prix, teste et compile, puis publie `rublens.exe` et `latest.json` dans les releases du dépôt.
+- `.github/workflows/ci.yml`: on each push to `main` and on each pull request, checks the formatting, runs clippy (`-D warnings`) and the tests, on Windows.
+- `.github/workflows/release.yml`: on a `vX.Y.Z` tag equal to the version in `Cargo.toml`, it refreshes the price snapshot, tests and builds, then publishes `rublens.exe` and `latest.json` in the repository releases.
 
 ```sh
-# Version dans Cargo.toml ([workspace.package]), puis :
+# Version in Cargo.toml ([workspace.package]), then:
 git tag v0.2.0 && git push origin v0.2.0
 ```
 
-L'application lit `latest.json` sur la dernière release du dépôt pour proposer les mises à jour. Les jobs tournent sur les runners Windows de GitHub, gratuits pour un dépôt public. Aucun runner auto-hébergé : une pull request venue d'un fork exécuterait son code sur la machine du runner.
+The application reads `latest.json` from the latest release of the repository to offer updates. The jobs run on the GitHub Windows runners, free for a public repository. No self-hosted runner: a pull request from a fork would run its code on the runner machine.

@@ -1,14 +1,14 @@
-//! Banc d'essai de Rublens.
+//! Rublens test bench.
 //!
 //! ```text
-//! ts-bench env                      environnement détecté (jeu, écrans, HDR, langue)
-//! ts-bench data                     télécharge / revalide les données et affiche les temps
-//! ts-bench search "Salewa"          recherche floue (comme après un OCR)
-//! ts-bench price "M4A1"             prix complets de l'objet trouvé
-//! ts-bench match-bench              robustesse de la recherche face au bruit OCR (synthétique)
-//! ts-bench snapshot                 génère le snapshot embarqué dans l'exécutable
+//! ts-bench env                      detected environment (game, monitors, HDR, language)
+//! ts-bench data                     downloads / revalidates the data and prints the timings
+//! ts-bench search "Salewa"          fuzzy search (as after an OCR read)
+//! ts-bench price "M4A1"             full prices of the matched item
+//! ts-bench match-bench              search robustness against OCR noise (synthetic)
+//! ts-bench snapshot                 generates the snapshot embedded in the executable
 //! ```
-//! Options communes : `--mode regular|pve`, `--lang fr` (sinon : réglages, puis détection).
+//! Common options: `--mode regular|pve`, `--lang fr` (otherwise: settings, then detection).
 
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
@@ -25,15 +25,15 @@ use ts_core::format as fmt;
 mod noise;
 
 #[derive(Parser)]
-#[command(name = "ts-bench", about = "Banc d'essai de Rublens")]
+#[command(name = "ts-bench", about = "Rublens test bench")]
 struct Cli {
-    /// Mode de jeu (sinon : réglages).
+    /// Game mode (otherwise: settings).
     #[arg(long, global = true)]
     mode: Option<GameModeArg>,
-    /// Langue du jeu, ex. `fr` (sinon : réglages, puis détection automatique).
+    /// Game language, e.g. `fr` (otherwise: settings, then automatic detection).
     #[arg(long, global = true)]
     lang: Option<String>,
-    /// Journaux détaillés.
+    /// Verbose logs.
     #[arg(short, long, global = true)]
     verbose: bool,
     #[command(subcommand)]
@@ -48,72 +48,81 @@ enum GameModeArg {
 
 #[derive(Subcommand)]
 enum Cmd {
-    /// Affiche l'environnement détecté.
+    /// Prints the detected environment.
     Env,
-    /// Télécharge / revalide les données et affiche les temps.
+    /// Downloads / revalidates the data and prints the timings.
     Data {
-        /// N'utilise que les données locales (cache, snapshot).
+        /// Uses local data only (cache, snapshot).
         #[arg(long)]
         offline: bool,
     },
-    /// Recherche floue dans les noms d'objets.
+    /// Fuzzy search in item names.
     Search {
         query: String,
         #[arg(long, default_value_t = 5)]
         limit: usize,
-        /// Cherche uniquement dans les noms courts (texte imprimé sur les icônes).
+        /// Searches short names only (text printed on the icons).
         #[arg(long)]
         short: bool,
     },
-    /// Prix de l'objet le plus proche de la requête.
+    /// Prices of the item closest to the query.
     Price { query: String },
-    /// Mesure la robustesse de la recherche face à un bruit d'OCR synthétique.
+    /// Measures the search robustness against synthetic OCR noise.
     MatchBench {
         #[arg(long, default_value_t = 3000)]
         samples: usize,
-        /// Probabilité d'erreur par caractère.
+        /// Error probability per character.
         #[arg(long, default_value_t = 0.08)]
         noise: f64,
         #[arg(long, default_value_t = 42)]
         seed: u64,
     },
-    /// Compare les réglages d'OCR sur les infobulles et titres d'un dossier de captures.
+    /// Compares OCR settings on the tooltips and titles of a capture folder.
     Ocr {
         dir: PathBuf,
-        /// Langue du moteur OCR (sinon : langue du jeu).
+        /// OCR engine language (otherwise: game language).
         #[arg(long)]
         ocr_lang: Option<String>,
     },
-    /// Affiche ce que voit la collecte automatique (lecture seule).
+    /// Shows what the automatic collection sees (read-only).
     Probe {
         #[arg(long, default_value_t = 5)]
         secs: u64,
     },
-    /// Lance les détecteurs (infobulle, inspection) sur un dossier de captures.
+    /// Runs the detectors (tooltip, inspection) on a capture folder.
     Detect { dir: PathBuf },
-    /// Rejoue la chaîne de l'application (scan → identification) sur un
-    /// dossier de captures, avec la vraie position du curseur.
+    /// Replays the application pipeline (scan → identification) on a
+    /// capture folder, with the real cursor position.
     Scan { dir: PathBuf },
-    /// Lecture rapide (nom court des icônes) sur une capture d'écran entier, aux
-    /// points donnés (`x,y` en pixels de l'image) ou, sans point, sur une grille
-    /// de points couvrant l'image.
+    /// Quick read (short name on the icons) on a full-screen capture, at the
+    /// given points (`x,y` in image pixels) or, without points, on a grid of
+    /// points covering the image.
     Cells {
         png: PathBuf,
         points: Vec<String>,
-        /// Échelle de l'UI (sinon : déduite de la taille de l'image).
+        /// UI scale (otherwise: derived from the image size).
         #[arg(long)]
         scale: Option<f32>,
-        /// Enregistre les images envoyées à l'OCR dans ce dossier.
+        /// Saves the images sent to the OCR into this folder.
         #[arg(long)]
         dump: Option<PathBuf>,
+        /// Settles doubtful reads with the reference icons (downloaded into
+        /// the cache folder).
+        #[arg(long)]
+        icons: bool,
+        /// Short-name preparation to measure: `stretch`, `no-stretch`, `retry=UxP`
+        /// (upscale, padding) or `retry=none`, comma or space separated
+        /// (default: the application's).
+        #[arg(long)]
+        prep: Vec<String>,
     },
-    /// Génère les fichiers du snapshot embarqué.
+    /// Generates the embedded snapshot files.
     Snapshot {
         #[arg(long, default_value = "crates/ts-data/snapshot")]
         out: PathBuf,
-        /// Langues à embarquer (`all` ou liste : `en,fr,ru`). Par défaut l'anglais
-        /// seul : les autres langues se téléchargent au premier lancement
-        /// (~250 Ko), avec repli sur l'anglais en attendant.
+        /// Languages to embed (`all` or a list: `en,fr,ru`). Default: English
+        /// only. The other languages are downloaded at first launch
+        /// (~250 KB), with an English fallback meanwhile.
         #[arg(long, default_value = "en")]
         langs: String,
     },
@@ -134,7 +143,7 @@ fn main() -> Result<()> {
         .init();
     ts_platform::dpi::init_per_monitor_v2();
 
-    let paths = AppPaths::resolve().context("dossiers de l'application")?;
+    let paths = AppPaths::resolve().context("application folders")?;
     paths.ensure_dirs()?;
     let (store, _) = ConfigStore::open(&paths.config_file)?;
     let settings = store.get();
@@ -158,7 +167,7 @@ fn main() -> Result<()> {
         Cmd::Snapshot { out, langs } => snapshot(&ctx, &out, &langs),
         Cmd::Detect { dir } => detect(&dir),
         Cmd::Scan { dir } => scan_replay(&ctx, &dir),
-        Cmd::Cells { png, points, scale, dump } => cells(&ctx, &png, &points, scale, dump.as_deref()),
+        Cmd::Cells { png, points, scale, dump, icons, prep } => cells(&ctx, &png, &points, scale, dump.as_deref(), icons, &prep),
         Cmd::Probe { secs } => probe(secs),
         Cmd::Ocr { dir, ocr_lang } => ocr_bench(&ctx, &dir, ocr_lang.as_deref()),
     }
@@ -172,71 +181,75 @@ fn source(ctx: &Ctx) -> Arc<dyn RemoteSource> {
     ))
 }
 
-/// Catalogue local si disponible, sinon téléchargé.
+/// Local catalog if available, otherwise downloaded.
 fn catalog(ctx: &Ctx) -> Result<Catalog> {
     let mut loader = Loader::new(source(ctx), DiskCache::new(&ctx.paths.cache_dir));
     let t = Instant::now();
     match loader.load_local(ctx.mode, ctx.locale) {
         Some(c) if c.locale() == ctx.locale => {
-            eprintln!("catalogue local ({:?}) chargé en {} ms", c.origin(), t.elapsed().as_millis());
+            eprintln!("local catalog ({:?}) loaded in {} ms", c.origin(), t.elapsed().as_millis());
             return Ok(c);
         }
-        Some(c) => eprintln!("noms « {} » absents en local (repli « {} »), téléchargement…", ctx.locale, c.locale()),
-        None => eprintln!("aucune donnée locale, téléchargement…"),
+        Some(c) => eprintln!("\"{}\" names not available locally (fallback \"{}\"), downloading…", ctx.locale, c.locale()),
+        None => eprintln!("no local data, downloading…"),
     }
     Ok(loader.refresh(ctx.mode, ctx.locale)?.0)
 }
 
 fn env(ctx: &Ctx) -> Result<()> {
-    println!("== Réglages");
-    println!("  fichier           : {}", ctx.paths.config_file.display());
+    println!("== Settings");
+    println!("  file              : {}", ctx.paths.config_file.display());
     println!("  cache             : {}", ctx.paths.cache_dir.display());
-    println!("  mode portable     : {}", ctx.paths.portable);
-    println!("  mode de jeu       : {}", ctx.mode);
-    println!("  langue (réglage)  : {:?}", ctx.settings.general.game_language);
-    println!("  langue effective  : {} ({})", ctx.locale, ctx.locale.native_name());
+    let logs = ts_platform::game_logs::logs_dir();
+    let mode = logs.as_deref().and_then(|l| ts_platform::game_logs::ModeWatcher::new().poll(l));
+    println!("  game logs         : {}", logs.map(|p| p.display().to_string()).unwrap_or_else(|| "not found".into()));
+    println!("  game mode (logs)  : {}", mode.map(|m| format!("{m:?}")).unwrap_or_else(|| "unknown".into()));
+    println!("  portable mode     : {}", ctx.paths.portable);
+    println!("  game mode         : {}", ctx.mode);
+    println!("  language setting  : {:?}", ctx.settings.general.game_language);
+    println!("  language in use   : {} ({})", ctx.locale, ctx.locale.native_name());
 
-    println!("\n== Jeu (fichiers de réglages)");
+    println!("\n== Game (settings files)");
     let gs = ts_platform::game_settings::read();
     match ts_platform::game_settings::settings_dir() {
-        Some(d) => println!("  dossier           : {}", d.display()),
-        None => println!("  dossier           : introuvable"),
+        Some(d) => println!("  folder            : {}", d.display()),
+        None => println!("  folder            : not found"),
     }
-    println!("  langue du jeu     : {:?} → {:?}", gs.language_code, gs.language);
-    println!("  mode d'affichage  : {:?}", gs.fullscreen_mode);
+    println!("  game language     : {:?} → {:?}", gs.language_code, gs.language);
+    println!("  display mode      : {:?}", gs.fullscreen_mode);
     if gs.fullscreen_mode.is_some_and(|m| !m.overlay_compatible()) {
-        println!("  ⚠ plein écran exclusif : l'overlay ne pourra pas s'afficher, passez en « Fenêtré sans bordure »");
+        println!("  ⚠ exclusive fullscreen: the overlay cannot be shown, switch to borderless windowed");
     }
-    println!("  résolution        : {:?}", gs.resolution);
-    println!("  langue système    : {:?}", ts_platform::system::user_locale_tag());
+    println!("  resolution        : {:?}", gs.resolution);
+    println!("  system language   : {:?}", ts_platform::system::user_locale_tag());
 
-    println!("\n== Fenêtre du jeu");
+    println!("\n== Game window");
     match ts_platform::game::find_game_window() {
         Some(w) => {
-            println!("  zone cliente      : {:?} ({}x{})", w.client_rect, w.client_rect.width(), w.client_rect.height());
-            println!("  au premier plan   : {}", w.foreground);
-            println!("  réduite           : {}", w.minimized);
-            println!("  échelle de l'UI   : {:.3}", w.ui_scale());
+            println!("  client area       : {:?} ({}x{})", w.client_rect, w.client_rect.width(), w.client_rect.height());
+            println!("  foreground        : {}", w.foreground);
+            println!("  minimized         : {}", w.minimized);
+            println!("  UI scale          : {:.3}", w.ui_scale());
             if let Some(m) = &w.monitor {
-                println!("  écran             : {} {:?} ({:.0} %, HDR {:?})", m.device_name, m.rect, m.scale * 100.0, m.advanced_color);
+                println!("  monitor           : {} {:?} ({:.0} %, HDR {:?})", m.device_name, m.rect, m.scale * 100.0, m.advanced_color);
             }
         }
-        None => println!("  jeu non lancé"),
+        None => println!("  game not running"),
     }
 
-    println!("\n== Écrans");
+    println!("\n== Monitors");
     for (name, hdr) in ts_platform::display::advanced_color_by_device() {
-        println!("  {name} : couleurs avancées (HDR) = {hdr}");
+        println!("  {name} : advanced color (HDR) = {hdr}");
     }
     if let Some(p) = ts_platform::system::cursor_pos()
         && let Some(m) = ts_platform::display::monitor_at(p)
     {
-        println!("  sous le curseur   : {} {:?} DPI {} ({:.0} %)", m.device_name, m.rect, m.dpi, m.scale * 100.0);
+        println!("  under the cursor  : {} {:?} DPI {} ({:.0} %)", m.device_name, m.rect, m.dpi, m.scale * 100.0);
     }
-    println!("  bureau virtuel    : {:?}", ts_platform::display::virtual_screen());
+    println!("  virtual desktop   : {:?}", ts_platform::display::virtual_screen());
 
     let (n, bytes) = ts_data::snapshot::summary();
-    println!("\n== Snapshot embarqué : {n} fichiers, {:.1} Mo", bytes as f64 / 1e6);
+    println!("\n== Embedded snapshot: {n} files, {:.1} MB", bytes as f64 / 1e6);
     Ok(())
 }
 
@@ -245,8 +258,8 @@ fn data(ctx: &Ctx, offline: bool) -> Result<()> {
     let t = Instant::now();
     let local = loader.load_local(ctx.mode, ctx.locale);
     println!(
-        "local    : {} en {} ms",
-        local.as_ref().map_or("aucune donnée".to_string(), |c| format!("{} objets ({:?})", c.items().len(), c.origin())),
+        "local    : {} in {} ms",
+        local.as_ref().map_or("no data".to_string(), |c| format!("{} items ({:?})", c.items().len(), c.origin())),
         t.elapsed().as_millis()
     );
     if offline {
@@ -259,14 +272,14 @@ fn data(ctx: &Ctx, offline: bool) -> Result<()> {
     println!("index    : {} ms", report.build_ms);
     println!("total    : {} ms", report.total_ms);
     println!(
-        "catalogue: {} objets, {} marchands, {} entrées de recherche ({:?})",
+        "catalog  : {} items, {} traders, {} search entries ({:?})",
         cat.items().len(),
         cat.traders().len(),
         cat.name_index().len(),
         cat.origin()
     );
     if let Some(u) = cat.prices_updated_at() {
-        println!("prix les plus récents : il y a {}", fmt::ago(u));
+        println!("latest prices: {} ago", fmt::ago(u, "d"));
     }
     Ok(())
 }
@@ -274,7 +287,7 @@ fn data(ctx: &Ctx, offline: bool) -> Result<()> {
 fn search(ctx: &Ctx, query: &str, limit: usize, short: bool) -> Result<()> {
     let cat = catalog(ctx)?;
     let opts = SearchOptions { limit, fields: if short { FieldFilter::ShortNameOnly } else { FieldFilter::Any }, ..Default::default() };
-    // Chauffe (allocations), puis mesure.
+    // Warm-up (allocations), then measure.
     let _ = cat.search(query, &opts);
     let t = Instant::now();
     let res = cat.search(query, &opts);
@@ -283,14 +296,14 @@ fn search(ctx: &Ctx, query: &str, limit: usize, short: bool) -> Result<()> {
         let it = cat.item(m.item_index).unwrap();
         println!("{:.3}  {:<9} {}  [{}]", m.score, format!("{:?}", m.field), it.display_name(), it.short_name);
     }
-    println!("({} résultats en {us} µs)", res.len());
+    println!("({} results in {us} µs)", res.len());
     Ok(())
 }
 
 fn price(ctx: &Ctx, query: &str) -> Result<()> {
     let cat = catalog(ctx)?;
     let Some(m) = cat.search(query, &SearchOptions::default()).into_iter().next() else {
-        bail!("aucun objet ne correspond à « {query} »");
+        bail!("no item matches \"{query}\"");
     };
     let item = cat.item(m.item_index).unwrap();
     let s = summarize(item, &cat, &ctx.settings.sell_rules());
@@ -299,46 +312,46 @@ fn price(ctx: &Ctx, query: &str) -> Result<()> {
 }
 
 fn print_summary(cat: &Catalog, item: &ts_core::Item, s: &PriceSummary, score: f32) {
-    println!("{}  [{}]   (confiance {:.0} %, {} ; {} case(s))", item.display_name(), item.short_name, score * 100.0, cat.mode(), s.slots);
+    println!("{}  [{}]   (confidence {:.0} %, {}; {} slot(s))", item.display_name(), item.short_name, score * 100.0, cat.mode(), s.slots);
     match &s.flea {
         Some(f) => {
-            println!("  Flea récent      : {}", fmt::rub(f.last_low.unwrap_or(f.reference)));
+            println!("  Recent flea      : {}", fmt::rub(f.last_low.unwrap_or(f.reference)));
             if let Some(a) = f.avg24h {
-                println!("  Moyenne 24 h     : {}", fmt::rub(a));
+                println!("  24 h average     : {}", fmt::rub(a));
             }
             if let Some(c) = f.change_48h_percent {
-                println!("  Tendance 48 h    : {c:+.1} %");
+                println!("  48 h trend       : {c:+.1} %");
             }
             if let Some(fee) = f.fee {
-                println!("  Frais de vente   : {}  → net {}  ({} / case)", fmt::rub(fee), fmt::rub(f.net), fmt::rub(f.net_per_slot));
+                println!("  Selling fee      : {}  → net {}  ({} / slot)", fmt::rub(fee), fmt::rub(f.net), fmt::rub(f.net_per_slot));
             }
             if let Some(u) = f.updated {
-                println!("  Relevé           : il y a {}", fmt::ago(u));
+                println!("  Updated          : {} ago", fmt::ago(u, "d"));
             }
         }
-        None if s.flea_banned => println!("  Flea             : interdit à la vente"),
-        None => println!("  Flea             : pas de prix"),
+        None if s.flea_banned => println!("  Flea             : banned from sale"),
+        None => println!("  Flea             : no price"),
     }
     match &s.best_trader {
         Some(t) => {
             let native = if t.currency != "RUB" { format!(" ({} {})", t.price, t.currency) } else { String::new() };
             println!(
-                "  Meilleur marchand: {} → {}{native}  ({} / case)",
+                "  Best trader      : {} → {}{native}  ({} / slot)",
                 t.trader_name,
                 fmt::rub(t.price_rub),
                 fmt::rub(t.price_rub_per_slot)
             );
         }
-        None => println!("  Marchands        : aucun rachat"),
+        None => println!("  Traders          : no buyback"),
     }
     let verdict = match s.best {
-        BestSale::Flea => "vendre au flea",
-        BestSale::Trader => "vendre au marchand",
-        BestSale::None => "invendable",
+        BestSale::Flea => "sell on the flea",
+        BestSale::Trader => "sell to the trader",
+        BestSale::None => "unsellable",
     };
     let gap = match (s.advice.flea_gain, s.advice.flea_gain_percent) {
-        (Some(g), Some(p)) => format!(" (flea {g:+} ₽ net, {p:+.1} % ; raison : {:?})", s.advice.reason),
-        _ => format!(" (raison : {:?})", s.advice.reason),
+        (Some(g), Some(p)) => format!(" (flea {g:+} ₽ net, {p:+.1} %; reason: {:?})", s.advice.reason),
+        _ => format!(" (reason: {:?})", s.advice.reason),
     };
     println!("  ⇒ {verdict}{gap}");
 }
@@ -347,7 +360,7 @@ fn match_bench(ctx: &Ctx, samples: usize, noise_p: f64, seed: u64) -> Result<()>
     let cat = catalog(ctx)?;
     let named: Vec<usize> = (0..cat.items().len()).filter(|&i| !cat.items()[i].name.is_empty()).collect();
     if named.is_empty() {
-        bail!("catalogue sans noms");
+        bail!("catalog without names");
     }
     let mut rng = noise::Rng::new(seed);
     let opts = SearchOptions::default();
@@ -361,8 +374,8 @@ fn match_bench(ctx: &Ctx, samples: usize, noise_p: f64, seed: u64) -> Result<()>
         let t = Instant::now();
         let res = cat.search(&noisy, &opts);
         times.push(t.elapsed().as_micros() as u64);
-        // Des objets distincts peuvent porter le même nom (présets…) : on
-        // compare les noms, pas les identifiants.
+        // Distinct items can share the same name (presets…): compare the
+        // names, not the ids.
         let same = |m: &ts_core::Match| cat.item(m.item_index).is_some_and(|it| it.name == truth.name);
         if res.first().is_some_and(same) {
             ok += 1;
@@ -375,14 +388,14 @@ fn match_bench(ctx: &Ctx, samples: usize, noise_p: f64, seed: u64) -> Result<()>
     }
     times.sort_unstable();
     let pct = |q: f64| times[((times.len() as f64 - 1.0) * q) as usize];
-    println!("{} ({}) : {samples} requêtes, bruit {:.0} % par caractère", cat.locale(), cat.mode(), noise_p * 100.0);
-    println!("  précision top-1 : {:.2} %", ok as f64 * 100.0 / samples as f64);
-    println!("  précision top-3 : {:.2} %", ok_top3 as f64 * 100.0 / samples as f64);
-    println!("  latence         : médiane {} µs, p95 {} µs, p99 {} µs, max {} µs", pct(0.5), pct(0.95), pct(0.99), times[times.len() - 1]);
+    println!("{} ({}): {samples} queries, noise {:.0} % per character", cat.locale(), cat.mode(), noise_p * 100.0);
+    println!("  top-1 accuracy  : {:.2} %", ok as f64 * 100.0 / samples as f64);
+    println!("  top-3 accuracy  : {:.2} %", ok_top3 as f64 * 100.0 / samples as f64);
+    println!("  latency         : median {} µs, p95 {} µs, p99 {} µs, max {} µs", pct(0.5), pct(0.95), pct(0.99), times[times.len() - 1]);
     if !failures.is_empty() {
-        println!("  exemples d'échecs :");
+        println!("  failure examples:");
         for (noisy, truth, got) in failures {
-            println!("    « {noisy} » → {:?} (attendu « {truth} »)", got.unwrap_or_default());
+            println!("    \"{noisy}\" → {:?} (expected \"{truth}\")", got.unwrap_or_default());
         }
     }
     Ok(())
@@ -395,7 +408,7 @@ fn snapshot(ctx: &Ctx, out: &PathBuf, langs: &str) -> Result<()> {
         langs.split(',').map(|l| l.trim().parse::<Locale>()).collect::<Result<_, _>>()?
     };
     std::fs::create_dir_all(out)?;
-    // On repart de zéro pour ne pas embarquer des fichiers obsolètes.
+    // Start from scratch so that no stale file gets embedded.
     for e in std::fs::read_dir(out)? {
         let p = e?.path();
         if p.to_string_lossy().ends_with(".json.gz") {
@@ -415,11 +428,11 @@ fn snapshot(ctx: &Ctx, out: &PathBuf, langs: &str) -> Result<()> {
             let bytes = ts_data::loader::fetch_entry(&*src, key).with_context(|| key.url_path())?;
             std::fs::write(out.join(key.file_name()), &bytes)?;
             total += bytes.len();
-            println!("{:<24} {:>8.1} Ko  {:>5} ms", key.url_path(), bytes.len() as f64 / 1024.0, t.elapsed().as_millis());
+            println!("{:<24} {:>8.1} KB  {:>5} ms", key.url_path(), bytes.len() as f64 / 1024.0, t.elapsed().as_millis());
         }
     }
-    println!("snapshot : {:.2} Mo dans {}", total as f64 / 1e6, out.display());
-    println!("recompilez pour l'embarquer (cargo build --release).");
+    println!("snapshot: {:.2} MB in {}", total as f64 / 1e6, out.display());
+    println!("rebuild to embed it (cargo build --release).");
     Ok(())
 }
 
@@ -450,10 +463,10 @@ fn detect(dir: &std::path::Path) -> Result<()> {
         tips += tip.is_some() as usize;
         wins += insp.len();
         let tip_s = tip.map_or("-".into(), |b| {
-            format!("{}x{} en ({:+},{:+})", b.rect.width(), b.rect.height(), b.rect.left - cur.x, b.rect.top - cur.y)
+            format!("{}x{} at ({:+},{:+})", b.rect.width(), b.rect.height(), b.rect.left - cur.x, b.rect.top - cur.y)
         });
         println!(
-            "{:<34} {:>9}  infobulle {:<26} inspection {}  ({:.2} ms / {:.2} ms)",
+            "{:<34} {:>9}  tooltip {:<26} inspection {}  ({:.2} ms / {:.2} ms)",
             image.file_name().unwrap().to_string_lossy(),
             format!("{}x{}", frame.width, frame.height),
             tip_s,
@@ -464,29 +477,29 @@ fn detect(dir: &std::path::Path) -> Result<()> {
         for w in &insp {
             let b = w.title_bar;
             println!(
-                "      barre ({},{})-({},{}) {}x{}  {}",
+                "      bar ({},{})-({},{}) {}x{}  {}",
                 b.left,
                 b.top,
                 b.right,
                 b.bottom,
                 b.width(),
                 b.height(),
-                if w.close_button.is_some() { "bouton" } else { "loupe" }
+                if w.close_button.is_some() { "button" } else { "magnifier" }
             );
         }
     }
-    println!("{n} images : {tips} infobulles, {wins} fenêtres d'inspection");
+    println!("{n} images: {tips} tooltips, {wins} inspection windows");
     Ok(())
 }
 
 fn probe(secs: u64) -> Result<()> {
     let game = ts_platform::game::find_game_window();
-    println!("fenêtre du jeu : {:?}", game.as_ref().map(|g| (g.hwnd, g.client_rect)));
+    println!("game window: {:?}", game.as_ref().map(|g| (g.hwnd, g.client_rect)));
     let end = Instant::now() + Duration::from_secs(secs);
     while Instant::now() < end {
         let cur = ts_platform::system::cursor_pos();
         println!(
-            "curseur {:?}  état {:?}  bouton {:5}  jeu au premier plan {}",
+            "cursor {:?}  state {:?}  button {:5}  game in foreground {}",
             cur.map(|p| (p.x, p.y)),
             ts_platform::system::cursor_state(),
             ts_platform::system::mouse_button_down(),
@@ -497,7 +510,7 @@ fn probe(secs: u64) -> Result<()> {
     Ok(())
 }
 
-/// Zones de texte détectées dans un dossier de captures : (image, type, zone).
+/// Text regions detected in a capture folder: (image, kind, region).
 fn text_regions(dir: &std::path::Path) -> Result<Vec<(String, &'static str, ts_capture::Frame, ts_platform::Rect)>> {
     use ts_platform::Point;
     let theme = ts_vision::UiTheme::default();
@@ -515,7 +528,7 @@ fn text_regions(dir: &std::path::Path) -> Result<Vec<(String, &'static str, ts_c
         );
         let frame = ts_capture::Frame::load_png(&dir.join(&name), Point::new(0, 0))?;
         if let Some(t) = ts_vision::find_tooltip(&frame, cur, scale, &theme) {
-            out.push((name.clone(), "infobulle", frame.clone(), t.text));
+            out.push((name.clone(), "tooltip", frame.clone(), t.text));
         }
         for w in ts_vision::find_inspect_windows(&frame, scale, &theme) {
             out.push((name.clone(), "inspection", frame.clone(), w.title_text));
@@ -526,7 +539,7 @@ fn text_regions(dir: &std::path::Path) -> Result<Vec<(String, &'static str, ts_c
 
 fn ocr_bench(ctx: &Ctx, dir: &std::path::Path, ocr_lang: Option<&str>) -> Result<()> {
     use ts_ocr::{Prepare, TextRecognizer, WinOcr};
-    println!("OCR Windows disponible pour : {:?}", WinOcr::available_languages());
+    println!("Windows OCR available for: {:?}", WinOcr::available_languages());
     let tag = ocr_lang.map(str::to_owned).unwrap_or_else(|| match ctx.locale {
         Locale::En => "en-US".into(),
         l => l.code().into(),
@@ -534,14 +547,14 @@ fn ocr_bench(ctx: &Ctx, dir: &std::path::Path, ocr_lang: Option<&str>) -> Result
     let mut engine = match WinOcr::new(&tag) {
         Ok(e) => e,
         Err(e) => {
-            println!("{e} ; repli sur les langues du profil Windows");
+            println!("{e}; falling back to the Windows profile languages");
             WinOcr::from_user_profile()?
         }
     };
-    println!("moteur : {}", engine.name());
+    println!("engine: {}", engine.name());
     let cat = catalog(ctx)?;
     let regions = text_regions(dir)?;
-    println!("{} zones de texte détectées\n", regions.len());
+    println!("{} text regions detected\n", regions.len());
 
     let variants = [
         Prepare { upscale: 1, invert: false, padding: 6, min_channel: false },
@@ -551,7 +564,7 @@ fn ocr_bench(ctx: &Ctx, dir: &std::path::Path, ocr_lang: Option<&str>) -> Result
         Prepare { upscale: 3, invert: true, padding: 6, min_channel: false },
         Prepare { upscale: 3, invert: true, padding: 8, min_channel: true },
     ];
-    // Par variante : (temps en µs, nom trouvé, score)
+    // Per variant: (time in µs, found name, score, OCR text).
     let mut results: Vec<Vec<(u64, String, f32, String)>> = vec![Vec::new(); variants.len()];
     for (name, kind, frame, rect) in &regions {
         println!("{} ({kind}, {}x{} px)", &name[..name.len().min(30)], rect.width(), rect.height());
@@ -562,11 +575,11 @@ fn ocr_bench(ctx: &Ctx, dir: &std::path::Path, ocr_lang: Option<&str>) -> Result
             let ocr_us = t.elapsed().as_micros() as u64;
             let m = cat.search(&text, &SearchOptions::default()).into_iter().next();
             let (found, score) = m.map_or((String::new(), 0.0), |m| (cat.items()[m.item_index].name.clone(), m.score));
-            println!("   {:<7} {:>6.1} ms  « {} » → {} ({:.2})", v.label(), ocr_us as f64 / 1000.0, text, found, score);
+            println!("   {:<7} {:>6.1} ms  \"{}\" → {} ({:.2})", v.label(), ocr_us as f64 / 1000.0, text, found, score);
             results[vi].push((ocr_us, found, score, text));
         }
     }
-    // Vérité terrain approchée : le nom le plus souvent trouvé pour chaque zone.
+    // Approximate ground truth: the name found most often for each region.
     let truth: Vec<String> = (0..regions.len())
         .map(|i| {
             let mut votes: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
@@ -580,7 +593,7 @@ fn ocr_bench(ctx: &Ctx, dir: &std::path::Path, ocr_lang: Option<&str>) -> Result
             votes.into_iter().max_by_key(|(_, n)| *n).map(|(f, _)| f.to_owned()).unwrap_or_default()
         })
         .collect();
-    println!("\n{:<8} {:>9} {:>9} {:>14} {:>16}", "réglage", "méd. ms", "max ms", "bon objet", "texte exact");
+    println!("\n{:<8} {:>9} {:>9} {:>14} {:>16}", "setting", "med. ms", "max ms", "right item", "exact text");
     for (vi, v) in variants.iter().enumerate() {
         let r = &results[vi];
         let mut times: Vec<u64> = r.iter().map(|x| x.0).collect();
@@ -605,7 +618,7 @@ fn ocr_bench(ctx: &Ctx, dir: &std::path::Path, ocr_lang: Option<&str>) -> Result
     Ok(())
 }
 
-/// Rejoue `ts_scan` sur des captures : chaque image fait office d'écran.
+/// Replays `ts_scan` on captures: each image stands in for the screen.
 fn scan_replay(ctx: &Ctx, dir: &std::path::Path) -> Result<()> {
     use ts_platform::{Point, Rect};
     use ts_scan::{MatchPolicy, ScanContext, ScanKind, ScanTimings, Scanner, ScannerConfig};
@@ -623,7 +636,7 @@ fn scan_replay(ctx: &Ctx, dir: &std::path::Path) -> Result<()> {
 
     let cat = catalog(ctx)?;
     let ocr = ts_scan::open_ocr(ctx.locale)?;
-    println!("moteur : {}{}", ocr.engine.language(), ocr.warning.map(|w| format!(" ⚠ {w}")).unwrap_or_default());
+    println!("engine: {}{}", ocr.engine.language(), ocr.warning.map(|w| format!(" ⚠ {w}")).unwrap_or_default());
     let mut scanner = Scanner::new(ocr.engine, ScannerConfig::default());
     let policy = MatchPolicy::default();
     let mut metas: Vec<_> =
@@ -653,14 +666,14 @@ fn scan_replay(ctx: &Ctx, dir: &std::path::Path) -> Result<()> {
                         }
                         let item = cat.item(id.item_index).map(|i| i.display_name()).unwrap_or_default();
                         format!(
-                            "{:?} « {} » → {item} ({:.0} %{})",
+                            "{:?} \"{}\" → {item} ({:.0} %{})",
                             r.target,
                             r.text,
                             id.score * 100.0,
                             id.doubt.map(|d| format!(", {d:?}")).unwrap_or_default()
                         )
                     }
-                    None => format!("{:?} « {} » → inconnu", r.target, r.text),
+                    None => format!("{:?} \"{}\" → unknown", r.target, r.text),
                 }
             }
             Err(e) => format!("— {e}"),
@@ -668,25 +681,48 @@ fn scan_replay(ctx: &Ctx, dir: &std::path::Path) -> Result<()> {
         let ms = started.elapsed().as_secs_f64() * 1000.0;
         total_ms.push(ms);
         println!(
-            "{name:<28} {ms:>6.1} ms (détection {:.1}, OCR {:.1})  {line}",
+            "{name:<28} {ms:>6.1} ms (detection {:.1}, OCR {:.1})  {line}",
             t.detect.as_secs_f64() * 1000.0,
             t.ocr.as_secs_f64() * 1000.0
         );
     }
     total_ms.sort_by(f64::total_cmp);
     let median = total_ms.get(total_ms.len() / 2).copied().unwrap_or(0.0);
-    println!("\n{} captures : {found} lectures, dont {sure} sûres ; médiane {median:.1} ms (hors capture d'écran)", metas.len());
+    println!("\n{} captures: {found} reads, {sure} of them certain; median {median:.1} ms (excluding screen capture)", metas.len());
     Ok(())
 }
 
-/// Lecture rapide (objet de grille → nom court → objet) sur une capture.
-fn cells(ctx: &Ctx, png: &std::path::Path, points: &[String], scale: Option<f32>, dump: Option<&std::path::Path>) -> Result<()> {
+/// Quick read (grid item → short name → item) on a capture.
+fn cells(
+    ctx: &Ctx,
+    png: &std::path::Path,
+    points: &[String],
+    scale: Option<f32>,
+    dump: Option<&std::path::Path>,
+    icons: bool,
+    prep: &[String],
+) -> Result<()> {
     use ts_platform::Point;
     use ts_scan::{Confidence, MatchPolicy, ScanContext, ScanKind, ScanTimings, Scanner, ScannerConfig, Target};
 
     let cat = catalog(ctx)?;
     let ocr = ts_scan::open_ocr(ctx.locale)?;
-    let mut scanner = Scanner::new(ocr.engine, ScannerConfig::default());
+    let mut config = ScannerConfig::default();
+    for p in prep {
+        match p.as_str() {
+            "stretch" => config.cell_stretch = true,
+            "no-stretch" => config.cell_stretch = false,
+            "retry=none" => config.cell_retry = None,
+            r => {
+                let (u, pad) = r
+                    .strip_prefix("retry=")
+                    .and_then(|v| v.split_once('x'))
+                    .context("--prep: stretch, no-stretch, retry=none or retry=UxP")?;
+                config.cell_retry = Some(ts_ocr::Prepare { upscale: u.parse()?, padding: pad.parse()?, ..config.cell_prepare });
+            }
+        }
+    }
+    let mut scanner = Scanner::new(ocr.engine, config);
     let policy = MatchPolicy::default();
     let frame = ts_capture::Frame::load_png(png, Point::new(0, 0))?;
     let scale = scale.unwrap_or_else(|| ts_platform::game::ui_scale_for(frame.width, frame.height));
@@ -703,22 +739,34 @@ fn cells(ctx: &Ctx, png: &std::path::Path, points: &[String], scale: Option<f32>
         std::fs::create_dir_all(d)?;
     }
     let ctx_for = |cursor| ScanContext { cursor, bounds: frame.rect(), ui_scale: scale };
+    let store = icons.then(|| {
+        let config = ts_data::IconConfig {
+            base_url: ctx.settings.data.icons_url.clone(),
+            dir: ctx.paths.cache_dir.join("icons"),
+            user_agent: ts_data::default_user_agent(),
+            timeout: Duration::from_secs(ctx.settings.data.request_timeout_secs),
+        };
+        ts_data::IconStore::start(&config, |b| ts_platform::image::decode(b).ok())
+    });
     let mut seen = std::collections::HashSet::new();
-    let (mut items, mut sure, mut times) = (0, 0, Vec::new());
+    let (mut items, mut sure, mut settled, mut times) = (0, 0, 0, Vec::new());
     for p in pts {
         let mut t = ScanTimings::default();
         let started = Instant::now();
         let sctx = ctx_for(p);
         let mut still = Still(&frame);
         let Ok(Some(found)) = scanner.locate(&mut still, &sctx, &[Target::Cell], &mut t) else { continue };
-        // Sur une grille de points, chaque objet n'est lu qu'une fois.
+        // On a grid of points, each item is read only once.
         if points.is_empty() && !seen.insert(found.anchor) {
             continue;
         }
         items += 1;
         if let (Some(d), Some(r)) = (dump, found.text_rect)
-            && let Some(img) = ts_ocr::prepare(&found.frame, r, scanner.config().cell_prepare)
+            && let Some(mut img) = ts_ocr::prepare(&found.frame, r, scanner.config().cell_prepare)
         {
+            if scanner.config().cell_stretch {
+                ts_ocr::stretch_levels(&mut img);
+            }
             img.save_png(&d.join(format!("cell_{}_{}.png", p.x, p.y)))?;
         }
         let line = match scanner.read(&found, &mut t) {
@@ -729,27 +777,99 @@ fn cells(ctx: &Ctx, png: &std::path::Path, points: &[String], scale: Option<f32>
                     }
                     let item =
                         cat.item(id.item_index).map(|i| format!("{} ({}×{})", i.display_name(), i.width, i.height)).unwrap_or_default();
-                    format!("« {} » → {item} {:.0} %{}", r.text, id.score * 100.0, id.doubt.map(|d| format!(" {d:?}")).unwrap_or_default())
+                    let mut line = format!(
+                        "\"{}\" → {item} {:.0} %{}",
+                        r.text,
+                        id.score * 100.0,
+                        id.doubt.map(|d| format!(" {d:?}")).unwrap_or_default()
+                    );
+                    if let Some(store) = store.as_ref().filter(|_| id.confidence != Confidence::High) {
+                        let (verdict, detail) = settle_with_icons(&cat, store, &found, &id);
+                        if let Some(v) = &verdict {
+                            settled += 1;
+                            line.push_str(&format!(
+                                "\n{:>34}icon → {}",
+                                "",
+                                cat.item(v.item_index).map(|i| i.display_name()).unwrap_or_default()
+                            ));
+                        }
+                        line.push_str(&format!("\n{:>34}{detail}", ""));
+                    }
+                    line
                 }
-                None => format!("« {} » → inconnu", r.text),
+                None => format!("\"{}\" → unknown", r.text),
             },
             Err(e) => format!("— {e}"),
         };
         let ms = started.elapsed().as_secs_f64() * 1000.0;
         times.push(ms);
         let c = found.cells.unwrap_or_default();
-        println!("({:>4},{:>4}) {}×{} {:>5.1} ms  {line}", p.x, p.y, c.0, c.1, ms);
+        let a = found.anchor;
+        println!("({:>4},{:>4}) {}×{} [{},{},{},{}] {:>5.1} ms  {line}", p.x, p.y, c.0, c.1, a.left, a.top, a.right, a.bottom, ms);
     }
     times.sort_by(f64::total_cmp);
     println!(
-        "\n{items} objets, {sure} identifiés avec certitude ; médiane {:.1} ms (hors capture d'écran)",
+        "\n{items} items, {sure} identified with certainty; median {:.1} ms (excluding screen capture)",
         times.get(times.len() / 2).copied().unwrap_or(0.0)
     );
+    if icons {
+        println!("icons: {settled} doubtful reads settled");
+    }
     let _ = ScanKind::Quick;
     Ok(())
 }
 
-/// Une image fixe fait office d'écran.
+/// Icon decision for a doubtful cell read, waiting for the downloads.
+fn settle_with_icons(
+    cat: &ts_core::Catalog,
+    store: &ts_data::IconStore,
+    found: &ts_scan::Located,
+    ident: &ts_scan::Identification,
+) -> (Option<ts_scan::Identification>, String) {
+    use ts_data::IconLookup;
+    let policy = ts_scan::IconPolicy::default();
+    let candidates = ts_scan::icon_candidates(cat, ident, found.cells, &policy);
+    let Some(sample) = found.cells.and_then(|c| ts_scan::IconSample::from_frame(&found.frame, found.anchor, c)) else {
+        return (None, "no icon sample".into());
+    };
+    let mut scores = Vec::new();
+    for _ in 0..=candidates.len() {
+        let mut pending = false;
+        scores = candidates
+            .iter()
+            .map(|&i| match cat.item(i).map(|it| store.get(&it.id)) {
+                Some(IconLookup::Ready(img)) => (i, sample.similarity(&img)),
+                Some(IconLookup::Pending) => {
+                    pending = true;
+                    (i, None)
+                }
+                _ => (i, None),
+            })
+            .collect();
+        if !pending {
+            break;
+        }
+        let _ = store.events().recv_timeout(Duration::from_secs(15));
+    }
+    let mut shown: Vec<_> = scores
+        .iter()
+        .map(|&(i, s)| {
+            let it = cat.item(i);
+            let why = match (s, it.map(|it| store.get(&it.id))) {
+                (Some(_), _) => String::new(),
+                (None, Some(IconLookup::Ready(_))) => format!(" [{}×{} shape]", it.map_or(0, |i| i.width), it.map_or(0, |i| i.height)),
+                (None, Some(IconLookup::Missing)) => format!(" [no icon {}]", it.map(|i| i.id.as_str()).unwrap_or_default()),
+                (None, _) => " [pending]".into(),
+            };
+            (s.unwrap_or(f32::NAN), format!("{}{why}", it.map(|it| it.short_name.clone()).unwrap_or_default()))
+        })
+        .collect();
+    shown.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let detail = shown.iter().take(4).map(|(s, n)| format!("{n} {s:.2}")).collect::<Vec<_>>().join(", ");
+    (ts_scan::resolve_with_icons(ident, &scores, &policy), detail)
+}
+
+/// A still image stands in for the screen.
 struct Still<'a>(&'a ts_capture::Frame);
 
 impl ts_capture::ScreenCapturer for Still<'_> {

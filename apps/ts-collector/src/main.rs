@@ -1,23 +1,23 @@
-//! Collecteur de captures pour la phase 0.
+//! Capture collector for phase 0.
 //!
-//! Laissez-le tourner pendant que vous jouez (jeu en « Fenêtré sans bordure »).
+//! Leave it running while you play (game in borderless windowed mode).
 //!
-//! **Mode automatique** (`--auto`) : dès que le curseur s'immobilise dans un
-//! menu du jeu, la zone autour de lui est analysée. Chaque nouvelle infobulle
-//! ou fenêtre d'inspection est enregistrée, et l'écran entier de temps en
-//! temps. Aucune touche n'est simulée et rien n'est capturé en raid ni quand
-//! le jeu n'est pas au premier plan.
+//! **Automatic mode** (`--auto`): as soon as the cursor stops in a game
+//! menu, the region around it is analyzed. Each new tooltip or inspection
+//! window is saved, and the full screen from time to time. No key is
+//! simulated, and nothing is captured in raid or when the game is not in the
+//! foreground.
 //!
-//! **Raccourcis** (toujours actifs, réglables dans `config.toml`, section
-//! `[collector]`) :
-//! - F7  : infobulle (survolez un objet, attendez l'infobulle, appuyez) ;
-//! - F8  : fenêtre d'inspection (curseur sur la fenêtre) ;
-//! - F9  : icône (curseur sur l'objet dans l'inventaire) ;
-//! - F10 : écran entier.
+//! **Hotkeys** (always active, configurable in `config.toml`, section
+//! `[collector]`):
+//! - F7: tooltip (hover an item, wait for the tooltip, press);
+//! - F8: inspection window (cursor on the window);
+//! - F9: icon (cursor on the item in the inventory);
+//! - F10: full screen.
 //!
-//! Chaque capture produit un PNG, un JSON de métadonnées (échelle de l'UI, DPI,
-//! HDR, langue, curseur, détections…) et une ligne de `manifest.jsonl`. Les
-//! captures sont toujours limitées à la fenêtre du jeu.
+//! Each capture produces a PNG, a metadata JSON (UI scale, DPI, HDR,
+//! language, cursor, detections…) and a line in `manifest.jsonl`. Captures
+//! are always limited to the game window.
 
 mod auto;
 mod session;
@@ -34,15 +34,15 @@ use ts_input::HotkeyListener;
 use ts_vision::{UiTheme, find_inspect_windows, find_tooltip};
 
 #[derive(Parser)]
-#[command(name = "ts-collector", about = "Collecte de captures en jeu pour Rublens")]
+#[command(name = "ts-collector", about = "In-game capture collection for Rublens")]
 struct Cli {
-    /// Dossier de sortie (sinon : réglage `collector.output_dir`, puis `./captures`).
+    /// Output folder (otherwise: setting `collector.output_dir`, then `./captures`).
     #[arg(long)]
     out: Option<PathBuf>,
-    /// Collecte automatique (sinon : réglage `collector.auto.enabled`).
+    /// Automatic collection (otherwise: setting `collector.auto.enabled`).
     #[arg(long)]
     auto: bool,
-    /// Désactive le bip de confirmation des raccourcis.
+    /// Disables the hotkey confirmation beep.
     #[arg(long)]
     no_beep: bool,
 }
@@ -73,31 +73,31 @@ fn main() -> Result<()> {
     ];
     let (listener, failures) = HotkeyListener::start(bindings.clone())?;
 
-    println!("Rublens — collecteur de captures");
-    println!("  sortie   : {}", session.dir.display());
-    println!("  langue   : {locale}   mode : {}", settings.general.game_mode);
+    println!("Rublens — capture collector");
+    println!("  output   : {}", session.dir.display());
+    println!("  language : {locale}   mode: {}", settings.general.game_mode);
     if fullscreen_mode.is_some_and(|m| !m.overlay_compatible()) {
-        println!("  ⚠ le jeu est en plein écran exclusif : passez en « Fenêtré sans bordure »");
+        println!("  ⚠ the game is in exclusive fullscreen: switch to borderless windowed");
     }
     for (kind, hk) in &bindings {
         let ok = !failures.iter().any(|f| f.hotkey == *hk);
-        println!("  {:<6} : {}{}", hk, kind.label(), if ok { "" } else { "  (NON DISPONIBLE)" });
+        println!("  {:<6} : {}{}", hk, kind.label(), if ok { "" } else { "  (NOT AVAILABLE)" });
     }
     let a = &settings.collector.auto;
     if auto_enabled {
         println!(
-            "  auto     : ACTIVE — capture après {} ms d'immobilité dans un menu, écran entier au plus toutes les {} s, limite {} Mo",
+            "  auto     : ON — capture after {} ms at rest in a menu, full screen at most every {} s, limit {} MB",
             a.rest_ms, a.fullscreen_interval_secs, a.max_session_mb
         );
     } else {
-        println!("  auto     : désactivée (option --auto)");
+        println!("  auto     : off (--auto option)");
     }
-    println!("  Ctrl+C pour quitter.\n");
+    println!("  Ctrl+C to quit.\n");
 
     let mut capturer = GdiCapturer::new();
     let mut auto = auto::AutoCollector::new(&settings);
     let ticker = if auto_enabled { tick(auto.poll_interval()) } else { crossbeam_channel::never() };
-    // Bilan fréquent au début (pour vérifier que tout marche), puis espacé.
+    // Frequent reports at the start (to check that everything works), then spaced out.
     let report = tick(Duration::from_secs(60));
     let mut reports = 0u32;
     let started = Instant::now();
@@ -113,20 +113,20 @@ fn main() -> Result<()> {
                         }
                         println!("[{:>4}] {:<15} {}  ({} ms)", session.count(), ev.action.label(), image, ev.at.elapsed().as_millis());
                     }
-                    Err(e) => eprintln!("capture impossible : {e:#}"),
+                    Err(e) => eprintln!("capture failed: {e:#}"),
                 }
             }
             recv(ticker) -> _ => {
                 match auto.tick(&mut session, &mut capturer) {
                     Ok(lines) => lines.iter().for_each(|l| println!("{l}")),
-                    Err(e) => eprintln!("collecte automatique : {e:#}"),
+                    Err(e) => eprintln!("automatic collection: {e:#}"),
                 }
             }
             recv(report) -> _ => {
                 reports += 1;
                 if auto_enabled && (reports <= 5 || reports.is_multiple_of(5)) {
                     println!(
-                        "— {} min : {} captures ({:.0} Mo) ; {}",
+                        "— {} min: {} captures ({:.0} MB); {}",
                         started.elapsed().as_secs() / 60,
                         session.count(),
                         session.bytes() as f64 / 1e6,
@@ -140,8 +140,8 @@ fn main() -> Result<()> {
 }
 
 fn capture_hotkey(kind: Kind, settings: &Settings, session: &mut Session, capturer: &mut dyn ScreenCapturer) -> Result<String> {
-    let cursor = ts_platform::system::cursor_pos().context("position du curseur")?;
-    let env = Env::new(cursor, ts_platform::game::find_game_window()).context("aucun écran trouvé")?;
+    let cursor = ts_platform::system::cursor_pos().context("cursor position")?;
+    let env = Env::new(cursor, ts_platform::game::find_game_window()).context("no monitor found")?;
     let c = &settings.collector;
     let requested = match kind {
         Kind::Tooltip => env.region(c.tooltip.region),
@@ -149,7 +149,7 @@ fn capture_hotkey(kind: Kind, settings: &Settings, session: &mut Session, captur
         Kind::Icon => env.region(c.icon.region),
         Kind::Fullscreen => Some(env.bounds),
     }
-    .context("zone hors de la fenêtre du jeu")?;
+    .context("region outside the game window")?;
 
     let t = Instant::now();
     let frame = capturer.capture(requested)?;

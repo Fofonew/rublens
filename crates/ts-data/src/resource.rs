@@ -1,32 +1,32 @@
-//! Les ressources téléchargées et leur format de stockage local.
+//! The downloaded resources and their local storage format.
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use ts_core::{FleaMarket, GameMode, Item, Locale, Trader};
 
-/// Version du format des fichiers de cache / snapshot. À incrémenter à chaque
-/// changement incompatible : les anciens fichiers sont alors ignorés.
+/// Format version of the cache / snapshot files. Increment it on each
+/// incompatible change: old files are then ignored.
 pub const FORMAT_VERSION: u32 = 1;
 
-/// Une ressource distante.
+/// A remote resource.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ResourceKey {
-    /// Objets et prix (indépendants de la langue).
+    /// Items and prices (independent of the language).
     Items(GameMode),
     Traders(GameMode),
-    /// Traductions des noms d'objets.
+    /// Translations of item names.
     ItemNames(GameMode, Locale),
-    /// Traductions des noms de marchands.
+    /// Translations of trader names.
     TraderNames(GameMode, Locale),
 }
 
 impl ResourceKey {
-    /// Les 4 ressources nécessaires pour un mode et une langue.
+    /// The 4 resources needed for a mode and a language.
     pub fn set_for(mode: GameMode, locale: Locale) -> [ResourceKey; 4] {
         [ResourceKey::Items(mode), ResourceKey::Traders(mode), ResourceKey::ItemNames(mode, locale), ResourceKey::TraderNames(mode, locale)]
     }
 
-    /// Chemin relatif à la racine de l'API (`regular/items_fr`).
+    /// Path relative to the API root (`regular/items_fr`).
     pub fn url_path(&self) -> String {
         match self {
             ResourceKey::Items(m) => format!("{}/items", m.api_path()),
@@ -36,7 +36,7 @@ impl ResourceKey {
         }
     }
 
-    /// Nom du fichier de cache / snapshot (`regular_items_fr.json.gz`).
+    /// Name of the cache / snapshot file (`regular_items_fr.json.gz`).
     pub fn file_name(&self) -> String {
         format!("{}.json.gz", self.url_path().replace('/', "_"))
     }
@@ -48,25 +48,25 @@ impl std::fmt::Display for ResourceKey {
     }
 }
 
-/// Validateurs HTTP pour les requêtes conditionnelles.
+/// HTTP validators for conditional requests.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Validators {
     pub etag: Option<String>,
     pub last_modified: Option<String>,
 }
 
-/// Une ressource stockée localement (cache disque ou snapshot).
+/// A resource stored locally (disk cache or snapshot).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CacheEntry<T> {
     pub format: u32,
     pub resource: String,
     pub validators: Validators,
-    /// Date (Unix, s) du dernier téléchargement ou de la dernière revalidation.
+    /// Time (Unix, s) of the last download or revalidation.
     pub fetched_at: i64,
     pub payload: T,
 }
 
-/// Objets et paramètres du marché, sans les noms.
+/// Items and market parameters, without the names.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ItemsPayload {
     pub items: Vec<Item>,
@@ -78,7 +78,7 @@ pub struct TradersPayload {
     pub traders: Vec<Trader>,
 }
 
-/// Traductions filtrées : seules les clés utiles sont conservées
+/// Filtered translations: only the useful keys are kept
 /// (`<id> Name`, `<id> ShortName`, `<id> Nickname`).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct NamesPayload {
@@ -87,7 +87,7 @@ pub struct NamesPayload {
 
 impl NamesPayload {
     pub fn get(&self, id: &str, suffix: &str) -> Option<&str> {
-        // Évite l'allocation d'une clé à chaque recherche dans le cas courant.
+        // Avoids allocating a key on each lookup in the common case.
         let mut key = String::with_capacity(id.len() + 1 + suffix.len());
         key.push_str(id);
         key.push(' ');

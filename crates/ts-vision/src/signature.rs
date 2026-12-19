@@ -1,12 +1,12 @@
-//! Empreinte rapide d'une zone d'image, pour éviter d'enregistrer ou de relire
-//! deux fois la même chose.
+//! Fast fingerprint of an image area, to avoid saving or reading the same
+//! thing twice.
 
 use ts_capture::Frame;
 use ts_platform::Rect;
 
-/// Empreinte FNV-1a des pixels de `rect` (coordonnées du bureau virtuel),
-/// quantifiés sur 5 bits et échantillonnés une colonne sur deux : insensible
-/// aux infimes variations de rendu, sensible au moindre changement de texte.
+/// FNV-1a fingerprint of the pixels of `rect` (virtual desktop coordinates),
+/// quantized to 5 bits and sampled every other column: insensitive to tiny
+/// rendering variations, sensitive to the slightest text change.
 pub fn signature(frame: &Frame, rect: Rect) -> u64 {
     let Some(l) = frame.to_local(rect) else { return 0 };
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;

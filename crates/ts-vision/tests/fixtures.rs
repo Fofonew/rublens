@@ -1,6 +1,6 @@
-//! Tests sur de vraies captures de Tarkov 1.3.5 (3440×1440, échelle 1.333).
+//! Tests on real Tarkov 1.3.5 captures (3440×1440, scale 1.333).
 //!
-//! Les extraits de `fixtures/` ne contiennent que l'interface du jeu.
+//! The crops in `fixtures/` contain only the game interface.
 
 use std::path::PathBuf;
 use ts_platform::{Point, Rect};
@@ -13,14 +13,14 @@ fn load(name: &str) -> Frame {
     Frame::load_png(&p, Point::new(0, 0)).unwrap()
 }
 
-/// Curseur dans les extraits d'infobulle.
+/// Cursor in the tooltip crops.
 const CURSOR: Point = Point::new(100, 117);
 
 #[test]
 fn tooltip_short_name() {
     let f = load("tooltip_salewa.png");
-    let b = find_tooltip(&f, CURSOR, SCALE, &UiTheme::default()).expect("infobulle");
-    // Relevé sur la capture : liseré de x 113 à 323, y 52 à 104.
+    let b = find_tooltip(&f, CURSOR, SCALE, &UiTheme::default()).expect("tooltip");
+    // Measured on the capture: border from x 113 to 323, y 52 to 104.
     assert_eq!(b.rect, Rect::new(113, 52, 324, 105));
     assert_eq!((b.rect.left - CURSOR.x, b.rect.top - CURSOR.y), (13, -65));
 }
@@ -28,7 +28,7 @@ fn tooltip_short_name() {
 #[test]
 fn tooltip_long_name() {
     let f = load("tooltip_long.png");
-    let b = find_tooltip(&f, CURSOR, SCALE, &UiTheme::default()).expect("infobulle");
+    let b = find_tooltip(&f, CURSOR, SCALE, &UiTheme::default()).expect("tooltip");
     assert_eq!((b.rect.left, b.rect.top, b.rect.height()), (113, 52, 53));
     assert_eq!(b.rect.width(), 345);
 }
@@ -56,8 +56,8 @@ fn single_inspect_window() {
     let w = find_inspect_windows(&f, SCALE, &UiTheme::default());
     assert_eq!(w.len(), 1, "{w:?}");
     let bar = w[0].title_bar;
-    // Barre de titre relevée : x 367 à 1428, y 450 à 476 dans la capture
-    // d'origine, soit -340 / -430 dans l'extrait.
+    // Measured title bar: x 367 to 1428, y 450 to 476 in the original
+    // capture, that is -340 / -430 in the crop.
     assert_eq!((bar.left, bar.top, bar.bottom), (27, 20, 47));
     assert!((1086..=1090).contains(&bar.right), "{bar:?}");
     assert!(w[0].title_text.left > bar.left && w[0].title_text.right < w[0].close_button.unwrap().left);
@@ -68,27 +68,27 @@ fn stacked_inspect_windows() {
     let f = load("inspect_stack.png");
     let w = find_inspect_windows(&f, SCALE, &UiTheme::default());
     assert_eq!(w.len(), 3, "{w:?}");
-    // Cascade : chaque fenêtre est plus bas et plus à droite que la précédente.
+    // Cascade: each window is lower and further right than the previous one.
     assert!(w[0].title_bar.top < w[1].title_bar.top && w[1].title_bar.top < w[2].title_bar.top);
-    let btn = |i: usize| w[i].close_button.expect("bouton visible").left;
+    let btn = |i: usize| w[i].close_button.expect("visible button").left;
     assert!(btn(0) < btn(1) && btn(1) < btn(2));
     for win in &w {
-        // 27 px, ou une ligne de moins si la fenêtre précédente la recouvre.
+        // 27 px, or one row less if the previous window covers it.
         assert!((26..=27).contains(&win.title_bar.height()), "{win:?}");
-        assert_eq!(win.title_bar.left, 0, "fenêtre coupée par le bord gauche de l'extrait");
+        assert_eq!(win.title_bar.left, 0, "window cut by the left edge of the crop");
     }
 }
 
 #[test]
 fn inspect_windows_with_close_button_out_of_frame() {
-    // Trois fenêtres en cascade, coupées à droite : boutons invisibles.
+    // Three cascaded windows, cut on the right: buttons not visible.
     let f = load("inspect_cut.png");
     let w = find_inspect_windows(&f, SCALE, &UiTheme::default());
     assert_eq!(w.len(), 3, "{w:?}");
     for win in &w {
         assert!(win.close_button.is_none());
         assert!((26..=27).contains(&win.title_bar.height()), "{win:?}");
-        assert_eq!(win.title_bar.right, f.width as i32, "barre coupée par le bord droit");
+        assert_eq!(win.title_bar.right, f.width as i32, "bar cut by the right edge");
     }
     assert!(w[0].title_bar.left < w[1].title_bar.left && w[1].title_bar.left < w[2].title_bar.left);
 }

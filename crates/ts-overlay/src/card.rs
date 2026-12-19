@@ -1,27 +1,27 @@
-//! Contenu d'une carte, indépendant du rendu.
+//! Content of a card, independent of rendering.
 
-/// Mise en valeur d'une valeur.
+/// Emphasis of a value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Accent {
     #[default]
     Normal,
-    /// Meilleure option (couleur d'accent).
+    /// Best option (accent color).
     Best,
-    /// Hausse, bonne nouvelle.
+    /// Rise, good news.
     Good,
-    /// Baisse, interdiction.
+    /// Drop, ban.
     Bad,
-    /// Information secondaire.
+    /// Secondary information.
     Muted,
 }
 
-/// Ligne « libellé · valeur · détail ».
+/// "label · value · detail" row.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Row {
     pub label: String,
     pub value: String,
     pub accent: Accent,
-    /// Complément discret à droite de la valeur (₽/case, tendance…).
+    /// Discreet extra on the right of the value (₽/slot, trend…).
     pub detail: Option<String>,
 }
 
@@ -41,14 +41,14 @@ impl Row {
     }
 }
 
-/// Ton général de la carte (couleur du liseré).
+/// Overall tone of the card (border color).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Tone {
     #[default]
     Normal,
-    /// Identification incertaine.
+    /// Uncertain identification.
     Uncertain,
-    /// Échec (rien trouvé, données indisponibles).
+    /// Failure (nothing found, data unavailable).
     Error,
 }
 
@@ -62,7 +62,7 @@ pub struct Card {
 }
 
 impl Card {
-    /// Carte d'une ligne pour un message (erreur, information).
+    /// One-line card for a message (error, information).
     pub fn message(title: impl Into<String>, footer: Option<String>, tone: Tone) -> Self {
         Card { title: title.into(), subtitle: None, rows: Vec::new(), footer, tone }
     }

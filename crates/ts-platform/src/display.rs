@@ -1,20 +1,20 @@
-//! Écrans : géométrie, facteur d'échelle Windows et état HDR.
+//! Monitors: geometry, Windows scale factor and HDR state.
 
 use crate::geometry::{Point, Rect};
 use serde::Serialize;
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct MonitorInfo {
-    /// Nom GDI (`\\.\DISPLAY1`).
+    /// GDI name (`\\.\DISPLAY1`).
     pub device_name: String,
     pub rect: Rect,
     pub work_rect: Rect,
     pub primary: bool,
-    /// DPI effectif (96 = 100 %).
+    /// Effective DPI (96 = 100 %).
     pub dpi: u32,
-    /// Facteur d'échelle Windows (1.0, 1.25, 1.5…).
+    /// Windows scale factor (1.0, 1.25, 1.5…).
     pub scale: f32,
-    /// « Couleurs avancées » (HDR) actives sur cet écran ; `None` si inconnu.
+    /// "Advanced color" (HDR) enabled on this monitor; `None` if unknown.
     pub advanced_color: Option<bool>,
 }
 
@@ -82,7 +82,7 @@ mod imp {
         }
     }
 
-    /// État « couleurs avancées » (HDR) de chaque écran actif, indexé par nom GDI.
+    /// "Advanced color" (HDR) state of each active monitor, keyed by GDI name.
     pub fn advanced_color_by_device() -> HashMap<String, bool> {
         let mut out = HashMap::new();
         unsafe {
@@ -114,7 +114,7 @@ mod imp {
                 if DisplayConfigGetDeviceInfo(&mut color.header) != 0 {
                     continue;
                 }
-                // Bit 1 du champ de bits : advancedColorEnabled.
+                // Bit 1 of the bit field: advancedColorEnabled.
                 let enabled = (color.Anonymous.value >> 1) & 1 == 1;
                 let name = String::from_utf16_lossy(&source.viewGdiDeviceName).trim_end_matches('\0').to_owned();
                 out.insert(name, enabled);

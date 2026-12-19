@@ -1,4 +1,4 @@
-//! Service de données : publie le catalogue et le tient à jour en arrière-plan.
+//! Data service: publishes the catalogue and keeps it up to date in the background.
 
 use crate::cache::DiskCache;
 use crate::loader::Loader;
@@ -12,7 +12,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 use ts_core::{Catalog, DataOrigin, GameMode, Locale};
 
-/// Paramètres du service (issus des réglages).
+/// Service parameters (from the settings).
 #[derive(Debug, Clone)]
 pub struct DataConfig {
     pub mode: GameMode,
@@ -24,21 +24,21 @@ pub struct DataConfig {
     pub user_agent: String,
 }
 
-/// État de la couche données, pour l'interface (« prix d'il y a 3 min », erreurs…).
+/// State of the data layer, for the interface ("prices from 3 min ago", errors…).
 #[derive(Debug, Clone, Serialize)]
 pub struct DataStatus {
     pub mode: GameMode,
     pub locale: Locale,
     pub origin: DataOrigin,
     pub items: usize,
-    /// Dernier téléchargement / revalidation réussi (Unix, s).
+    /// Last successful download / revalidation (Unix, s).
     pub fetched_at: Option<i64>,
     pub last_attempt: Option<i64>,
     pub last_error: Option<String>,
     pub consecutive_failures: u32,
 }
 
-/// Catalogue courant, partagé sans verrou entre tous les threads.
+/// Current catalogue, shared without a lock between all threads.
 pub struct CatalogStore {
     catalog: ArcSwap<Catalog>,
     status: ArcSwap<DataStatus>,
@@ -51,7 +51,7 @@ impl CatalogStore {
         CatalogStore { catalog: ArcSwap::from_pointee(catalog), status: ArcSwap::from_pointee(status), subscribers: Mutex::new(Vec::new()) }
     }
 
-    /// Catalogue courant (lecture sans verrou ni copie).
+    /// Current catalogue (read without a lock or a copy).
     pub fn catalog(&self) -> Arc<Catalog> {
         self.catalog.load_full()
     }
@@ -60,7 +60,7 @@ impl CatalogStore {
         self.status.load_full()
     }
 
-    /// Reçoit chaque nouveau catalogue publié.
+    /// Receives each newly published catalogue.
     pub fn subscribe(&self) -> Receiver<Arc<Catalog>> {
         let (tx, rx) = unbounded();
         self.subscribers.lock().unwrap_or_else(|p| p.into_inner()).push(tx);
@@ -99,8 +99,8 @@ enum Command {
     Shutdown,
 }
 
-/// Service de données : un thread dédié possède le [`Loader`] (aucun
-/// téléchargement concurrent possible) et publie dans le [`CatalogStore`].
+/// Data service: a dedicated thread owns the [`Loader`] (no concurrent
+/// download is possible) and publishes into the [`CatalogStore`].
 pub struct DataService {
     store: Arc<CatalogStore>,
     tx: Sender<Command>,
@@ -108,26 +108,26 @@ pub struct DataService {
 }
 
 impl DataService {
-    /// Démarre le service. Le catalogue local (cache ou snapshot) est publié
-    /// **avant** le retour de la fonction : l'application a des données
-    /// immédiatement, le réseau ne fait que les mettre à jour.
+    /// Starts the service. The local catalogue (cache or snapshot) is published
+    /// **before** the function returns: the application has data at once, and
+    /// the network only updates it.
     pub fn start(cfg: DataConfig) -> DataService {
         let source: Arc<dyn RemoteSource> = Arc::new(HttpSource::new(&cfg.base_url, cfg.request_timeout, &cfg.user_agent));
         DataService::start_with(cfg, source)
     }
 
-    /// Variante avec une source injectée (tests).
+    /// Variant with an injected source (tests).
     pub fn start_with(cfg: DataConfig, source: Arc<dyn RemoteSource>) -> DataService {
         let mut loader = Loader::new(source, DiskCache::new(&cfg.cache_dir));
         let initial = loader.load_local(cfg.mode, cfg.locale).unwrap_or_else(|| Catalog::empty(cfg.mode, cfg.locale));
-        tracing::info!("données locales : {} objets ({:?})", initial.items().len(), initial.origin());
+        tracing::info!("local data: {} items ({:?})", initial.items().len(), initial.origin());
         let store = Arc::new(CatalogStore::new(initial));
         let (tx, rx) = unbounded();
         let worker_store = store.clone();
         let handle = std::thread::Builder::new()
             .name("ts-data".into())
             .spawn(move || worker(loader, worker_store, rx, cfg))
-            .expect("création du thread de données");
+            .expect("spawn the data thread");
         DataService { store, tx, handle: Some(handle) }
     }
 
@@ -135,13 +135,13 @@ impl DataService {
         self.store.clone()
     }
 
-    /// Demande un rafraîchissement immédiat.
+    /// Requests an immediate refresh.
     pub fn refresh_now(&self) {
         let _ = self.tx.send(Command::RefreshNow);
     }
 
-    /// Change de mode de jeu et/ou de langue : les données locales de la
-    /// nouvelle cible sont publiées tout de suite, puis rafraîchies.
+    /// Changes the game mode and/or the language: the local data of the new
+    /// target is published at once, then refreshed.
     pub fn set_target(&self, mode: GameMode, locale: Locale) {
         let _ = self.tx.send(Command::SetTarget(mode, locale));
     }
@@ -160,7 +160,7 @@ impl Drop for DataService {
     }
 }
 
-/// Délai avant nouvel essai après `n` échecs consécutifs : 30 s, 60 s, 120 s…
+/// Delay before a new attempt after `n` consecutive failures: 30 s, 60 s, 120 s…
 fn backoff(failures: u32, interval: Duration) -> Duration {
     let secs = 30u64.saturating_mul(1u64 << failures.saturating_sub(1).min(10));
     Duration::from_secs(secs).min(interval)
@@ -170,7 +170,7 @@ fn worker(mut loader: Loader, store: Arc<CatalogStore>, rx: Receiver<Command>, c
     let (mut mode, mut locale) = (cfg.mode, cfg.locale);
     let mut interval = cfg.refresh_interval;
     let mut failures = 0u32;
-    let mut deadline = Instant::now(); // premier rafraîchissement immédiat
+    let mut deadline = Instant::now(); // first refresh at once
 
     loop {
         let timeout = deadline.saturating_duration_since(Instant::now());
@@ -204,18 +204,18 @@ fn worker(mut loader: Loader, store: Arc<CatalogStore>, rx: Receiver<Command>, c
                 let errors = report.errors();
                 failures = if report.all_ok() { 0 } else { failures + 1 };
                 tracing::info!(
-                    "données rafraîchies en {} ms (index {} ms) : {:?}",
+                    "data refreshed in {} ms (index {} ms): {:?}",
                     report.total_ms,
                     report.build_ms,
                     report.resources.iter().map(|r| (r.key.url_path(), &r.outcome)).collect::<Vec<_>>()
                 );
-                let last_error = (!errors.is_empty()).then(|| errors.join(" ; "));
+                let last_error = (!errors.is_empty()).then(|| errors.join("; "));
                 let st = status_of(&catalog, Some(attempt), last_error, failures);
                 store.publish(catalog, st);
             }
             Err(e) => {
                 failures += 1;
-                tracing::warn!("rafraîchissement impossible : {e}");
+                tracing::warn!("refresh failed: {e}");
                 let current = store.catalog();
                 store.set_status(status_of(&current, Some(attempt), Some(e.to_string()), failures));
             }
@@ -247,10 +247,10 @@ mod tests {
     fn publishes_network_catalog_in_background() {
         let server = fake_server();
         let service = DataService::start_with(cfg("bg"), server);
-        // La publication peut précéder un abonnement : on interroge le store.
+        // Publishing may come before a subscription: poll the store.
         let t0 = Instant::now();
         while service.store().catalog().origin() != DataOrigin::Network {
-            assert!(t0.elapsed() < Duration::from_secs(10), "catalogue réseau jamais publié");
+            assert!(t0.elapsed() < Duration::from_secs(10), "network catalogue never published");
             std::thread::sleep(Duration::from_millis(10));
         }
         assert_eq!(service.store().catalog().items().len(), 2);

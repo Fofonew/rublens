@@ -1,19 +1,21 @@
-//! Couche système de Rublens (Windows).
+//! System layer of Rublens (Windows).
 //!
-//! Tout ce qui dépend de l'environnement est détecté ici, puis exposé sous
-//! forme de types simples aux autres modules :
-//! - [`dpi`] : mode DPI par écran (coordonnées en pixels physiques partout) ;
-//! - [`display`] : écrans, facteur d'échelle, HDR ;
-//! - [`game`] : fenêtre du jeu et échelle de son interface ;
-//! - [`game_settings`] : langue, résolution et mode d'affichage lus dans les
-//!   fichiers de réglages du jeu ;
-//! - [`system`] : langue du système, position du curseur, bip.
+//! Everything that depends on the environment is detected here, then exposed
+//! to the other modules as simple types:
+//! - [`dpi`]: per-monitor DPI mode (physical pixel coordinates everywhere);
+//! - [`display`]: monitors, scale factor, HDR;
+//! - [`game`]: game window and the scale of its interface;
+//! - [`game_settings`]: language, resolution and display mode read from the
+//!   game's settings files;
+//! - [`system`]: system language, cursor position, beep.
 
 pub mod display;
 pub mod dpi;
 pub mod game;
+pub mod game_logs;
 pub mod game_settings;
 pub mod geometry;
+pub mod image;
 pub mod system;
 
 pub use display::MonitorInfo;

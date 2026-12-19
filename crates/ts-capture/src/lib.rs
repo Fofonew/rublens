@@ -1,11 +1,11 @@
-//! Capture d'écran à la demande.
+//! On-demand screen capture.
 //!
-//! On ne capture **qu'une petite zone, une seule fois par scan** : aucune boucle
-//! de capture ne tourne en arrière-plan.
+//! Only **a small region, once per scan** is captured: no capture loop runs in
+//! the background.
 //!
-//! Les implémentations partagent le trait [`ScreenCapturer`], ce qui permet de
-//! comparer les méthodes (GDI aujourd'hui, DXGI Desktop Duplication ensuite)
-//! dans le banc d'essai et d'en changer sans toucher au reste.
+//! The implementations share the [`ScreenCapturer`] trait. This allows
+//! comparing the methods (GDI today, DXGI Desktop Duplication later) in the
+//! test bench and switching between them without touching the rest.
 
 mod frame;
 #[cfg(windows)]
@@ -19,27 +19,27 @@ use ts_platform::Rect;
 
 #[derive(Debug, thiserror::Error)]
 pub enum CaptureError {
-    #[error("zone de capture vide")]
+    #[error("empty capture region")]
     EmptyRegion,
-    #[error("zone de capture hors de l'écran : {0:?}")]
+    #[error("capture region outside the screen: {0:?}")]
     OutsideScreen(Rect),
-    #[error("erreur système pendant la capture : {0}")]
+    #[error("system error during capture: {0}")]
     System(String),
 }
 
-/// Une méthode de capture d'écran.
+/// A screen capture method.
 pub trait ScreenCapturer: Send {
-    /// Nom court de la méthode (journaux, métadonnées).
+    /// Short name of the method (logs, metadata).
     fn name(&self) -> &'static str;
 
-    /// Capture `region` (pixels physiques, bureau virtuel). La zone est
-    /// d'abord rognée aux limites du bureau ; le résultat peut donc être plus
-    /// petit que demandé (voir [`Frame::origin`]).
+    /// Captures `region` (physical pixels, virtual desktop). The region is
+    /// first clipped to the desktop bounds, so the result may be smaller than
+    /// requested (see [`Frame::origin`]).
     fn capture(&mut self, region: Rect) -> Result<Frame, CaptureError>;
 }
 
-/// Rogne une zone aux limites du bureau virtuel. Ne panique jamais, même sur
-/// une zone dégénérée (cf. RatScanner #896 : rectangle de largeur 0).
+/// Clips a region to the virtual desktop bounds. Never panics, even on a
+/// degenerate region (see RatScanner #896: zero-width rectangle).
 pub fn clamp_region(region: Rect, screen: Rect) -> Result<Rect, CaptureError> {
     if region.is_empty() {
         return Err(CaptureError::EmptyRegion);

@@ -1,23 +1,23 @@
-//! Détection de la fenêtre d'Escape from Tarkov.
+//! Detection of the Escape from Tarkov window.
 
 use crate::display::MonitorInfo;
 use crate::geometry::Rect;
 use serde::Serialize;
 
-/// Nom de l'exécutable du jeu.
+/// File name of the game executable.
 pub const GAME_PROCESS: &str = "EscapeFromTarkov.exe";
-/// Classe de fenêtre Unity.
+/// Unity window class.
 const UNITY_CLASS: &str = "UnityWndClass";
 
-/// Hauteur de référence de l'interface du jeu.
+/// Reference height of the game interface.
 pub const REFERENCE_HEIGHT: f32 = 1080.0;
 const REFERENCE_WIDTH: f32 = 1920.0;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct GameWindow {
-    /// Handle de fenêtre (pour journalisation / diagnostics).
+    /// Window handle (for logging / diagnostics).
     pub hwnd: isize,
-    /// Zone cliente (le rendu du jeu) en coordonnées écran.
+    /// Client area (the game rendering) in screen coordinates.
     pub client_rect: Rect,
     pub foreground: bool,
     pub minimized: bool,
@@ -25,16 +25,16 @@ pub struct GameWindow {
 }
 
 impl GameWindow {
-    /// Échelle de l'interface du jeu par rapport à une interface 1080p.
+    /// Scale of the game interface relative to a 1080p interface.
     ///
-    /// L'UI de Tarkov s'adapte à la plus petite des deux dimensions relatives
-    /// (en ultra-large 3440x1440, c'est la hauteur : 1,333).
+    /// The Tarkov UI follows the smaller of the two relative dimensions (in
+    /// ultrawide 3440x1440, it is the height: 1.333).
     pub fn ui_scale(&self) -> f32 {
         ui_scale_for(self.client_rect.width(), self.client_rect.height())
     }
 }
 
-/// Échelle d'interface pour une résolution donnée.
+/// Interface scale for a given resolution.
 pub fn ui_scale_for(width: u32, height: u32) -> f32 {
     if width == 0 || height == 0 {
         return 1.0;
@@ -65,8 +65,8 @@ mod imp {
         describe(hwnd)
     }
 
-    /// Relit l'état d'une fenêtre déjà trouvée (sans parcourir toutes les
-    /// fenêtres) ; `None` si elle n'existe plus.
+    /// Reads again the state of a window already found (without walking all
+    /// windows); `None` if it no longer exists.
     pub fn refresh_game_window(hwnd: isize) -> Option<GameWindow> {
         let h = HWND(hwnd as *mut core::ffi::c_void);
         if !unsafe { IsWindow(Some(h)) }.as_bool() {
@@ -75,7 +75,7 @@ mod imp {
         describe(h)
     }
 
-    /// La fenêtre est-elle au premier plan ? Très peu coûteux.
+    /// Is the window in the foreground? Very cheap.
     pub fn is_foreground(hwnd: isize) -> bool {
         unsafe { GetForegroundWindow() }.0 as isize == hwnd
     }
@@ -152,9 +152,9 @@ mod tests {
     fn ui_scale_by_resolution() {
         assert_eq!(ui_scale_for(1920, 1080), 1.0);
         assert!((ui_scale_for(2560, 1440) - 1.3333).abs() < 1e-3);
-        assert!((ui_scale_for(3440, 1440) - 1.3333).abs() < 1e-3); // ultra-large : limité par la hauteur
+        assert!((ui_scale_for(3440, 1440) - 1.3333).abs() < 1e-3); // ultrawide: limited by the height
         assert_eq!(ui_scale_for(3840, 2160), 2.0);
-        assert!((ui_scale_for(1920, 1200) - 1.0).abs() < 1e-3); // 16:10 : limité par la largeur
+        assert!((ui_scale_for(1920, 1200) - 1.0).abs() < 1e-3); // 16:10: limited by the width
         assert_eq!(ui_scale_for(0, 0), 1.0);
     }
 }

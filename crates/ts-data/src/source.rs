@@ -1,29 +1,29 @@
-//! Récupération des ressources distantes.
+//! Fetching remote resources.
 
 use crate::DataError;
 use crate::resource::Validators;
 use std::io::Read;
 use std::time::Duration;
 
-/// Taille maximale acceptée pour une ressource décompressée (le fichier
-/// `items` fait ~17 Mo en décembre 2026) : protège contre une réponse aberrante.
+/// Largest accepted size for a decompressed resource (the `items` file is
+/// ~17 MB in December 2026): guards against an aberrant response.
 pub const MAX_BODY_BYTES: u64 = 256 * 1024 * 1024;
 
-/// Résultat d'une requête conditionnelle.
+/// Result of a conditional request.
 pub enum Fetched {
-    /// 304 : la copie locale est toujours à jour.
+    /// 304: the local copy is still up to date.
     NotModified,
-    /// 200 : nouveau contenu, lu en flux par l'appelant.
+    /// 200: new content, streamed by the caller.
     Body { body: Box<dyn Read + Send>, validators: Validators },
 }
 
-/// Source de ressources (HTTP en production, faux serveur en test).
+/// Resource source (HTTP in production, fake server in tests).
 pub trait RemoteSource: Send + Sync {
-    /// `path` est relatif à la racine de l'API (`regular/items`).
+    /// `path` is relative to the API root (`regular/items`).
     fn get(&self, path: &str, validators: &Validators) -> Result<Fetched, DataError>;
 }
 
-/// Client HTTP pour json.tarkov.dev.
+/// HTTP client for json.tarkov.dev.
 pub struct HttpSource {
     agent: ureq::Agent,
     base_url: String,
@@ -31,8 +31,8 @@ pub struct HttpSource {
 
 impl HttpSource {
     pub fn new(base_url: &str, timeout: Duration, user_agent: &str) -> Self {
-        // TLS natif de Windows (SChannel) et magasin de certificats du système :
-        // pas de bibliothèque cryptographique embarquée, binaire plus léger.
+        // Native Windows TLS (SChannel) and the system certificate store:
+        // no embedded crypto library, smaller binary.
         let tls = ureq::tls::TlsConfig::builder()
             .provider(ureq::tls::TlsProvider::NativeTls)
             .root_certs(ureq::tls::RootCerts::PlatformVerifier)
@@ -44,7 +44,7 @@ impl HttpSource {
             .user_agent(user_agent)
             .timeout_connect(Some(Duration::from_secs(10).min(timeout)))
             .timeout_recv_response(Some(timeout))
-            // Le corps peut être gros : budget global plus large que la réponse.
+            // The body can be large: the global budget is wider than the response one.
             .timeout_global(Some(timeout * 4))
             .build()
             .into();
@@ -62,7 +62,7 @@ impl RemoteSource for HttpSource {
         if let Some(lm) = &validators.last_modified {
             req = req.header("If-Modified-Since", lm.as_str());
         }
-        let resp = req.call().map_err(|e| DataError::Network(format!("{url} : {e}")))?;
+        let resp = req.call().map_err(|e| DataError::Network(format!("{url}: {e}")))?;
         match resp.status().as_u16() {
             304 => Ok(Fetched::NotModified),
             200 => {

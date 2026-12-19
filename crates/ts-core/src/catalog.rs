@@ -1,9 +1,9 @@
-//! Catalogue immuable : objets, marchands et index, pour un mode et une langue.
+//! Immutable catalog: items, traders and indexes, for one mode and one language.
 //!
-//! Un catalogue n'est jamais modifié après sa construction. Le service de
-//! données en construit un nouveau à chaque rafraîchissement (hors du thread
-//! d'affichage) puis le publie d'un coup (`ArcSwap`) : les lecteurs ne copient
-//! jamais rien et ne voient jamais un état intermédiaire.
+//! A catalog is never modified after it is built. The data service builds a
+//! new one on each refresh (off the display thread), then publishes it in one
+//! step (`ArcSwap`): readers never copy anything and never see an
+//! intermediate state.
 
 use crate::locale::Locale;
 use crate::matcher::{Match, NameField, NameIndex, SearchOptions};
@@ -11,17 +11,17 @@ use crate::model::{FleaMarket, GameMode, Item, Trader};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
-/// Provenance des données actuellement affichées.
+/// Source of the data currently shown.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum DataOrigin {
-    /// Téléchargées (ou revalidées) pendant cette session.
+    /// Downloaded (or revalidated) during this session.
     Network,
-    /// Lues dans le cache disque d'une session précédente.
+    /// Read from the disk cache of a previous session.
     Cache,
-    /// Copie embarquée dans l'exécutable.
+    /// Copy embedded in the executable.
     Snapshot,
-    /// Aucune donnée disponible.
+    /// No data available.
     Empty,
 }
 
@@ -29,7 +29,7 @@ pub struct Catalog {
     mode: GameMode,
     locale: Locale,
     origin: DataOrigin,
-    /// Moment (Unix, s) où ces données ont été obtenues du serveur.
+    /// Time (Unix, s) when this data was obtained from the server.
     fetched_at: i64,
     items: Vec<Item>,
     traders: Vec<Trader>,
@@ -54,8 +54,8 @@ impl std::fmt::Debug for Catalog {
 }
 
 impl Catalog {
-    /// Construit le catalogue et ses index (quelques dizaines de ms pour le
-    /// catalogue complet : à appeler hors du thread d'affichage).
+    /// Builds the catalog and its indexes (a few tens of ms for the full
+    /// catalog: call it off the display thread).
     pub fn new(
         mode: GameMode,
         locale: Locale,
@@ -132,7 +132,7 @@ impl Catalog {
         self.names.search(text, opts)
     }
 
-    /// Date de la mise à jour de prix la plus récente parmi les objets.
+    /// Date of the most recent price update among the items.
     pub fn prices_updated_at(&self) -> Option<i64> {
         self.items.iter().filter_map(|i| i.updated).max()
     }

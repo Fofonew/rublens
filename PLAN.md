@@ -1,383 +1,424 @@
-# Rublens : étude technique et plan
+# Rublens: technical study and plan
 
-> Cible : Windows 10/11 x64, Escape from Tarkov **1.3.5.0** (Unity 6, DX12, RenderStack, sorti le 24/11/2026).
-> Fonction principale : connaître instantanément le prix d'un objet (flea récent, moyenne 24 h, meilleur marchand) à partir de son **icône**, de son **infobulle au survol** ou de sa **fenêtre d'inspection**.
+> Target: Windows 10/11 x64, Escape from Tarkov **1.3.5.0** (Unity 6, DX12, RenderStack, released on 2026-11-24).
+> Main feature: instantly know the price of an item (recent flea price, 24 h average, best trader) from its **icon**, its **hover tooltip** or its **inspection window**.
 
 ---
 
-## 1. Ce qu'on apprend de RatScanner (v3.10.3 / v4.0.0-beta)
+## 1. What we learn from RatScanner (v3.10.3 / v4.0.0-beta)
 
-**Stack actuelle :** C# .NET 11, WPF, **Blazor WebView (WebView2) + MudBlazor** pour l'UI, WinForms en plus, la lib maison **RatEye** (OpenCvSharp4 en template matching + Tesseract pour l'OCR) et RatStash (base d'objets).
+**Current stack:** C# .NET 11, WPF, **Blazor WebView (WebView2) + MudBlazor** for the UI, WinForms as well, the in-house library **RatEye** (OpenCvSharp4 for template matching + Tesseract for OCR) and RatStash (item database).
 
-| Constat | Cause technique | Ce qu'on fait différemment |
+| Finding | Technical cause | What we do differently |
 |---|---|---|
-| Lourd (RAM, démarrage) | Runtime .NET + WPF + WinForms + **un Chromium complet (WebView2)** pour afficher quelques chiffres | Binaire natif sans runtime, UI native |
-| Crashs WebView2 (#785, #699, #694, #677) | Dépendance au runtime WebView2 installé sur la machine | Aucune WebView |
-| Crash au premier démarrage sans cache (#722, #790, #819, #897) | Données récupérées en ligne au démarrage, pas de repli | Instantané des données **embarqué dans le binaire** et cache disque, l'app démarre toujours |
-| Saccades et CPU pendant l'auto-scan (#595) | Hook souris **synchrone** qui bloque l'entrée | `RegisterHotKey` + Raw Input, aucun hook bloquant |
-| Rectangles de largeur 0, « Parameter is not valid » (#896, #770, #727) | Calculs de zones fragiles avec `System.Drawing` | Géométrie validée et bornée, tests sur captures réelles |
-| Infobulle décalée en 4K, DSR cassé (#709, #642) | Mauvaise gestion du DPI et de l'échelle | Per-Monitor DPI v2, échelle UI déduite de la résolution du jeu |
-| Scan de nom raté sur fond clair (#660) | Seuillage fixe avant Tesseract | Prétraitement adaptatif et OCR plus robuste |
-| Clés et icônes partagées mal reconnues, mauvais résultats en haut du stash | Template matching pixel à pixel, sensible à la lumière | Reconnaissance par **embedding** + lecture du nom court affiché sur l'icône |
+| Heavy (RAM, startup) | .NET runtime + WPF + WinForms + **a full Chromium (WebView2)** to show a few numbers | Native binary without a runtime, native UI |
+| WebView2 crashes (#785, #699, #694, #677) | Depends on the WebView2 runtime installed on the machine | No WebView |
+| Crash at first start without a cache (#722, #790, #819, #897) | Data fetched online at startup, no fallback | Data snapshot **embedded in the binary** plus a disk cache: the app always starts |
+| Stutter and CPU load during auto-scan (#595) | **Synchronous** mouse hook that blocks input | `RegisterHotKey` + Raw Input, no blocking hook |
+| Zero-width rectangles, "Parameter is not valid" (#896, #770, #727) | Fragile region computations with `System.Drawing` | Validated and bounded geometry, tests on real captures |
+| Tooltip offset in 4K, broken DSR (#709, #642) | Poor handling of DPI and scale | Per-Monitor DPI v2, UI scale derived from the game resolution |
+| Name scan fails on light backgrounds (#660) | Fixed threshold before Tesseract | Adaptive preprocessing and a more robust OCR |
+| Keys and shared icons poorly recognized, wrong results at the top of the stash | Pixel-by-pixel template matching, sensitive to lighting | Recognition by **embedding** + reading of the short name shown on the icon |
 
-**À reprendre :** l'approche 100 % externe (capture d'écran, aucune lecture mémoire), les données de tarkov.dev, les deux modes nom/icône.
+**To keep:** the 100 % external approach (screen capture, no memory reading), the tarkov.dev data, the two modes (name and icon).
 
-### Et Blitz ?
-De mémoire, Blitz.gg proposait dans son app un price-check **au survol + touche**, sans ouvrir l'inspection. Je n'ai pas pu confirmer par recherche quand ni pourquoi le module Tarkov a disparu. Leur idée UX reste la plus fluide : survoler l'objet, l'infobulle native du jeu affiche son nom complet, on la lit. Tarkov Pilot et Tarkov Bazaar (Overwolf) font la même chose. **On en fait notre mode principal** (voir §3).
+### What about Blitz?
+From memory, Blitz.gg offered a **hover + key** price check in its app, without opening the inspection. I could not confirm through research when or why the Tarkov module disappeared. Their UX idea remains the smoothest: hover the item, the game's native tooltip shows its full name, and we read it. Tarkov Pilot and Tarkov Bazaar (Overwolf) do the same. **We make it our main mode** (see §3).
 
 ---
 
-## 2. Objectifs de performance (à valider en phase 0)
+## 2. Performance targets (to validate in phase 0)
 
-| Indicateur | Cible |
+| Indicator | Target |
 |---|---|
-| CPU au repos | ≈ 0 % (aucune boucle de capture, tout est déclenché à la demande) |
-| RAM au repos | < 50 Mo (< 100 Mo avec le modèle d'icônes chargé) |
-| Latence touche → overlay, mode texte | < 100 ms |
-| Latence touche → overlay, mode icône | < 150 ms |
-| Distribution | 1 exe portable, ~10-20 Mo hors modèle, **aucune dépendance à installer** |
-| Démarrage | < 1 s, fonctionne hors ligne avec les derniers prix connus |
+| Idle CPU | ≈ 0 % (no capture loop, everything is triggered on demand) |
+| Idle RAM | < 50 MB (< 100 MB with the icon model loaded) |
+| Key → overlay latency, text mode | < 100 ms |
+| Key → overlay latency, icon mode | < 150 ms |
+| Distribution | 1 portable exe, ~10-20 MB without the model, **nothing to install** |
+| Startup | < 1 s, works offline with the last known prices |
 
 ---
 
-## 3. Modes de détection
+## 3. Detection modes
 
-1. **Infobulle au survol + touche** (mode principal, inspiré de Blitz) : on survole un objet, on appuie sur une touche, on capture une petite zone autour du curseur, on lit le nom par OCR et on le compare au dictionnaire des noms d'objets. Aucun clic en plus, ça marche aussi pour les armes (prix de base).
-2. **Fenêtre d'inspection** : touche ou clic quand l'inspection est ouverte. On localise l'en-tête de la fenêtre près du curseur (bouton de fermeture et bandeau de titre), puis OCR du titre.
-3. **Icône** : modificateur + clic, ou touche, sur un objet de l'inventaire. On découpe la case, puis on combine :
-   - la **taille en cases** (filtre : l'API donne `width`/`height` de chaque objet) ;
-   - l'**OCR du nom court** imprimé en haut à droite de chaque icône (règle le cas des clés) ;
-   - une **similarité visuelle** par embedding, comparée aux icônes officielles (`gridImageLink`).
+1. **Hover tooltip + key** (main mode, inspired by Blitz): the player hovers an item and presses a key. We capture a small region around the cursor, read the name by OCR and compare it with the dictionary of item names. No extra click, and it also works for weapons (base price).
+2. **Inspection window**: key or click when the inspection is open. We locate the window header near the cursor (close button and title bar), then OCR the title.
+3. **Icon**: modifier + click, or key, on an inventory item. We crop the cell, then combine:
+   - the **size in cells** (filter: the API gives the `width`/`height` of each item);
+   - the **OCR of the short name** printed at the top right of each icon (solves the case of keys);
+   - a **visual similarity** by embedding, compared with the official icons (`gridImageLink`).
 
-**Point clé :** le vocabulaire est fermé (~4 000 objets). On n'a pas besoin d'un OCR parfait, seulement d'un OCR « assez bon » suivi d'un **appariement flou** (Jaro-Winkler / Levenshtein + index de trigrammes) sur les noms et noms courts, dans la langue du jeu. On montre un indice de confiance, et en cas de doute on propose les 2-3 meilleurs candidats.
+**Key point:** the vocabulary is closed (~4,000 items). We do not need a perfect OCR, only a "good enough" OCR followed by **fuzzy matching** (Jaro-Winkler / Levenshtein + trigram index) on the names and short names, in the game language. We show a confidence score, and when in doubt we offer the 2-3 best candidates.
 
 ---
 
-## 4. Comparatif des technologies
+## 4. Technology comparison
 
-### 4.1 Langage
-
-| Option | + | − | Verdict |
-|---|---|---|---|
-| **Rust** | Binaire natif sans runtime, RAM minimale, pas de GC (latence stable), crate officielle Microsoft `windows` (Win32 + WinRT : OCR, capture, DPI), écosystème ML (`ort`, `tract`) | Courbe d'apprentissage, compilation plus lente, UI moins mûre qu'en C# | ✅ **Recommandé** |
-| C# / .NET 9-11 | Très productif, accès WinRT trivial, c'est la stack de RatScanner | Runtime ~60-80 Mo de RAM, WPF incompatible avec NativeAOT, reproduit le profil « lourd » | ❌ |
-| C++ (Win32 + Dear ImGui / Direct2D) | Le plus léger possible, contrôle total | Sécurité mémoire, outillage (deps, build) pénible, moins productif | ⚠️ trop coûteux à maintenir |
-| Python (OpenCV, PyQt) | Prototypage très rapide | Distribution lourde (PyInstaller 100+ Mo), lent, GIL | Seulement pour le banc d'essai et l'entraînement ML |
-| TS + Tauri / Electron / Overwolf | UI web moderne et facile | WebView2/Chromium (justement ce qui casse RatScanner), 100-300 Mo de RAM, l'overlay click-through est capricieux | ❌ |
-
-### 4.2 Capture d'écran
+### 4.1 Language
 
 | Option | + | − | Verdict |
 |---|---|---|---|
-| **DXGI Desktop Duplication** | GPU, rapide, capture tout le bureau composé (jeu en borderless), pas de bordure jaune | Session à garder ouverte par écran, à recréer en cas de changement de mode | ✅ principal (crate `windows-capture`) |
-| Windows.Graphics.Capture (WGC) | API moderne, peut viser une fenêtre précise | Pensée pour le flux continu, bordure jaune sur Win10 (désactivable sur Win11) | Alternative |
-| GDI `BitBlt` | Trivial, aucune session | Lent sur les grandes zones, parfois noir ou périmé avec DX12/HDR | Repli de secours |
+| **Rust** | Native binary without a runtime, minimal RAM, no GC (stable latency), official Microsoft `windows` crate (Win32 + WinRT: OCR, capture, DPI), ML ecosystem (`ort`, `tract`) | Learning curve, slower compilation, UI less mature than in C# | ✅ **Recommended** |
+| C# / .NET 9-11 | Very productive, trivial WinRT access, it is the RatScanner stack | Runtime ~60-80 MB of RAM, WPF incompatible with NativeAOT, reproduces the "heavy" profile | ❌ |
+| C++ (Win32 + Dear ImGui / Direct2D) | The lightest possible, full control | Memory safety, painful tooling (deps, build), less productive | ⚠️ too costly to maintain |
+| Python (OpenCV, PyQt) | Very fast prototyping | Heavy distribution (PyInstaller 100+ MB), slow, GIL | Only for the test bench and ML training |
+| TS + Tauri / Electron / Overwolf | Modern and easy web UI | WebView2/Chromium (exactly what breaks RatScanner), 100-300 MB of RAM, click-through overlay is unreliable | ❌ |
 
-Dans tous les cas on ne capture qu'**une petite zone** autour du curseur, **une seule fois par scan**. Il faut gérer le **HDR** (trames FP16, conversion en sRGB). Plein écran exclusif : l'overlay ne s'affiche pas par-dessus, il faut **Borderless/Fenêtré** (même contrainte que RatScanner).
+### 4.2 Screen capture
 
-### 4.3 OCR (infobulle, inspection, nom court)
+| Option | + | − | Verdict |
+|---|---|---|---|
+| **DXGI Desktop Duplication** | GPU, fast, captures the whole composed desktop (game in borderless), no yellow border | One session to keep open per monitor, to recreate when the mode changes | ✅ main (crate `windows-capture`) |
+| Windows.Graphics.Capture (WGC) | Modern API, can target a specific window | Designed for continuous streaming, yellow border on Win10 (can be disabled on Win11) | Alternative |
+| GDI `BitBlt` | Trivial, no session | Slow on large regions, sometimes black or stale with DX12/HDR | Last-resort fallback |
 
-| Option | Poids | + | − | Verdict |
+In all cases we capture only **a small region** around the cursor, **once per scan**. **HDR** must be handled (FP16 frames, conversion to sRGB). In exclusive fullscreen the overlay cannot show on top: **Borderless/Windowed** is required (same constraint as RatScanner).
+
+### 4.3 OCR (tooltip, inspection, short name)
+
+| Option | Size | + | − | Verdict |
 |---|---|---|---|---|
-| **Windows.Media.Ocr** (intégré à Windows) | 0 Mo | Gratuit, rapide, aucune dépendance, multilingue (packs de langue Windows) | Moins bon sur le petit texte et sur la police Bender condensée | ✅ premier choix, à mesurer |
-| **PaddleOCR (PP-OCR mobile) via ONNX** | ~10-15 Mo + runtime ONNX | Très précis, robuste aux fonds clairs, rapide sur CPU | Ajoute ONNX Runtime, pipeline détection/reconnaissance à intégrer | ✅ plan B si WinOCR ne suffit pas |
-| Tesseract | ~30 Mo + données | Modèle Bender déjà entraîné par RatScanner | Lent, sensible au prétraitement (cf. #660) | ❌ |
-| Petit CRNN maison entraîné sur Bender | ~1-3 Mo | Ultra léger et spécialisé | Il faut un dataset et de l'entraînement | Option pour plus tard |
+| **Windows.Media.Ocr** (built into Windows) | 0 MB | Free, fast, no dependency, multilingual (Windows language packs) | Weaker on small text and on the condensed Bender font | ✅ first choice, to measure |
+| **PaddleOCR (PP-OCR mobile) via ONNX** | ~10-15 MB + ONNX runtime | Very accurate, robust to light backgrounds, fast on CPU | Adds ONNX Runtime, detection/recognition pipeline to integrate | ✅ plan B if WinOCR is not enough |
+| Tesseract | ~30 MB + data | Bender model already trained by RatScanner | Slow, sensitive to preprocessing (see #660) | ❌ |
+| Small in-house CRNN trained on Bender | ~1-3 MB | Ultra light and specialized | Needs a dataset and training | Option for later |
 
-### 4.4 Reconnaissance d'icônes
-
-| Option | + | − | Verdict |
-|---|---|---|---|
-| Template matching OpenCV (RatScanner) | Simple, sans entraînement | Sensible à l'échelle et à la lumière, lent sur des milliers de modèles, confond les icônes partagées | ❌ |
-| Hash perceptuel / histogramme couleur | Très rapide, minuscule | Pas assez discriminant seul | ✅ pour reclasser rapidement les candidats |
-| **Embedding CNN (MobileNetV3 / EfficientNet-Lite) + plus proche voisin** | Robuste au fond, à la lumière, aux petits changements de rendu (Unity 6), ~5-15 ms CPU, index de ~4 Mo | Il faut un fine-tuning (metric learning) sur des icônes **composées synthétiquement** sur fond de stash (grille, rareté, durabilité, quantité, coche FIR) | ✅ **recommandé** |
-| **+ OCR du nom court** sur l'icône | Lève les ambiguïtés (clés, variantes) | Texte minuscule, il faut agrandir ×3 avant l'OCR | ✅ en complément |
-
-Runtime ML : **`ort` (ONNX Runtime)**, chargé dynamiquement, CPU par défaut et DirectML en option. Alternatives plus légères : `tract` (100 % Rust, aucune DLL), ou Windows ML intégré à Windows. Le modèle n'est chargé **qu'au premier scan d'icône**.
-
-> ⚠️ 1.3.5 (Unity 6 + RenderStack) peut avoir changé le rendu des icônes et du texte : tout modèle ou template antérieur au patch est suspect. Les images de tarkov.dev sont régénérées depuis le jeu ; on construit l'index à partir d'elles et on le reconstruit si leur hash change.
-
-### 4.5 Interface (overlay + réglages)
+### 4.4 Icon recognition
 
 | Option | + | − | Verdict |
 |---|---|---|---|
-| **egui / eframe** (backend glow) | Fenêtre transparente, click-through, toujours au premier plan et hors barre des tâches (`with_transparent`, `with_mouse_passthrough`, `with_always_on_top`, `with_taskbar(false)`), multi-fenêtres dans un seul processus, redessin à la demande, très productif | Style « outil » par défaut (il faut un vrai thème), rendu du texte un peu moins net que DirectWrite | ✅ **recommandé pour démarrer** |
-| Slint | Rendu moderne et soigné d'emblée, déclaratif, léger | Click-through et overlay moins directs (passer par winit), licence à respecter (royalty-free avec attribution) | Alternative sérieuse |
-| Win32 layered + Direct2D/DirectWrite | Le plus léger et le plus net possible, contrôle total | Beaucoup plus de code (layout, animations) | Plan B pour la seule carte d'overlay si egui déçoit |
-| Tauri / WebView2 | UI web | Voir §1 | ❌ |
+| OpenCV template matching (RatScanner) | Simple, no training | Sensitive to scale and lighting, slow on thousands of templates, confuses shared icons | ❌ |
+| Perceptual hash / color histogram | Very fast, tiny | Not discriminating enough on its own | ✅ to quickly re-rank the candidates |
+| **CNN embedding (MobileNetV3 / EfficientNet-Lite) + nearest neighbor** | Robust to background, lighting and small rendering changes (Unity 6), ~5-15 ms CPU, ~4 MB index | Needs fine-tuning (metric learning) on icons **composited synthetically** on a stash background (grid, rarity, durability, quantity, FIR check mark) | ✅ **recommended** |
+| **+ OCR of the short name** on the icon | Removes ambiguities (keys, variants) | Tiny text, needs a ×3 upscale before the OCR | ✅ as a complement |
 
-Architecture : la carte d'overlay passe derrière un trait `OverlayRenderer`, pour pouvoir passer d'egui à Direct2D sans toucher au reste. Fenêtre d'overlay : `WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST`. Elle ne prend **jamais le focus** au jeu.
+ML runtime: **`ort` (ONNX Runtime)**, loaded dynamically, CPU by default and DirectML as an option. Lighter alternatives: `tract` (100 % Rust, no DLL), or Windows ML built into Windows. The model is loaded **only at the first icon scan**.
 
-### 4.6 Entrées
+> ⚠️ 1.3.5 (Unity 6 + RenderStack) may have changed the rendering of icons and text: any model or template older than the patch is suspect. The tarkov.dev images are regenerated from the game. We build the index from them and rebuild it if their hash changes.
 
-- Clavier : `RegisterHotKey` (aucun hook).
-- Souris (mode clic) : **Raw Input** (`RIDEV_INPUTSINK`), lecture passive. Aucun `WH_MOUSE_LL` synchrone, ce qui corrige #595.
+### 4.5 Interface (overlay + settings)
 
-### 4.7 Données : on reprend l'approche de RatScanner, en corrigeant ses défauts
+| Option | + | − | Verdict |
+|---|---|---|---|
+| **egui / eframe** (glow backend) | Transparent, click-through window, always on top and out of the taskbar (`with_transparent`, `with_mouse_passthrough`, `with_always_on_top`, `with_taskbar(false)`), multiple windows in one process, redraw on demand, very productive | "Tool" look by default (needs a real theme), text rendering slightly less sharp than DirectWrite | ✅ **recommended to start** |
+| Slint | Modern and polished rendering out of the box, declarative, light | Click-through and overlay less direct (through winit), license terms to respect (royalty-free with attribution) | Serious alternative |
+| Win32 layered + Direct2D/DirectWrite | The lightest and sharpest possible, full control | Much more code (layout, animations) | Plan B for the overlay card alone if egui disappoints |
+| Tauri / WebView2 | Web UI | See §1 | ❌ |
 
-**Ce que fait RatScanner (`TarkovDevAPI.cs`), et qu'on garde :**
-- Il utilise les **dumps JSON statiques** `https://json.tarkov.dev/{regular|pve}/{items|traders|tasks|hideout|maps}` plutôt que des requêtes GraphQL. Une requête par jeu de données suffit, et le CDN la met en cache.
-- Les traductions viennent d'un fichier séparé `…/{endpoint}_{lang}` (ex. `items_fr`), appliqué par-dessus les données de base. 16 langues : cs, de, en, es, fr, hu, it, ja, ko, pl, pt, ro, ru, sk, tr, zh.
-- Au démarrage, il charge le cache disque **marqué comme expiré**, affiche tout de suite les données, puis rafraîchit en arrière-plan (stale-while-revalidate).
-- Deux requêtes identiques simultanées n'en font qu'une (single-flight, `PendingRequests`).
-- En cas d'échec réseau, il garde les anciennes données et retente 30 s plus tard, sans marteler le serveur.
-- Les caches sont séparés par langue et par mode de jeu (`items_{lang}_{mode}`).
+Architecture: the overlay card sits behind an `OverlayRenderer` trait, so that we can switch from egui to Direct2D without touching the rest. Overlay window: `WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST`. It **never takes the focus** from the game.
 
-**Ce qu'on corrige** (mesuré le 19/12/2026 : `items` pèse 17,3 Mo bruts, 1,8 Mo en gzip, téléchargé en 0,18 s) :
+### 4.6 Input
 
-| Défaut RatScanner | Notre version |
+- Keyboard: `RegisterHotKey` (no hook).
+- Mouse (click mode): **Raw Input** (`RIDEV_INPUTSINK`), passive reading. No synchronous `WH_MOUSE_LL`, which fixes #595.
+
+### 4.7 Data: we reuse the RatScanner approach and fix its flaws
+
+**What RatScanner does (`TarkovDevAPI.cs`), and what we keep:**
+- It uses the **static JSON dumps** `https://json.tarkov.dev/{regular|pve}/{items|traders|tasks|hideout|maps}` rather than GraphQL queries. One request per dataset is enough, and the CDN caches it.
+- Translations come from a separate file `…/{endpoint}_{lang}` (e.g. `items_fr`), applied on top of the base data. 16 languages: cs, de, en, es, fr, hu, it, ja, ko, pl, pt, ro, ru, sk, tr, zh.
+- At startup, it loads the disk cache **marked as expired**, shows the data at once, then refreshes in the background (stale-while-revalidate).
+- Two identical simultaneous requests become a single one (single-flight, `PendingRequests`).
+- On a network failure, it keeps the old data and retries 30 s later, without hammering the server.
+- Caches are separated by language and by game mode (`items_{lang}_{mode}`).
+
+**What we fix** (measured on 2026-12-19: `items` weighs 17.3 MB raw, 1.8 MB gzipped, downloaded in 0.18 s):
+
+| RatScanner flaw | Our version |
 |---|---|
-| TTL des items d'**1 h** : le « prix flea récent » peut avoir 1 h de retard | Rafraîchissement des prix toutes les ~5 min (réglable) via **GET conditionnel ETag** : le serveur renvoie `ETag` et `Last-Modified`, et `If-None-Match` donne bien un **304**, donc ça ne coûte presque rien quand rien n'a changé |
-| Premier lancement sans cache : `.Wait()` bloquant, puis crash si pas de réseau (#722, #790, #897) | **Snapshot embarqué dans l'exe** : on ne démarre jamais sans données |
-| JSON de 17 Mo parsé en DOM (`JObject`) puis reconverti, pic mémoire énorme (ils forcent même une compaction du LOH) | Désérialisation **en flux** (serde) vers des structs typées qui ne gardent que les champs utiles |
-| Traductions récupérées en synchrone (`.GetAwaiter().GetResult()`) au milieu de l'async | Tout est async, données de base et traductions récupérées en parallèle |
-| `GetItems()` **copie tout le tableau** (~4 000 objets) à chaque appel, puis recherche linéaire par id | **Snapshot immuable** partagé (`Arc`), remplacé d'un coup après chaque refresh (`ArcSwap`) : les lectures ne copient jamais. Index `HashMap<id, Item>` et index de recherche floue reconstruits hors du thread principal |
-| Avatars des marchands chargés depuis une URL distante au moment d'afficher l'overlay | Toutes les images (marchands, icônes) en cache disque, **décodées en mémoire au démarrage** |
+| Items TTL of **1 h**: the "recent flea price" can be 1 h late | Price refresh every ~5 min (configurable) through an **ETag conditional GET**: the server returns `ETag` and `Last-Modified`, and `If-None-Match` does return a **304**, so it costs almost nothing when nothing has changed |
+| First launch without a cache: blocking `.Wait()`, then a crash without network (#722, #790, #897) | **Snapshot embedded in the exe**: we never start without data |
+| 17 MB JSON parsed into a DOM (`JObject`) then converted again, huge memory peak (they even force a LOH compaction) | **Streaming** deserialization (serde) into typed structs that keep only the useful fields |
+| Translations fetched synchronously (`.GetAwaiter().GetResult()`) in the middle of async code | Everything is async, base data and translations are fetched in parallel |
+| `GetItems()` **copies the whole array** (~4,000 items) on each call, then searches linearly by id | **Immutable snapshot** shared (`Arc`), swapped in one go after each refresh (`ArcSwap`): reads never copy. `HashMap<id, Item>` index and fuzzy search index rebuilt off the main thread |
+| Trader avatars loaded from a remote URL when the overlay is shown | All images (traders, icons) in the disk cache, **decoded in memory at startup** |
 
-**Champs utilisés** (présents dans le schéma tarkov.dev) : `id name shortName width height types lastLowPrice avg24hPrice low24hPrice changeLast48hPercent lastOfferCount updated sellFor{vendor price currency priceRUB} gridImageLink backgroundColor`.
+**Fields used** (present in the tarkov.dev schema): `id name shortName width height types lastLowPrice avg24hPrice low24hPrice changeLast48hPercent lastOfferCount updated sellFor{vendor price currency priceRUB} gridImageLink backgroundColor`.
 
-- **Affichage :** prix flea récent (`lastLowPrice`), moyenne 24 h, tendance 48 h, meilleur marchand (max de `sellFor` hors flea), ₽ par case, frais flea (formule locale), profit net flea vs marchand, badge « non vendable au flea » (`noFlea`).
-- **Historique** (`historicalPrices`) : via GraphQL, à la demande seulement (v2).
-- La source de données est isolée derrière un trait `PriceSource` : on peut changer de fournisseur sans toucher au reste.
+- **Display:** recent flea price (`lastLowPrice`), 24 h average, 48 h trend, best trader (max of `sellFor` excluding the flea), ₽ per slot, flea fee (local formula), net flea profit vs trader, "cannot be sold on the flea" badge (`noFlea`).
+- **History** (`historicalPrices`): through GraphQL, on demand only (v2).
+- The data source is isolated behind a `PriceSource` trait: the provider can change without touching the rest.
 
-### 4.8 Latence du scan d'inspection : d'où vient celle de RatScanner
+### 4.8 Inspection scan latency: where RatScanner's latency comes from
 
-**Ce n'est pas un problème de cache API.** Les prix sont déjà en mémoire au moment du scan, aucune requête réseau n'est faite. La latence vient de la chaîne de traitement, tout en synchrone, dans cet ordre (lu dans `RatScannerMain.NameScan`, puis RatEye `Inspection.cs`) :
+**It is not an API cache problem.** Prices are already in memory at scan time, and no network request is made. The latency comes from the processing pipeline, fully synchronous, in this order (read in `RatScannerMain.NameScan`, then RatEye `Inspection.cs`):
 
-| # | Étape | Problème | Coût (estimation, non mesuré) |
+| # | Step | Problem | Cost (estimate, not measured) |
 |---|---|---|---|
-| 1 | Déclenchement sur le **relâchement** du clic (KeyUp), via un hook bas niveau | On attend la fin du clic | ~0-100 ms selon le clic |
-| 2 | **`Thread.Sleep(50)`** fixe « pour laisser l'UI du jeu se mettre à jour » | Attente aveugle, même quand l'UI est déjà prête | **50 ms garantis** |
-| 3 | Capture GDI `CopyFromScreen` | OK sur une petite zone | ~2-10 ms |
-| 4 | Recherche de la loupe par template matching (2 orientations) | OK | ~2-10 ms |
-| 5 | Titre **agrandi à l'échelle 4K** (×2 en 1080p), seuil fixe 120, puis **Tesseract LSTM** | Tesseract est lent, et le coût grandit avec la largeur de l'image agrandie | **~50-200 ms** |
-| 5b | **1er scan de la session** : initialisation paresseuse de Tesseract (chargement du traineddata) | Le premier scan est nettement plus lent | +plusieurs centaines de ms |
-| 6 | Appariement : `items.Aggregate(...)` calcule **2 Levenshtein et 2 translittérations par objet**, sur ~4 000 objets, avec allocations à chaque fois | Force brute, ~8 000 distances par scan | ~10-40 ms |
-| 7 | `GetItems()` copie le tableau, puis recherche linéaire par id | Gaspillage | <1 ms |
-| 8 | Overlay : `Dispatcher.BeginInvoke`, `Show()` de la fenêtre WPF, re-rendu Blazor, IPC vers WebView2, puis layout, paint et composition Chromium | Toute une pile navigateur pour quelques chiffres | **~30-100 ms** |
-| 8b | Avatar du marchand chargé depuis une URL distante | « Pop » visible après l'affichage, quand l'image n'est pas dans le cache HTTP | variable |
+| 1 | Triggered on the click **release** (KeyUp), through a low-level hook | Waits for the end of the click | ~0-100 ms depending on the click |
+| 2 | Fixed **`Thread.Sleep(50)`** "to let the game UI update" | Blind wait, even when the UI is already ready | **50 ms guaranteed** |
+| 3 | GDI capture `CopyFromScreen` | OK on a small region | ~2-10 ms |
+| 4 | Search for the magnifier by template matching (2 orientations) | OK | ~2-10 ms |
+| 5 | Title **upscaled to 4K scale** (×2 in 1080p), fixed threshold 120, then **Tesseract LSTM** | Tesseract is slow, and the cost grows with the width of the upscaled image | **~50-200 ms** |
+| 5b | **1st scan of the session**: lazy initialization of Tesseract (loading the traineddata) | The first scan is much slower | +several hundred ms |
+| 6 | Matching: `items.Aggregate(...)` computes **2 Levenshtein distances and 2 transliterations per item**, over ~4,000 items, with allocations each time | Brute force, ~8,000 distances per scan | ~10-40 ms |
+| 7 | `GetItems()` copies the array, then searches linearly by id | Waste | <1 ms |
+| 8 | Overlay: `Dispatcher.BeginInvoke`, `Show()` of the WPF window, Blazor re-render, IPC to WebView2, then Chromium layout, paint and composition | A whole browser stack for a few numbers | **~30-100 ms** |
+| 8b | Trader avatar loaded from a remote URL | Visible "pop" after display, when the image is not in the HTTP cache | variable |
 
-Ordre de grandeur cumulé : **~150-400 ms**, et bien plus au premier scan. C'est cette « mini latence » qu'on ressent.
+Cumulative order of magnitude: **~150-400 ms**, and much more at the first scan. This is the "mini latency" that players feel.
 
-**Ce qu'on fait à la place** (budget visé : < 100 ms entre le clic et l'overlay) :
-1. Déclenchement sur l'**appui** (Raw Input), pas sur le relâchement.
-2. Pas de sleep fixe : **capture répétée toutes les ~8 ms** de la petite zone jusqu'à détecter la fenêtre (timeout ~200 ms). On traite dès que c'est prêt.
-3. OCR sur le titre à **sa taille native** (agrandissement seulement si le bench montre que c'est utile), avec un **seuillage adaptatif** (Otsu) plutôt qu'un seuil fixe.
-4. **Préchauffage au démarrage** : moteur OCR initialisé, une inférence à blanc, modèle d'icônes chargé en tâche de fond. Le premier scan est aussi rapide que les suivants.
-5. Appariement : noms **normalisés une seule fois** au chargement (minuscules, accents retirés, translittération), puis index de trigrammes. On récupère ~20 candidats et on ne calcule Levenshtein que sur eux, ce qui donne quelques microsecondes au lieu de dizaines de ms.
-6. Overlay **créé au démarrage et jamais détruit** : on le déplace et on le rend visible, avec un rendu natif sans navigateur. Toutes les images sont déjà décodées en mémoire.
-7. **Instrumentation** : chaque étape est chronométrée (`tracing`) et visible dans un overlay de debug activable. On mesure la latence au lieu de la deviner.
+**What we do instead** (target budget: < 100 ms between the click and the overlay):
+1. Trigger on the **press** (Raw Input), not on the release.
+2. No fixed sleep: **repeated capture every ~8 ms** of the small region until the window is detected (timeout ~200 ms). Processing starts as soon as it is ready.
+3. OCR on the title at **its native size** (upscale only if the bench shows that it helps), with **adaptive thresholding** (Otsu) rather than a fixed threshold.
+4. **Warm-up at startup**: OCR engine initialized, one dry inference, icon model loaded in the background. The first scan is as fast as the next ones.
+5. Matching: names are **normalized only once** at load time (lowercase, accents removed, transliteration), then indexed by trigrams. We get ~20 candidates and compute Levenshtein only on them, which takes a few microseconds instead of tens of ms.
+6. Overlay **created at startup and never destroyed**: we move it and make it visible, with native rendering and no browser. All images are already decoded in memory.
+7. **Instrumentation**: each step is timed (`tracing`) and visible in a debug overlay that can be turned on. We measure the latency instead of guessing it.
 
 ### 4.9 Distribution
-Exe unique portable, mise à jour automatique via les releases GitHub, icône dans la zone de notification. Signature de code à prévoir (sinon SmartScreen avertit).
+Single portable exe, automatic update through GitHub releases, icon in the notification area. Code signing to plan (otherwise SmartScreen warns).
 
 ---
 
-## 5. Stack retenue (proposition)
+## 5. Chosen stack (proposal)
 
 ```
-Rust (édition 2024), workspace :
-├─ config/      réglages typés (TOML), valeurs par défaut, validation, rechargement à chaud, autodétection
-├─ core/        modèles, normalisation par locale, appariement flou, prix et frais (aucune dépendance Windows → testable)
-├─ data/        client json.tarkov.dev (ETag, single-flight, stale-while-revalidate), cache disque, snapshot embarqué
-├─ capture/     DXGI Duplication (windows-capture) + repli BitBlt, HDR → sRGB
-├─ vision/      OCR (Windows.Media.Ocr via crate `windows`), géométrie grille/infobulle, embeddings (ort)
+Rust (2024 edition), workspace:
+├─ config/      typed settings (TOML), default values, validation, hot reload, autodetection
+├─ core/        models, per-locale normalization, fuzzy matching, prices and fees (no Windows dependency → testable)
+├─ data/        json.tarkov.dev client (ETag, single-flight, stale-while-revalidate), disk cache, embedded snapshot
+├─ capture/     DXGI Duplication (windows-capture) + BitBlt fallback, HDR → sRGB
+├─ vision/      OCR (Windows.Media.Ocr through the `windows` crate), grid/tooltip geometry, embeddings (ort)
 ├─ input/       RegisterHotKey + Raw Input
-├─ ui/          egui : carte d'overlay + fenêtre de réglages + icône de notification
-└─ bench/       CLI : rejoue un dataset de captures, mesure précision et latence de chaque méthode
-tools/ (Python) entraînement et export ONNX du modèle d'embedding, génération des données synthétiques
+├─ ui/          egui: overlay card + settings window + notification icon
+└─ bench/       CLI: replays a capture dataset, measures the accuracy and latency of each method
+tools/ (Python) training and ONNX export of the embedding model, generation of synthetic data
 ```
 
 ---
 
-## 6. Feuille de route
+## 6. Roadmap
 
-### Phase 0 : mesurer avant de coder (essentiel)
-1. Constituer un **dataset de captures 1.3.5** sur ta config : infobulles, fenêtres d'inspection, stash (haut éclairé, conteneurs, fonds clairs en raid), à ta résolution et, si possible, en 1440p et 4K, et dans **plusieurs langues de jeu** (au moins une latine, le russe et une CJK) pour valider l'OCR multilingue. Mesurer aussi la latence de RatScanner sur les mêmes cas, comme point de comparaison.
-2. Écrire le CLI `bench`, comparer **WinOCR vs PaddleOCR** sur infobulles et titres, et mesurer la latence de capture DXGI.
-3. Prototype d'icônes : baseline embedding pré-entraîné sans fine-tuning + OCR du nom court, pour voir la précision brute.
-4. **Décision chiffrée** sur l'OCR et la méthode d'icônes.
+### Phase 0: measure before coding (essential)
+1. Build a **1.3.5 capture dataset** on your setup: tooltips, inspection windows, stash (lit top, containers, light backgrounds in raid), at your resolution and, if possible, in 1440p and 4K, and in **several game languages** (at least one Latin-script language, Russian and one CJK language) to validate multilingual OCR. Also measure RatScanner's latency on the same cases, as a baseline.
+2. Write the `bench` CLI, compare **WinOCR vs PaddleOCR** on tooltips and titles, and measure the DXGI capture latency.
+3. Icon prototype: pretrained embedding baseline without fine-tuning + OCR of the short name, to see the raw accuracy.
+4. **Decision backed by numbers** on the OCR and the icon method.
 
-### Phase 1 : MVP « prix au survol »
-Données et cache, touche de raccourci, modes infobulle et inspection, carte d'overlay (nom, prix flea récent, moyenne, meilleur marchand, ₽/case), bascule PvP/PvE, icône de notification.
+### Phase 1: "price on hover" MVP
+Data and cache, hotkey, tooltip and inspection modes, overlay card (name, recent flea price, average, best trader, ₽/slot), PvP/PvE switch, notification icon.
 
-### Phase 2 : scan d'icônes
-Détection de la grille, fine-tuning de l'embedding sur données synthétiques, fusion avec l'OCR du nom court, affichage des candidats en cas de doute.
+### Phase 2: icon scan
+Grid detection, embedding fine-tuning on synthetic data, fusion with the OCR of the short name, display of the candidates when in doubt.
 
-### Phase 3 : finition
-Fenêtre de réglages (touches, position et opacité de l'overlay, champs affichés), thème soigné et animations légères, multilingue, mise à jour automatique, historique des prix.
+### Phase 3: polish
+Settings window (keys, overlay position and opacity, displayed fields), polished theme and light animations, multilingual support, automatic update, price history.
 
-### Plus tard (optionnel)
-Besoins quêtes/hideout (intégration TarkovTracker), valeur totale d'une sélection.
+### Later (optional)
+Quest/hideout needs (TarkovTracker integration), total value of a selection.
 
 ---
 
-## 7. Risques
+## 7. Risks
 
-| Risque | Mitigation |
+| Risk | Mitigation |
 |---|---|
-| **Ban** | 100 % externe : capture d'écran uniquement, aucune lecture mémoire, aucune injection ni hook DirectX. Une simple fenêtre topmost, comme RatScanner depuis 5 ans |
-| Changement d'UI après un patch | Tout passe par le dataset et le `bench` : on rejoue, on mesure, on recalibre |
-| Dépendance à tarkov.dev | Cache plus snapshot ; le client est isolé derrière un trait pour pouvoir changer de source |
-| HDR, multi-écrans, DSR, mise à l'échelle Windows | Cas couverts dans le dataset de test dès la phase 0 |
+| **Ban** | 100 % external: screen capture only, no memory reading, no injection or DirectX hook. A simple topmost window, like RatScanner for 5 years |
+| UI change after a patch | Everything goes through the dataset and the `bench`: we replay, measure and recalibrate |
+| Dependency on tarkov.dev | Cache plus snapshot; the client is isolated behind a trait so that the source can change |
+| HDR, multiple monitors, DSR, Windows scaling | Cases covered in the test dataset from phase 0 |
 
 ---
 
-## 8. Configuration : tout ce qui varie selon le joueur est un paramètre
+## 8. Configuration: everything that varies by player is a setting
 
-Règle d'architecture : **aucune valeur d'environnement n'est codée en dur**. Chaque paramètre a une valeur par défaut raisonnable, est autodétecté quand c'est possible, peut être surchargé dans les réglages, et prend effet **sans redémarrage**.
+Architecture rule: **no environment value is hard-coded**. Each setting has a sensible default value, is autodetected when possible, can be overridden in the settings, and takes effect **without a restart**.
 
-| Paramètre | Valeurs | Défaut / autodétection | Modules concernés |
+| Setting | Values | Default / autodetection | Modules involved |
 |---|---|---|---|
-| **Langue du jeu** | Les 16 langues de tarkov.dev | Langue de Windows, ou lue dans la config du jeu si on la trouve de façon fiable | `data` (fichier `items_{lang}`), `vision` (choix du moteur et du modèle OCR selon l'écriture : latin, cyrillique, CJK), `core` (normalisation : accents, translittération) |
-| Langue de l'interface | Indépendante de celle du jeu | Langue de Windows | `ui` (i18n via fichiers Fluent) |
-| Mode de jeu | PvP (`regular`) / PvE (`pve`) | Bascule manuelle par raccourci, autodétection via les logs du jeu en v2 (RatScanner le fait déjà) | `data` (cache séparé par mode) |
-| Résolution, DPI, écran du jeu | — | Autodétectés à partir de la fenêtre du jeu, **recalculés quand elle change** (RatScanner ne le fait pas, cf. #890) | `capture`, `vision` (échelle de l'UI) |
-| HDR | — | Autodétecté sur l'écran du jeu | `capture` (conversion FP16 → sRGB) |
-| Raccourcis et modes de scan | Survol + touche, inspection, icône ; chacun activable | Les trois modes actifs, avec des touches par défaut | `input` |
-| Overlay | Position, opacité, durée d'affichage, champs affichés | Préréglage « compact » | `ui` |
-| Rafraîchissement des prix | Intervalle | 5 min | `data` |
+| **Game language** | The 16 tarkov.dev languages | Windows language, or read from the game config if it can be found reliably | `data` (`items_{lang}` file), `vision` (choice of OCR engine and model by script: Latin, Cyrillic, CJK), `core` (normalization: accents, transliteration) |
+| Interface language | Independent of the game language | Windows language | `ui` (i18n through Fluent files) |
+| Game mode | PvP (`regular`) / PvE (`pve`) | Manual switch by hotkey, autodetection through the game logs in v2 (RatScanner already does it) | `data` (separate cache per mode) |
+| Resolution, DPI, game monitor | — | Autodetected from the game window, **recomputed when it changes** (RatScanner does not do it, see #890) | `capture`, `vision` (UI scale) |
+| HDR | — | Autodetected on the game monitor | `capture` (FP16 → sRGB conversion) |
+| Hotkeys and scan modes | Hover + key, inspection, icon; each can be turned on or off | All three modes on, with default keys | `input` |
+| Overlay | Position, opacity, display duration, displayed fields | "Compact" preset | `ui` |
+| Price refresh | Interval | 5 min | `data` |
 
-Implémentation : un struct `Settings` (serde + TOML) validé au chargement. Chaque module reçoit **seulement la partie qui le concerne** (injection), et s'abonne à ses changements. Exemple : changer la langue recharge le fichier de traduction, change le moteur OCR et reconstruit l'index de recherche, sans redémarrer.
+Implementation: a `Settings` struct (serde + TOML) validated at load time. Each module receives **only the part that concerns it** (injection), and subscribes to its changes. Example: changing the language reloads the translation file, changes the OCR engine and rebuilds the search index, without a restart.
 
-## 9. Décisions produit
-- **V1 = prix uniquement** (décidé le 19/12/2026). Pas de quêtes, hideout, cartes ni TarkovTracker. On ne télécharge que `items` et `traders`. Les quêtes et le hideout viendront en v2, en gardant les traits `PriceSource` et les données assez génériques pour les ajouter sans refonte.
+## 9. Product decisions
+- **V1 = prices only** (decided on 2026-12-19). No quests, hideout, maps or TarkovTracker. We download only `items` and `traders`. Quests and hideout will come in v2. The `PriceSource` traits and the data stay generic enough to add them without a redesign.
 
-## 10. État d'avancement (19/12/2026)
+## 10. Progress (2026-12-19)
 
-Fait : le socle (étapes 1 à 4), la phase 0 (captures réelles, OCR) et le MVP de la phase 1. 110 tests, clippy sans avertissement.
+Done: the foundation (steps 1 to 4), phase 0 (real captures, OCR) and the phase 1 MVP. 110 tests, clippy without warnings.
 
-| Crate / outil | Contenu |
+| Crate / tool | Content |
 |---|---|
-| `ts-core` | modèle, langues (16), normalisation (accents, homoglyphes cyrilliques), index trigrammes + Levenshtein, frais du flea (portage exact de tarkov-api), synthèse des prix |
-| `ts-config` | `config.toml` validé, mise en quarantaine d'un fichier corrompu, rechargement à chaud, raccourcis, mode portable |
-| `ts-platform` | DPI Per-Monitor V2, écrans + HDR, fenêtre du jeu, **lecture de `Game.ini` / `Graphics.ini`** (langue, mode d'affichage, résolution détectés sans rien demander) |
-| `ts-capture` | trait `ScreenCapturer` + GDI (DXGI viendra ensuite) |
-| `ts-input` | `RegisterHotKey` sur un thread dédié, aucun hook |
-| `ts-data` | cache disque + ETag, *single-flight*, repli hors ligne, snapshot embarqué, service de rafraîchissement avec backoff |
-| `ts-collector` | collecte du jeu de données de la phase 0 (PNG + JSON + `manifest.jsonl`) |
+| `ts-core` | model, languages (16), normalization (accents, Cyrillic homoglyphs), trigram index + Levenshtein, flea fee (exact port of tarkov-api), price summary |
+| `ts-config` | validated `config.toml`, quarantine of a corrupted file, hot reload, hotkeys, portable mode |
+| `ts-platform` | Per-Monitor V2 DPI, monitors + HDR, game window, **reading of `Game.ini` / `Graphics.ini`** (language, display mode and resolution detected without asking anything) |
+| `ts-capture` | `ScreenCapturer` trait + GDI (DXGI will come later) |
+| `ts-input` | `RegisterHotKey` on a dedicated thread, no hook |
+| `ts-data` | disk cache + ETag, *single-flight*, offline fallback, embedded snapshot, refresh service with backoff |
+| `ts-collector` | collection of the phase 0 dataset (PNG + JSON + `manifest.jsonl`) |
 | `ts-bench` | `env`, `data`, `search`, `price`, `match-bench`, `snapshot` |
 
-Mesures réelles (3440×1440, Release) :
-- Données, 1er lancement : 1,5 s (items 1,05 s). Lancements suivants : catalogue local en **45 ms**, puis revalidation ETag (4 × 304) en 156 ms. Cache : 730 Ko.
-- Hors ligne, installation vierge : 5 462 objets disponibles en 52 ms grâce au snapshot (1,5 Mo, anglais, PvP + PvE).
-- Recherche floue : 16 à 30 µs par requête. Bruit OCR synthétique de 8 % par caractère : **97 à 98,5 % de bon résultat en top 1**, 99 à 99,7 % en top 3 (en, fr, ru, ja). p99 < 0,4 ms.
-- Capture GDI d'une zone d'infobulle (1467×533) en DX12 sans bordure : 30 à 40 ms. Elle fonctionne, mais justifie le passage à DXGI.
-- Exécutables : `ts-collector` 1,1 Mo ; `ts-bench` 3,6 Mo avec le snapshot. TLS natif de Windows (SChannel), sans crypto embarquée.
+Real measurements (3440×1440, Release):
+- Data, 1st launch: 1.5 s (items 1.05 s). Later launches: local catalog in **45 ms**, then ETag revalidation (4 × 304) in 156 ms. Cache: 730 KB.
+- Offline, fresh install: 5,462 items available in 52 ms thanks to the snapshot (1.5 MB, English, PvP + PvE).
+- Fuzzy search: 16 to 30 µs per query. With synthetic OCR noise of 8 % per character: **97 to 98.5 % correct results in top 1**, 99 to 99.7 % in top 3 (en, fr, ru, ja). p99 < 0.4 ms.
+- GDI capture of a tooltip region (1467×533) in DX12 borderless: 30 to 40 ms. It works, but it justifies the move to DXGI.
+- Executables: `ts-collector` 1.1 MB; `ts-bench` 3.6 MB with the snapshot. Native Windows TLS (SChannel), no embedded crypto.
 
-Enseignements :
-- Les échecs restants viennent tous d'objets **de même nom à une variante près** (« … Default », couleur entre parenthèses, présets). L'OCR seul ne les distingue pas quand le nom est tronqué. Il faudra départager avec la taille de l'objet (cases) ou l'icône.
-- Une requête partielle (« Аптечка Salewa ») favorise les noms courts. À corriger avec un score de recouvrement des mots si les vraies captures le montrent.
-- Repli de langue : le catalogue annonce la langue **réellement** chargée, ce qui déclenche le téléchargement de la bonne langue.
+Lessons:
+- The remaining failures all come from items **whose names differ only by a variant** ("… Default", color in parentheses, presets). OCR alone cannot tell them apart when the name is truncated. The item size (cells) or the icon will have to break the tie.
+- A partial query ("Аптечка Salewa") favors short names. To fix with a word overlap score if the real captures show the problem.
+- Language fallback: the catalog reports the language **actually** loaded, which triggers the download of the right language.
 
-### Premières captures réelles (19/12/2026, 3440×1440, anglais)
+### First real captures (2026-12-19, 3440×1440, English)
 
-Observations sur 32 captures faites avec `ts-collector`, qui changent le plan dans le bon sens :
-- **Infobulle 1.3.5** : cadre noir pur (0,0,0), liseré gris exact (82,89,90) d'un pixel, nom **complet** en blanc. Elle est ancrée au curseur : +13 px à droite, −65 px au-dessus, 53 px de haut en 1440p, soit ~+10 / −49 / 40 px en 1080p. Le mode survol n'a donc besoin que d'une bande d'environ 600×60 px au-dessus du curseur, sur fond noir uni : le cas idéal pour l'OCR.
-- **Fenêtre d'inspection** : barre de titre de couleur exacte (25,27,27), ~20 px de haut en 1080p, avec une loupe, le nom complet et un bouton de fermeture rouge sombre. Plusieurs fenêtres peuvent s'empiler en cascade. Dessous, on trouve la **catégorie** (« Weapon parts & mods > Gear mods > Magazines ») et le **poids**, deux indices pour départager les homonymes.
-- **Ultrawide** : l'interface est centrée dans une zone 16:9 (2560 px de large en 1440p). L'échelle = min(l/1920, h/1080) est confirmée.
-- Le curseur système n'apparaît pas dans les captures GDI, et le jeu le masque en raid. Cela permet de savoir sans analyse d'image si un menu est ouvert.
+Observations on 32 captures made with `ts-collector`, which change the plan for the better:
+- **1.3.5 tooltip**: pure black frame (0,0,0), exact gray border (82,89,90) one pixel wide, **full** name in white. It is anchored to the cursor: +13 px to the right, −65 px above, 53 px high in 1440p, i.e. ~+10 / −49 / 40 px in 1080p. The hover mode therefore only needs a strip of about 600×60 px above the cursor, on a plain black background: the ideal case for OCR.
+- **Inspection window**: title bar of an exact color (25,27,27), ~20 px high in 1080p, with a magnifier, the full name and a dark red close button. Several windows can stack in a cascade. Below the title are the **category** ("Weapon parts & mods > Gear mods > Magazines") and the **weight**, two hints to tell namesakes apart.
+- **Ultrawide**: the interface is centered in a 16:9 region (2560 px wide in 1440p). The scale = min(w/1920, h/1080) is confirmed.
+- The system cursor does not appear in GDI captures, and the game hides it in raid. This tells whether a menu is open without any image analysis.
 
-`ts-vision` (nouveau) repère ces éléments à partir de leurs couleurs exactes, centralisées dans `UiTheme` pour s'adapter à un futur patch ou au HDR :
-- infobulle : 0,1 à 0,6 ms ;
-- fenêtres d'inspection : 1 à 9 ms sur un écran entier, en repérant le bouton rouge, ou la loupe quand le bouton est hors champ ;
-- sur les 32 captures : 9 infobulles et 25 fenêtres trouvées, aucune fausse détection. Les tests de non-régression utilisent des extraits de ces captures.
+`ts-vision` (new) finds these elements from their exact colors, centralized in `UiTheme` to adapt to a future patch or to HDR:
+- tooltip: 0.1 to 0.6 ms;
+- inspection windows: 1 to 9 ms on a full screen, by finding the red button, or the magnifier when the button is out of frame;
+- on the 32 captures: 9 tooltips and 25 windows found, no false detection. The regression tests use crops of these captures.
 
-Corrigé : quand le curseur était près du haut de l'écran, une capture pouvait déborder sur l'écran voisin. Toutes les captures sont désormais limitées à la fenêtre du jeu.
+Fixed: when the cursor was near the top of the screen, a capture could spill onto the neighboring monitor. All captures are now limited to the game window.
 
-Collecte automatique (`ts-collector --auto`) : dès que le curseur s'immobilise dans un menu, la zone autour de lui est analysée. Chaque nouvelle infobulle ou fenêtre d'inspection est enregistrée, et l'écran entier au plus toutes les 90 s s'il a changé. Il n'y a ni simulation de touches ni hook. Rien n'est capturé en raid ni hors du jeu.
+Automatic collection (`ts-collector --auto`): as soon as the cursor stops in a menu, the region around it is analyzed. Each new tooltip or inspection window is saved, and the full screen at most every 90 s if it has changed. There is no key simulation and no hook. Nothing is captured in raid or outside the game.
 
-### OCR : premiers résultats (Windows.Media.Ocr, 34 zones réelles)
+### OCR: first results (Windows.Media.Ocr, 34 real regions)
 
-`ts-bench ocr` découpe chaque infobulle ou titre détecté, le prépare (niveaux de gris, inversion, marge, agrandissement), le lit, puis cherche le nom dans le catalogue :
+`ts-bench ocr` crops each detected tooltip or title, prepares it (grayscale, inversion, margin, upscale), reads it, then looks up the name in the catalog:
 
-| Zone | Réglage | Temps OCR (médiane) | Bon objet |
+| Region | Setting | OCR time (median) | Right item |
 |---|---|---|---|
-| Infobulles (9) | sans agrandissement | ~1,5 ms | 9/9 |
-| Titres d'inspection (25) | agrandi ×2 | ~4 ms | 24/25 |
+| Tooltips (9) | no upscale | ~1.5 ms | 9/9 |
+| Inspection titles (25) | upscaled ×2 | ~4 ms | 24/25 |
 
-Notes :
-- Le PC n'a que le module OCR **français**, qui lit pourtant correctement les noms anglais (alphabet latin).
-- La police du jeu barre le zéro, lu « @ ». C'est corrigé par `ts_ocr::clean_text`.
-- La seule erreur vient d'un titre coupé par le bord de la capture (« …und magazine »), avec un score bas (0,54) qui sera signalé comme incertain. À traiter : signaler les titres coupés et chercher alors sur la fin du nom.
-- Chaîne complète estimée pour le mode survol : capture d'une petite bande, détection (< 1 ms), OCR (1 à 3 ms) et recherche (< 0,1 ms), soit environ **15 ms au total**, à confirmer avec DXGI. L'estimation pour RatScanner était de 150 à 400 ms.
+Notes:
+- The PC only has the **French** OCR module, which still reads English names correctly (Latin alphabet).
+- The game font slashes the zero, which is read as "@". `ts_ocr::clean_text` fixes it.
+- The only error comes from a title cut by the edge of the capture ("…und magazine"), with a low score (0.54) that will be flagged as uncertain. To do: flag cut titles and then search on the end of the name.
+- Estimated full pipeline for the hover mode: capture of a small strip, detection (< 1 ms), OCR (1 to 3 ms) and search (< 0.1 ms), i.e. about **15 ms in total**, to confirm with DXGI. The estimate for RatScanner was 150 to 400 ms.
 
-**Décision** : Windows.Media.Ocr pour la V1, avec un module en `auto` qui prend la langue du jeu, sinon les langues de Windows. PaddleOCR (ONNX) reste le plan B pour les langues sans module Windows (cyrillique ou CJK absents), mais il n'est pas nécessaire pour l'alphabet latin. Sa comparaison est reportée : rien ne justifie aujourd'hui d'embarquer ~25 Mo de runtime et de modèles.
+**Decision**: Windows.Media.Ocr for V1, with an `auto` module that takes the game language, otherwise the Windows languages. PaddleOCR (ONNX) remains plan B for languages without a Windows module (missing Cyrillic or CJK), but it is not needed for the Latin alphabet. Its comparison is postponed: nothing today justifies embedding ~25 MB of runtime and models.
 
-### Phase 1 : MVP « prix au survol » (19/12/2026)
+### Phase 1: "price on hover" MVP (2026-12-19)
 
-L'application `rublens` fonctionne de bout en bout : touche → capture → repérage → OCR → objet → carte de prix.
+The `rublens` application works end to end: key → capture → locate → OCR → item → price card.
 
-| Brique | Contenu |
+| Component | Content |
 |---|---|
-| `ts-scan` | chaîne indépendante de l'interface : zones relatives au curseur (`ScanGeometry`), infobulle puis fenêtre d'inspection (ou l'inverse) avec une seule touche, réutilisation de la capture quand elle couvre les deux zones, choix de la fenêtre au premier plan d'une cascade, titres coupés signalés. Politique de confiance (`MatchPolicy`) : score, écart avec un autre nom, lecture partielle d'un titre coupé ; les homonymes exacts ne sont pas une ambiguïté. Choix du moteur OCR selon la langue du jeu, avec un message clair si le module de langue Windows manque |
-| `ts-overlay` | carte en fenêtre *layered* (alpha par pixel), dessinée avec Direct2D/DirectWrite **en rendu logiciel**, transparente aux clics, jamais activée, hors barre des tâches ; placement automatique (au-dessus de l'infobulle, sinon à droite, à gauche, dessous) ; masquage après une durée ou quand le curseur s'éloigne ; icône de notification dessinée à la volée avec son menu, recréée si Explorer redémarre |
-| `rublens` | boucle unique sans verrou ; raccourcis enregistrés **seulement quand le jeu est au premier plan** ; réglages relus à chaud (langue, mode, raccourcis, opacité…) ; textes français/anglais ; journal fichier ; instance unique ; `--check` (diagnostic) et `--preview` (rendu hors écran) |
+| `ts-scan` | pipeline independent of the interface: regions relative to the cursor (`ScanGeometry`), tooltip then inspection window (or the reverse) with a single key, reuse of the capture when it covers both regions, choice of the front window in a cascade, cut titles flagged. Confidence policy (`MatchPolicy`): score, gap with another name, partial read of a cut title; exact namesakes are not an ambiguity. OCR engine chosen by the game language, with a clear message if the Windows language module is missing |
+| `ts-overlay` | card in a *layered* window (per-pixel alpha), drawn with Direct2D/DirectWrite **in software rendering**, transparent to clicks, never activated, out of the taskbar; automatic placement (above the tooltip, otherwise right, left, below); hidden after a delay or when the cursor moves away; notification icon drawn on the fly with its menu, recreated if Explorer restarts |
+| `rublens` | single loop without locks; hotkeys registered **only when the game is in the foreground**; settings reloaded live (language, mode, hotkeys, opacity…); French/English texts; log file; single instance; `--check` (diagnostics) and `--preview` (off-screen rendering) |
 
-**Choix révisé : pas d'egui pour la carte.** La carte est trop simple pour justifier un moteur d'interface. Surtout, egui/winit rend difficile la garantie qu'afficher la fenêtre ne vole jamais le focus au jeu (`ShowWindow` active la fenêtre par défaut). En Win32 direct, c'est garanti (`WS_EX_NOACTIVATE`, `SWP_NOACTIVATE`), sans dépendance et en quelques centaines de lignes. egui reste envisageable pour la future fenêtre de réglages (phase 3), dans un processus à part si besoin.
+**Revised choice: no egui for the card.** The card is too simple to justify a UI engine. Above all, egui/winit makes it hard to guarantee that showing the window never steals the focus from the game (`ShowWindow` activates the window by default). In direct Win32 this is guaranteed (`WS_EX_NOACTIVATE`, `SWP_NOACTIVATE`), with no dependency and in a few hundred lines. egui remains an option for the future settings window (phase 3), in a separate process if needed.
 
-Mesures (release, 3440×1440) :
-- Rejeu de la chaîne de l'application sur les 32 vraies captures (`ts-bench scan`), avec la position réelle du curseur : 19 lectures, toutes le bon objet, dont 18 sûres. La seule incertaine est un titre réellement coupé (« -RIKE Ballistic helmet… »), quand même bien identifié. Les 13 autres captures ne contiennent ni infobulle ni fenêtre. Médiane : **4,5 ms** hors capture d'écran (infobulle ~2 ms, titre d'inspection 6 à 9 ms).
-- Application au repos : **34 Mo** de mémoire privée, 13 threads, 0,1 s de processeur au démarrage puis 0. Le rendu Direct2D logiciel a fait passer la mémoire de 80 à 34 Mo, en n'ouvrant aucun périphérique sur le GPU du jeu.
-- Exécutable : 4,0 Mo, données embarquées comprises.
-- La carte n'est visible que quelques secondes après un scan. Le reste du temps, aucune fenêtre ne recouvre le jeu, qui garde son mode de présentation optimal.
+Measurements (release, 3440×1440):
+- Replay of the application pipeline on the 32 real captures (`ts-bench scan`), with the real cursor position: 19 reads, all of them the right item, 18 of them certain. The only uncertain one is a title that is really cut ("-RIKE Ballistic helmet…"), still correctly identified. The 13 other captures contain neither a tooltip nor a window. Median: **4.5 ms** excluding screen capture (tooltip ~2 ms, inspection title 6 to 9 ms).
+- Idle application: **34 MB** of private memory, 13 threads, 0.1 s of CPU at startup then 0. Software Direct2D rendering brought memory down from 80 to 34 MB, because no device is opened on the game's GPU.
+- Executable: 4.0 MB, embedded data included.
+- The card is visible only for a few seconds after a scan. The rest of the time, no window covers the game, which keeps its optimal presentation mode.
 
-À valider en jeu : le temps de capture GDI en conditions réelles, qui reste l'étape la plus lente (6 à 40 ms mesurés), et le ressenti du placement de la carte.
+To validate in game: the GDI capture time in real conditions, which remains the slowest step (6 to 40 ms measured), and how the card placement feels.
 
-Prochaines étapes : capture DXGI ; titres coupés (recapturer la barre sur toute la largeur) ; départage des homonymes par la catégorie et le poids affichés dans la fenêtre d'inspection ; phase 2 (icônes).
+Next steps: DXGI capture; cut titles (recapture the bar over its full width); telling namesakes apart by the category and weight shown in the inspection window; phase 2 (icons).
 
-### Lecture rapide, scan automatique, panneau, réglages (19/12/2026)
+### Quick read, automatic scan, panel, settings (2026-12-19)
 
-Retours après la première session en jeu : F4 convient, mais il faut un mode automatique et une lecture qui n'attend pas l'infobulle (comme le Shift+clic de RatScanner), utilisable en jeu rapide. Il faut aussi une carte collée à la fenêtre d'inspection, un panneau fixe et une fenêtre de réglages.
+Feedback after the first in-game session: F4 is fine, but an automatic mode is needed, as well as a read that does not wait for the tooltip (like RatScanner's Shift+click), usable in fast play. A card attached to the inspection window, a fixed panel and a settings window are also needed.
 
-| Brique | Contenu |
+| Component | Content |
 |---|---|
-| `ts-vision::cell` | repère la case d'objet sous le curseur : bordures gris-bleu de la grille, largeur multiple de 63 × échelle. Localise ensuite le nom court en haut à droite (texte blanc à contour noir), en s'arrêtant aux étiquettes colorées posées à sa gauche |
-| `ts-scan` | cible `Cell` et scan `Quick` ; `locate` puis `read` séparés, pour que le scan automatique ne relise pas un nom déjà vu (empreinte du rectangle de texte) ; `identify_short` : recherche sur les noms courts, départage par la taille de l'objet en cases, tolérance aux confusions de la police (0/O, 1/I, 5/S) ; `auto::Dwell` : quand lire (immobilité, essais, vérification, abandon), logique pure et testée |
-| `ts-input` | raccourcis souris (`Shift+MouseLeft`…) relevés par `GetAsyncKeyState` toutes les 8 ms : ni crochet ni Raw Input, le clic n'est jamais consommé |
-| `ts-overlay` | côté de placement réglable, dont « à côté » (le côté le plus libre, aligné en haut) pour la fenêtre d'inspection ; la carte suit l'objet (masquée quand le curseur en sort) ; **panneau fixe** : fenêtre *layered* jamais activée, transparente aux clics une fois verrouillée, déplaçable à la souris sinon (`HTCAPTION`), position enregistrée en fractions de l'écran ; message d'une autre instance (`WM_APP+3`) |
-| `rublens --settings` | fenêtre de réglages egui/eframe (rendu OpenGL), **processus à part** lancé depuis l'icône. Elle montre un aperçu en taille réelle, dessiné par le moteur de la carte, et un plan de l'écran où l'on fait glisser le panneau. Elle enregistre automatiquement (validation, écriture atomique) puis prévient l'application, qui applique aussitôt. Instance unique, testée hors écran (`Context::run_ui`) |
+| `ts-vision::cell` | finds the item cell under the cursor: gray-blue grid borders, width a multiple of 63 × scale. Then locates the short name at the top right (white text with a black outline), stopping at the colored tags placed to its left |
+| `ts-scan` | `Cell` target and `Quick` scan; separate `locate` and `read` steps, so that the automatic scan does not re-read a name already seen (fingerprint of the text rectangle); `identify_short`: search on the short names, tie-break by the item size in cells, tolerance to the font confusions (0/O, 1/I, 5/S); `auto::Dwell`: when to read (stillness, attempts, check, giving up), pure and tested logic |
+| `ts-input` | mouse hotkeys (`Shift+MouseLeft`…) polled with `GetAsyncKeyState` every 8 ms: no hook and no Raw Input, the click is never consumed |
+| `ts-overlay` | configurable placement side, including "beside" (the side with the most room, aligned at the top) for the inspection window; the card follows the item (hidden when the cursor leaves it); **fixed panel**: *layered* window that is never activated, transparent to clicks once locked, otherwise draggable with the mouse (`HTCAPTION`), position saved as fractions of the screen; message from another instance (`WM_APP+3`) |
+| `rublens --settings` | egui/eframe settings window (OpenGL rendering), **separate process** started from the icon. It shows a full-size preview, drawn by the card engine, and a map of the screen where the panel can be dragged. It saves automatically (validation, atomic write) then notifies the application, which applies the change at once. Single instance, tested off-screen (`Context::run_ui`) |
 
-Mesures (`ts-bench cells` sur 3 captures réelles d'inventaire, 3440×1440) : 50 cases repérées, 21 noms sûrs, tous corrects. Médiane **4,6 ms** par lecture, hors capture (10 à 16 ms pour 340×340 px). Les échecs sont des cases recouvertes par une infobulle, des conteneurs étiquetés ou des zones vides. En automatique, seules les lectures sûres s'affichent.
+Measurements (`ts-bench cells` on 3 real inventory captures, 3440×1440): 50 cells found, 21 certain names, all correct. Median **4.6 ms** per read, excluding capture (10 to 16 ms for 340×340 px). The failures are cells covered by a tooltip, tagged containers or empty areas. In automatic mode, only certain reads are shown.
 
-L'exécutable passe de 4 à 8,9 Mo (egui), mais l'application en jeu n'initialise jamais egui : sa mémoire ne change pas.
+The executable grows from 4 to 8.9 MB (egui), but the in-game application never initializes egui: its memory does not change.
 
-Points à surveiller en jeu : dans Tarkov, Shift+clic déplace aussi l'objet ; la capture a lieu dans les 8 ms qui suivent l'appui, en général avant que le jeu redessine (raccourci réglable sinon). Les étiquettes de conteneur sont parfois lues avec le nom.
+Points to watch in game: in Tarkov, Shift+click also moves the item. The capture happens within 8 ms of the press, usually before the game redraws (otherwise the hotkey can be changed). Container tags are sometimes read along with the name.
 
-### Conseil de vente : flea ou marchand (19/12/2026)
+### Selling advice: flea or trader (2026-12-19)
 
-La carte commence par une ligne « Vendre : Flea / <marchand> » avec l'écart. `ts_core::pricing::advise` est une logique pure et testée. Le flea n'est conseillé que si son gain net (taxe déduite) dépasse le meilleur marchand d'au moins `sell.min_gain_percent` % (10 par défaut) et d'au moins `sell.min_gain_rub` ₽ (0 par défaut). Une annonce coûte du temps et un emplacement, et le prix peut baisser. Le prix flea retenu est réglable (`last`, `average`, `lowest`). La taxe reprend la formule de tarkov.dev avec les taux de l'API ; la réduction du centre de renseignement niveau 3 devient un réglage (`fees.intel_center_discount_percent`, 30 par défaut). Raisons distinguées : gain suffisant, sous le pourcentage, sous la somme, marchand plus généreux, interdit au flea, pas de prix flea, pas de marchand.
+The card starts with a "Sell: Flea / <trader>" line with the difference. `ts_core::pricing::advise` is pure and tested logic. The flea is advised only if its net gain (fee deducted) beats the best trader by at least `sell.min_gain_percent` % (10 by default) and by at least `sell.min_gain_rub` ₽ (0 by default). A listing costs time and a slot, and the price can drop. The flea price used is configurable (`last`, `average`, `lowest`). The fee uses the tarkov.dev formula with the API rates. The level 3 intelligence center discount becomes a setting (`fees.intel_center_discount_percent`, 30 by default). Distinct reasons: enough gain, below the percentage, below the amount, trader pays more, banned from the flea, no flea price, no trader.
 
-Sur les prix réels : la taxe inverse parfois la décision. Exemple : la LEDX, 563 333 ₽ au flea, rapporte 478 113 ₽ net, contre 494 700 ₽ chez Therapist.
+On real prices, the fee sometimes reverses the decision. Example: the LEDX, 563,333 ₽ on the flea, brings 478,113 ₽ net, against 494,700 ₽ at Therapist.
 
-### Carte stable, mises à jour, dépôts, documentation (19/12/2026)
+### Stable card, updates, repositories, documentation (2026-12-19)
 
-**Carte stable.** En jeu, la carte se replaçait quand l'infobulle apparaissait après coup. Le scan automatique retient désormais l'objet affiché. Les règles :
-- une nouvelle lecture du même objet ne change que son empreinte, sans redessiner ni déplacer la carte ;
-- un échec de lecture passager (infobulle qui recouvre le nom) garde la carte 1,2 s ;
-- un bouton de souris enfoncé suspend la minuterie sans masquer la carte.
+**Stable card.** In game, the card moved when the tooltip appeared afterwards. The automatic scan now remembers the item shown. The rules:
+- a new read of the same item only updates its fingerprint, without redrawing or moving the card;
+- a transient read failure (tooltip covering the name) keeps the card for 1.2 s;
+- a pressed mouse button pauses the timer without hiding the card.
 
-**Mises à jour (`ts-update`).** L'application lit `latest.json` (version, URL, taille, SHA-256, page) sur la dernière release de la vitrine publique, au démarrage puis toutes les 12 h. L'installation se fait sur clic dans le menu de l'icône :
-1. téléchargement en HTTPS (64 Mio au plus) ;
-2. vérification de la taille, de l'empreinte SHA-256 (CNG de Windows, pas de bibliothèque embarquée) et de l'en-tête `MZ` ;
-3. échange de l'exécutable par renommage, avec retour arrière en cas d'échec ;
-4. redémarrage avec `--after-update <PID>`, qui attend la fin de l'ancien processus.
+**Updates (`ts-update`).** The application reads `latest.json` (version, URL, size, SHA-256, page) from the latest release of the public showcase repository, at startup then every 12 h. The install happens on a click in the icon menu:
+1. download over HTTPS (64 MiB at most);
+2. check of the size, the SHA-256 hash (Windows CNG, no embedded library) and the `MZ` header;
+3. swap of the executable by renaming, with rollback on failure;
+4. restart with `--after-update <PID>`, which waits for the old process to exit.
 
-Une version préliminaire n'est proposée qu'à qui en utilise déjà une. Si le dossier n'est pas accessible en écriture, la page de la release s'ouvre.
+A pre-release is offered only to users who already run one. If the folder is not writable, the release page opens.
 
-**Nom, dépôt et CI.** L'application s'appelle désormais **Rublens** (rouble + lens), un nom distinctif sans homonyme sur GitHub. Ce changement entraîne :
-- exécutable `rublens.exe` ;
-- dossiers `%APPDATA%\Rublens` et `%LOCALAPPDATA%\Rublens`, repris au premier lancement depuis l'ancien nom `TarkovScanner` (déplacement, ou copie de la configuration si l'ancienne version tient encore ses fichiers) ;
-- classes de fenêtre, mutex et User-Agent renommés.
+**Name, repository and CI.** The application is now called **Rublens** (ruble + lens), a distinctive name with no namesake on GitHub. This change implies:
+- executable `rublens.exe`;
+- folders `%APPDATA%\Rublens` and `%LOCALAPPDATA%\Rublens`, taken over at first launch from the old name `TarkovScanner` (moved, or the configuration copied if the old version still holds its files);
+- window classes, mutex and User-Agent renamed.
 
-Les crates internes gardent leur préfixe `ts-`. Le code est publié directement dans un dépôt public, `Fofonew/rublens`, avec ses releases : pas de vitrine séparée. La CI tourne sur les runners Windows de GitHub, gratuits pour un dépôt public. Il n'y a pas de runner auto-hébergé, car une pull request venue d'un fork y exécuterait son code. Licence MIT.
+The internal crates keep their `ts-` prefix. The code is published directly in a public repository, `Fofonew/rublens`, with its releases: no separate showcase repository. CI runs on the GitHub Windows runners, free for a public repository. There is no self-hosted runner, because a pull request from a fork would run its code on it. MIT license.
 
-**Images du README.** `rublens --readme-images` produit les images de la fenêtre de réglages sans rien afficher. egui fournit des triangles et des textures ; `snapshot.rs` les rastérise en logiciel, avec le découpage de chaque primitive. Les textures sont gardées d'une image à l'autre, car egui ne renvoie pas l'atlas des polices. Les cartes sont dessinées par leur propre moteur (Direct2D, hors écran).
+**README images.** `rublens --readme-images` produces the images of the settings window without showing anything. egui provides triangles and textures; `snapshot.rs` rasterizes them in software, with the clipping of each primitive. Textures are kept from one frame to the next, because egui does not send the font atlas again. The cards are drawn by their own engine (Direct2D, off-screen).
 
-Ces rendus ont révélé que ↖, ↘ et ⚠ s'affichaient en carré vide dans les réglages. Segoe UI Symbol (police de Windows) sert maintenant de dernier repli. Un test vérifie que chaque symbole écrit dans la fenêtre a un glyphe.
+These renders revealed that ↖, ↘ and ⚠ showed as empty boxes in the settings. Segoe UI Symbol (a Windows font) is now the last fallback. A test checks that each symbol written in the window has a glyph.
 
-Mesure avec l'application en jeu : 44 Mo de mémoire privée, 75 Mo de working set avec les bibliothèques système partagées. L'exécutable fait 9,1 Mo.
+Measurement with the application in game: 44 MB of private memory, 75 MB of working set with the shared system libraries. The executable is 9.1 MB.
+
+### Doubtful names, inspect windows, PvP/PvE, translations (2026-12-19)
+
+**Doubtful short names: icons, then the tooltip.** A short name shared by several items ("Bandage", "M62") or misread by one letter is not shown as is. Options compared:
+
+| Option | + | − | Verdict |
+|---|---|---|---|
+| Always wait for the tooltip | Exact full name | About 0.5 s more for every doubtful read | fallback |
+| CNN embedding over every icon (4.4) | Works without a name | Model to train and ship, index to rebuild per patch | ❌ not needed for now |
+| **Compare the captured icon with the reference icons of the few candidates** | No model, a few KB per icon fetched on demand | Near-identical variants stay ambiguous | ✅ |
+
+`ts-vision::IconSample` resamples the cell to 64 px per slot, masks the border and the text bands, and scores with per-channel ZNCC, trying both quarter turns. `ts-scan::icons` keeps the best candidate only above a similarity of 0.55 and a margin of 0.12 over the next one; one missing reference icon blocks the decision. `ts-data::IconStore` fetches `{icons_url}/{id}-grid-image.jpg`, then `.webp` (recent items only have WebP), checks the format by its magic number (256 KiB max) and caches the file atomically.
+
+Measured with `ts-bench cells --icons` on 30 fullscreen stash captures: 926 objects, 396 sure reads, 46 doubtful reads settled by the icons, all plausible (L1A1 and the black 6L23 checked by eye). What stays doubtful ("Docs", assembled weapons, near-identical variants) waits for the tooltip, with a thin loading bar along the bottom of the item.
+
+**Unreadable short names.** On a hovered cell, the game draws a light grey highlight behind the name; after inversion it became a grey box with white halos. Two changes:
+- `ts_ocr::stretch_levels` maps the 2nd percentile to black and 75 % of the way to the median to white, on short names only;
+- Windows OCR returns an empty text for some thin words ("Alkali") at one size and reads them at another, with no threshold (a 10 px margin reads, 30 px does not, 40 px reads again). An empty short-name read is retried once at upscale ×4 (`ScannerConfig::cell_retry`).
+
+A name that still cannot be read, or matches nothing, starts the same doubtful state as a doubtful name: the card waits for the tooltip.
+
+Measured on 38 fullscreen captures (989 objects, `ts-bench cells --icons --prep …`):
+
+| Short-name preparation | Sure reads | Settled by icons | Unreadable |
+|---|---|---|---|
+| before | 425 | 53 | 360 |
+| levels stretched | 435 | 56 | 347 |
+| second size on empty read | 434 | 57 | 335 |
+| **both (kept)** | **444** | **59** | **331** |
+
+No sure read changed item. Most unreadable points are empty slots and cells covered by a tooltip.
+
+**Inspect windows.** The card of an inspect window shows by itself, next to it. A whole-window capture is not free, so the search runs only after a click (the game opens the window on a double click or from the context menu), at +250, +600 and +1200 ms (`ts_scan::InspectLooks`, pure and tested). The card stays while the cursor moves. Every 500 ms the title text is captured again: when its fingerprint changes, the window closed or moved and the card goes. Setting `scan.auto.inspect` (on by default).
+
+**Our card in the way.** A card left over from the previous item covered the next tooltip and broke its read. Two fixes: the overlay windows are excluded from screen captures (`SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)`, setting `overlay.hide_from_captures`), and a card read from a tooltip alone goes once the cursor moves `scan.auto.leave_px` (48 px at 1080p) instead of 180.
+
+**PvP/PvE.** The game writes `Session mode: Regular|Pve` to its `application` log when a mode is picked in the main menu (the approach of TarkovMonitor). `ts-platform::game_logs` finds the install folder in the registry (`EscapeFromTarkov` and Steam app 3932890 uninstall keys), follows the newest log by offset (whole lines, 4 MiB at most) and reports changes only. A manual switch holds until the game reports a mode again. Setting `general.follow_game_mode`.
+
+**Intelligence Center level.** The flea fee depends on it, so the advice stays off until it is set (`fees.intel_center_level: Option<u8>`, schema 2; an old `0` becomes unset). A banner at the top of the settings leads to the setting.
+
+**Translations.** Interface texts live in `apps/rublens/locales/<code>.toml` (English and French, 196 keys), embedded at build time by `build.rs`; a missing key falls back to English. Punctuation (`label: value` against `label : value`), quotation marks and the day unit are locale texts too. Adding a language is one file. Code comments, logs and documents are in English.
 
 ---
 
-Sources : [RatScanner](https://github.com/RatScanner/RatScanner) · [RatEye](https://github.com/RatScanner/RatEye) · [schéma tarkov.dev](https://github.com/the-hideout/tarkov-api) · [Patch 1.3.5.0, GameLeap](https://www.gameleap.com/articles/escape-from-tarkov-1-3-5-0-patch-notes-all-changes) · [Patch 1.3.5.0, patched.gg](https://patched.gg/games/escape-from-tarkov/patch-1350) · [Tauri v2 pour un overlay (DEV)](https://dev.to/manasightgg/why-i-chose-tauri-v2-for-a-desktop-overlay-in-2026-597h) · [Tarkov Bazaar](https://www.overwolf.com/app/chaisoft-tarkov_bazaar)
+Sources: [RatScanner](https://github.com/RatScanner/RatScanner) · [RatEye](https://github.com/RatScanner/RatEye) · [tarkov.dev schema](https://github.com/the-hideout/tarkov-api) · [Patch 1.3.5.0, GameLeap](https://www.gameleap.com/articles/escape-from-tarkov-1-3-5-0-patch-notes-all-changes) · [Patch 1.3.5.0, patched.gg](https://patched.gg/games/escape-from-tarkov/patch-1350) · [Tauri v2 for an overlay (DEV)](https://dev.to/manasightgg/why-i-chose-tauri-v2-for-a-desktop-overlay-in-2026-597h) · [Tarkov Bazaar](https://www.overwolf.com/app/chaisoft-tarkov_bazaar)

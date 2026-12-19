@@ -1855,6 +1855,7 @@ dependencies = [
  "clap",
  "crossbeam-channel",
  "eframe",
+ "toml",
  "tracing",
  "tracing-subscriber",
  "ts-capture",
@@ -2487,6 +2488,7 @@ version = "0.1.0"
 dependencies = [
  "serde",
  "ts-capture",
+ "ts-core",
  "ts-platform",
 ]
 

@@ -1,24 +1,27 @@
-//! Chaîne de scan, indépendante de l'interface :
+//! Scan chain, independent of the interface:
 //!
-//! 1. [`region`] : zone à capturer autour du curseur, à l'échelle de l'UI du
-//!    jeu et limitée à sa fenêtre ;
-//! 2. [`pipeline`] : capture, repérage de l'infobulle ou de la fenêtre
-//!    d'inspection ([`ts_vision`]), lecture du nom ([`ts_ocr`]) ;
-//! 3. [`identify`] : appariement du texte lu avec le catalogue, avec un niveau
-//!    de confiance et les autres candidats en cas de doute.
+//! 1. [`region`]: region to capture around the cursor, at the game's UI scale
+//!    and limited to its window;
+//! 2. [`pipeline`]: capture, locating the tooltip or the inspect window
+//!    ([`ts_vision`]), reading the name ([`ts_ocr`]);
+//! 3. [`identify`]: matching the read text against the catalogue, with a
+//!    confidence level and the other candidates in case of doubt.
 //!
-//! Tout est paramétrable (géométrie, préparation OCR, seuils) avec des valeurs
-//! par défaut mesurées sur de vraies captures 1.3.5.
+//! Everything is configurable (geometry, OCR preparation, thresholds), with
+//! defaults measured on real 1.3.5 captures.
 
 pub mod auto;
+pub mod icons;
 pub mod identify;
 pub mod pipeline;
 pub mod region;
 
-pub use auto::{AutoTiming, Dwell, Step, cursor_locked};
+pub use auto::{AutoTiming, Dwell, INSPECT_LOOKS, InspectLooks, Step, cursor_locked};
+pub use icons::{IconPolicy, icon_candidates, resolve_with_icons};
 pub use identify::{Confidence, Identification, MatchPolicy, identify, identify_short};
 pub use pipeline::{Located, Reading, ScanError, ScanKind, ScanTimings, Scanner, ScannerConfig, Target};
 pub use region::{RelRect, ScanContext, ScanGeometry};
+pub use ts_vision::{IconSample, signature as text_signature};
 
 #[cfg(windows)]
-pub use pipeline::open_ocr;
+pub use pipeline::{OcrChoice, OcrMismatch, open_ocr};

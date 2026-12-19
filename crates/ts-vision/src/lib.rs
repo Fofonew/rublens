@@ -1,24 +1,25 @@
-//! Repérage des éléments d'interface de Tarkov dans une capture.
+//! Locates Tarkov interface elements in a capture.
 //!
-//! Pas d'OCR ici : on localise seulement les zones à lire, très vite (moins
-//! d'une milliseconde), à partir des couleurs exactes de l'interface relevées
-//! sur des captures 1.3.5 :
-//! - [`tooltip`] : l'infobulle de survol (cadre gris, fond noir, nom complet) ;
-//! - [`inspect`] : les fenêtres d'inspection (barre de titre, bouton rouge) ;
-//! - [`cell`] : l'objet de grille sous le curseur et son nom court.
+//! No OCR here: we only locate the areas to read, very fast (under a
+//! millisecond), from the exact interface colors sampled on 1.3.5 captures:
+//! - [`tooltip`]: the hover tooltip (grey frame, black fill, full name);
+//! - [`inspect`]: the inspection windows (title bar, red button);
+//! - [`cell`]: the grid item under the cursor and its short name.
 //!
-//! Les couleurs sont regroupées dans [`UiTheme`] : si un patch les change, ou
-//! en HDR, on ajuste le thème sans toucher aux algorithmes.
+//! The colors are grouped in [`UiTheme`]: if a patch changes them, or in HDR,
+//! we adjust the theme without touching the algorithms.
 //!
-//! Toutes les coordonnées sont celles du bureau virtuel (comme [`Frame::origin`]).
+//! All coordinates are virtual desktop coordinates (like [`Frame::origin`]).
 
 pub mod cell;
+pub mod icon;
 pub mod inspect;
 pub mod signature;
 pub mod theme;
 pub mod tooltip;
 
 pub use cell::{ItemCell, find_item_cell};
+pub use icon::{ICON_CELL_PX, IconSample};
 pub use inspect::{InspectWindow, find_inspect_windows};
 pub use signature::signature;
 pub use theme::{ColorRange, UiTheme};

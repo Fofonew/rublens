@@ -1,6 +1,6 @@
 [package]
 name = "ts-config"
-description = "Réglages typés (TOML), valeurs par défaut, validation, chemins de l'application, notifications de changement."
+description = "Typed settings (TOML), defaults, validation, application paths, change notifications."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

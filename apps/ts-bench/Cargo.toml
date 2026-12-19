@@ -1,6 +1,6 @@
 [package]
 name = "ts-bench"
-description = "Banc d'essai et outils de développement : environnement détecté, données, recherche floue, prix, snapshot."
+description = "Test bench and development tools: detected environment, data, fuzzy search, prices, snapshot."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

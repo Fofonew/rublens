@@ -1,23 +1,23 @@
-//! Calcul des prix affichés : flea récent, moyenne, meilleur marchand, frais
-//! et conseil de vente (flea ou marchand, selon un seuil réglable).
+//! Calculation of the displayed prices: recent flea, average, best trader,
+//! fees and sale advice (flea or trader, based on an adjustable threshold).
 
 use crate::catalog::Catalog;
 use crate::model::{FleaMarket, Item};
 use serde::{Deserialize, Serialize};
 
-/// Paramètres du joueur qui influencent les frais flea (réglages utilisateur).
+/// Player parameters that affect the flea fees (user settings).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FeeContext {
-    /// Niveau du centre de renseignement (Intelligence Center) dans le hideout.
+    /// Intelligence Center level in the hideout.
     pub intel_center_level: u8,
-    /// Niveau de la compétence « Hideout management ».
+    /// Level of the "Hideout management" skill.
     pub hideout_management_level: u8,
-    /// Réduction de la taxe au niveau 3 du centre de renseignement, en %
-    /// (30 dans le jeu ; réglable au cas où elle changerait).
+    /// Fee discount at Intelligence Center level 3, in %
+    /// (30 in the game; adjustable in case it changes).
     pub intel_center_discount_percent: u8,
 }
 
-/// Réduction de la taxe flea au niveau 3 du centre de renseignement.
+/// Flea fee discount at Intelligence Center level 3.
 pub const INTEL_CENTER_DISCOUNT_PERCENT: u8 = 30;
 
 impl Default for FeeContext {
@@ -26,16 +26,16 @@ impl Default for FeeContext {
     }
 }
 
-/// Prix flea retenu pour estimer une vente.
+/// Flea price used to estimate a sale.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum FleaReference {
-    /// Dernier prix bas relevé (moyenne 24 h à défaut).
+    /// Last low price read (24 h average if missing).
     #[default]
     Last,
-    /// Moyenne sur 24 h (dernier prix à défaut).
+    /// 24 h average (last price if missing).
     Average,
-    /// Le plus bas des deux : estimation prudente.
+    /// The lower of the two: cautious estimate.
     Lowest,
 }
 
@@ -53,17 +53,17 @@ impl FleaReference {
     }
 }
 
-/// Règles de vente : frais du joueur et seuil à partir duquel le flea vaut
-/// la peine (une annonce prend du temps et un emplacement, et le prix peut
-/// baisser : un marchand qui paie presque autant est préférable).
+/// Sale rules: the player's fees and the threshold above which the flea is
+/// worth it (a listing takes time and a slot, and the price can drop: a
+/// trader who pays almost as much is better).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct SellRules {
     pub fees: FeeContext,
     pub reference: FleaReference,
-    /// Le flea n'est conseillé que s'il rapporte, taxe déduite, au moins ce
-    /// pourcentage de plus que le meilleur marchand…
+    /// The flea is advised only if, after the fee, it pays at least this
+    /// percentage more than the best trader...
     pub min_gain_percent: f32,
-    /// … et au moins cette somme de plus.
+    /// ... and at least this amount more.
     pub min_gain_rub: u64,
 }
 
@@ -73,11 +73,11 @@ impl Default for SellRules {
     }
 }
 
-/// Frais de mise en vente au marché aux puces.
+/// Listing fee on the flea market.
 ///
-/// Portage exact de la formule de l'API tarkov.dev (`fleaMarketFee`,
-/// `resolvers/itemResolver.mjs`). Renvoie `None` si le calcul n'a pas de sens
-/// (prix de base ou prix demandé nul).
+/// Exact port of the tarkov.dev API formula (`fleaMarketFee`,
+/// `resolvers/itemResolver.mjs`). Returns `None` if the calculation makes no
+/// sense (zero base price or zero asking price).
 pub fn flea_fee(base_price: u64, price: u64, count: u32, require_all: bool, flea: &FleaMarket, ctx: &FeeContext) -> Option<u64> {
     if base_price == 0 || price == 0 || count == 0 {
         return None;
@@ -106,25 +106,25 @@ pub fn flea_fee(base_price: u64, price: u64, count: u32, require_all: bool, flea
     Some(fee.round().min(u64::MAX as f64) as u64)
 }
 
-/// Cotation au marché aux puces.
+/// Flea market quote.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct FleaQuote {
-    /// Prix de référence pour la vente (voir [`FleaReference`]).
+    /// Reference price for the sale (see [`FleaReference`]).
     pub reference: u64,
     pub last_low: Option<u64>,
     pub avg24h: Option<u64>,
     pub low24h: Option<u64>,
     pub change_48h_percent: Option<f32>,
     pub offer_count: Option<u32>,
-    /// Frais de mise en vente au prix de référence.
+    /// Listing fee at the reference price.
     pub fee: Option<u64>,
-    /// Gain net (prix de référence moins frais).
+    /// Net gain (reference price minus fee).
     pub net: u64,
     pub net_per_slot: u64,
     pub updated: Option<i64>,
 }
 
-/// Meilleure offre de rachat d'un marchand.
+/// Best buy offer from a trader.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct TraderQuote {
     pub trader_id: String,
@@ -135,25 +135,25 @@ pub struct TraderQuote {
     pub price_rub_per_slot: u64,
 }
 
-/// Où vendre pour gagner le plus.
+/// Where to sell to earn the most.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub enum BestSale {
     Flea,
     Trader,
-    /// Ni flea ni marchand.
+    /// Neither flea nor trader.
     None,
 }
 
-/// Pourquoi ce conseil de vente.
+/// Why this sale advice.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub enum AdviceReason {
-    /// Le flea rapporte nettement plus (seuils atteints).
+    /// The flea pays clearly more (thresholds met).
     FleaWorthIt,
-    /// Le flea rapporte plus, mais moins que le pourcentage demandé.
+    /// The flea pays more, but less than the required percentage.
     BelowPercent,
-    /// Le flea rapporte plus, mais moins que la somme demandée.
+    /// The flea pays more, but less than the required amount.
     BelowAmount,
-    /// Le marchand paie autant ou plus que le flea, taxe déduite.
+    /// The trader pays as much as or more than the flea, after the fee.
     TraderPaysMore,
     FleaBanned,
     NoFleaPrice,
@@ -161,19 +161,19 @@ pub enum AdviceReason {
     NoPrice,
 }
 
-/// Où vendre, et avec quel écart.
+/// Where to sell, and by what margin.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 pub struct SellAdvice {
     pub sell: BestSale,
     pub reason: AdviceReason,
-    /// Gain net du flea (taxe déduite) sur le meilleur marchand ; négatif si
-    /// le marchand paie plus. `None` s'il manque l'une des deux ventes.
+    /// Net flea gain (after the fee) over the best trader. Negative if the
+    /// trader pays more. `None` if one of the two sales is missing.
     pub flea_gain: Option<i64>,
-    /// Le même écart, en % du prix du marchand.
+    /// The same margin, in % of the trader price.
     pub flea_gain_percent: Option<f32>,
 }
 
-/// Conseil de vente à partir des gains nets.
+/// Sale advice from the net gains.
 pub fn advise(flea_net: Option<u64>, flea_banned: bool, trader: Option<u64>, rules: &SellRules) -> SellAdvice {
     let flea_net = flea_net.filter(|&n| n > 0);
     let trader = trader.filter(|&t| t > 0);
@@ -201,22 +201,22 @@ pub fn advise(flea_net: Option<u64>, flea_banned: bool, trader: Option<u64>, rul
     }
 }
 
-/// Tout ce que l'overlay affiche pour un objet.
+/// Everything the overlay shows for an item.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct PriceSummary {
     pub item_id: String,
     pub slots: u32,
-    /// `None` si l'objet est interdit au flea ou n'y a pas de prix.
+    /// `None` if the item is banned from the flea or has no price there.
     pub flea: Option<FleaQuote>,
     pub flea_banned: bool,
     pub best_trader: Option<TraderQuote>,
-    /// Vente conseillée (égale à `advice.sell`).
+    /// Advised sale (equal to `advice.sell`).
     pub best: BestSale,
     pub advice: SellAdvice,
 }
 
 impl PriceSummary {
-    /// Valeur de la meilleure vente, en roubles.
+    /// Value of the best sale, in roubles.
     pub fn best_value(&self) -> Option<u64> {
         match self.best {
             BestSale::Flea => self.flea.as_ref().map(|f| f.net),
@@ -226,7 +226,7 @@ impl PriceSummary {
     }
 }
 
-/// Calcule le résumé des prix d'un objet.
+/// Computes the price summary of an item.
 pub fn summarize(item: &Item, catalog: &Catalog, rules: &SellRules) -> PriceSummary {
     let ctx = &rules.fees;
     let slots = item.slots();
@@ -278,13 +278,13 @@ mod tests {
         FleaMarket::default()
     }
 
-    /// Valeurs de référence calculées avec la formule JavaScript de tarkov.dev.
+    /// Reference values computed with the tarkov.dev JavaScript formula.
     #[test]
     fn fee_matches_tarkov_dev_formula() {
         let ctx = FeeContext::default();
-        // VR == VO : po = 0, pr = 0 → 1000*0.05 + 1000*0.05 = 100
+        // VR == VO: po = 0, pr = 0 → 1000*0.05 + 1000*0.05 = 100
         assert_eq!(flea_fee(1000, 1000, 1, false, &flea(), &ctx), Some(100));
-        // M4A1 : base 18 397, prix 88 888 → ~ 25 000+ de frais
+        // M4A1: base 18,397, price 88,888 → ~25,000+ in fees
         let fee = flea_fee(18_397, 88_888, 1, false, &flea(), &ctx).unwrap();
         let expected = {
             let (vo, vr) = (18_397f64, 88_888f64);
@@ -293,7 +293,7 @@ mod tests {
             (vo * 0.05 * 4f64.powf(po) + vr * 0.05 * 4f64.powf(pr)).round() as u64
         };
         assert_eq!(fee, expected);
-        // Vente sous le prix de base : branche po^1.08.
+        // Sale below the base price: po^1.08 branch.
         let low = flea_fee(10_000, 2_000, 1, false, &flea(), &ctx).unwrap();
         assert!(low > 0 && low < 10_000);
     }
@@ -307,7 +307,7 @@ mod tests {
         let ic3_hm50 = flea_fee(1000, 1000, 1, false, &flea(), &ic(3, 50)).unwrap();
         let custom = flea_fee(1000, 1000, 1, false, &flea(), &FeeContext { intel_center_discount_percent: 50, ..ic(3, 0) }).unwrap();
         assert_eq!(base, 100);
-        assert_eq!(ic2, 100, "réduction seulement au niveau 3");
+        assert_eq!(ic2, 100, "discount only at level 3");
         assert_eq!(ic3, 70);
         assert_eq!(ic3_hm50, 55);
         assert_eq!(custom, 50);
@@ -372,7 +372,7 @@ mod tests {
         assert_eq!(f.net_per_slot, f.net / 2);
         let t = s.best_trader.as_ref().unwrap();
         assert_eq!(t.trader_id, "t2");
-        assert_eq!(t.trader_name, "t2"); // marchand inconnu → repli sur l'id
+        assert_eq!(t.trader_name, "t2"); // unknown trader → falls back to the id
         assert_eq!(t.price_rub_per_slot, 2_500);
         assert_eq!(s.best, BestSale::Flea);
     }
@@ -395,15 +395,15 @@ mod tests {
 
     #[test]
     fn advice_respects_the_percent_threshold() {
-        // Flea +8 % : sous un seuil de 10 %, le marchand l'emporte.
+        // Flea +8 %: below a 10 % threshold, the trader wins.
         let a = advise(Some(10_800), false, Some(10_000), &rules(10.0, 0));
         assert_eq!((a.sell, a.reason), (BestSale::Trader, AdviceReason::BelowPercent));
         assert_eq!(a.flea_gain, Some(800));
         assert!((a.flea_gain_percent.unwrap() - 8.0).abs() < 1e-3);
-        // Exactement au seuil : flea.
+        // Exactly at the threshold: flea.
         let a = advise(Some(11_000), false, Some(10_000), &rules(10.0, 0));
         assert_eq!((a.sell, a.reason), (BestSale::Flea, AdviceReason::FleaWorthIt));
-        // Seuil nul : le moindre gain suffit.
+        // Zero threshold: the smallest gain is enough.
         assert_eq!(advise(Some(10_001), false, Some(10_000), &rules(0.0, 0)).sell, BestSale::Flea);
     }
 
@@ -424,26 +424,26 @@ mod tests {
         assert_eq!(advise(Some(5_000), false, None, &r).reason, AdviceReason::NoTrader);
         assert_eq!(advise(None, true, Some(5_000), &r).reason, AdviceReason::FleaBanned);
         assert_eq!(advise(None, false, Some(5_000), &r).reason, AdviceReason::NoFleaPrice);
-        // Taxe supérieure au prix : le flea ne rapporte rien.
+        // Fee above the price: the flea pays nothing.
         assert_eq!(advise(Some(0), false, Some(5_000), &r).reason, AdviceReason::NoFleaPrice);
         assert_eq!(advise(None, false, None, &r).sell, BestSale::None);
     }
 
     #[test]
     fn the_fee_and_threshold_decide_together() {
-        // Flea 30 000 brut ; marchand 5 000. Taxe déduite, le flea gagne largement.
+        // Flea 30,000 gross; trader 5,000. After the fee, the flea wins by far.
         let mut it = base_item();
         let c = catalog_with(it.clone());
         let s = summarize(&it, &c, &rules(10.0, 0));
         assert_eq!(s.advice.reason, AdviceReason::FleaWorthIt);
-        // Marchand à 27 000 : le flea brut est 11 % plus cher, mais la taxe
-        // le fait passer sous le marchand.
+        // Trader at 27,000: the gross flea price is 11 % higher, but the fee
+        // puts it below the trader.
         it.sell_to_trader[1].price_rub = 27_000;
         let c = catalog_with(it.clone());
         let s = summarize(&it, &c, &rules(10.0, 0));
         assert_eq!(s.best, BestSale::Trader);
         assert_eq!(s.advice.reason, AdviceReason::TraderPaysMore);
-        // Avec l'IC3, la taxe baisse mais pas assez pour dépasser le seuil.
+        // With IC3, the fee drops, but not enough to pass the threshold.
         let ic3 = SellRules { fees: FeeContext { intel_center_level: 3, ..FeeContext::default() }, ..rules(10.0, 0) };
         let s3 = summarize(&it, &c, &ic3);
         assert!(s3.flea.as_ref().unwrap().fee < s.flea.as_ref().unwrap().fee);

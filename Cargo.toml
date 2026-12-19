@@ -26,7 +26,7 @@ publish = false
 rust-version = "1.95"
 
 [workspace.dependencies]
-# Internes
+# Internal
 ts-core = { path = "crates/ts-core" }
 ts-config = { path = "crates/ts-config" }
 ts-platform = { path = "crates/ts-platform" }
@@ -39,14 +39,14 @@ ts-input = { path = "crates/ts-input" }
 ts-data = { path = "crates/ts-data" }
 ts-update = { path = "crates/ts-update" }
 
-# Externes
+# External
 anyhow = "1.0"
 arc-swap = "1.9"
 clap = { version = "4.6", features = ["derive"] }
 crossbeam-channel = "0.5"
 directories = "6.0"
-# Fenêtre de réglages uniquement (processus à part) : rendu OpenGL, sans
-# accessibilité ni Wayland/X11.
+# Settings window only (separate process): OpenGL rendering, without
+# accessibility or Wayland/X11.
 eframe = { version = "0.38", default-features = false, features = ["glow", "default_fonts"] }
 flate2 = "1"
 png = "0.18"
@@ -68,7 +68,7 @@ panic = "abort"
 strip = true
 opt-level = 3
 
-# Les dépendances restent optimisées même en debug : le parsing JSON et l'index
-# de recherche deviennent sinon 10-20x plus lents pendant le développement.
+# Dependencies stay optimized even in debug: otherwise JSON parsing and the
+# search index become 10-20x slower during development.
 [profile.dev.package."*"]
 opt-level = 2

@@ -1,16 +1,17 @@
-//! Rublens : prix des objets en surimpression.
+//! Rublens: item prices in an overlay.
 //!
-//! Survolez un objet (ou ouvrez sa fenêtre d'inspection) et appuyez sur la
-//! touche de scan (F4 par défaut) : le nom est lu à l'écran et une carte
-//! affiche le prix flea récent, la moyenne 24 h et le meilleur marchand.
+//! Hover over an item (or open its inspect window) and press the scan key
+//! (F4 by default). The name is read from the screen and a card shows the
+//! recent flea price, the 24 h average and the best trader.
 //!
-//! L'application vit dans la zone de notification (menu : mode PvP/PvE, scan
-//! automatique, panneau, réglages, journaux). Tout est réglable dans la
-//! fenêtre de réglages (`--settings`) ou dans `config.toml`, rechargé à chaud.
+//! The application lives in the notification area (menu: PvP/PvE mode, auto
+//! scan, panel, settings, logs). Everything can be set in the settings window
+//! (`--settings`) or in `config.toml`, which is reloaded live.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
 mod cards;
+mod i18n;
 mod labels;
 mod logging;
 mod settings_ui;
@@ -22,29 +23,29 @@ use std::process::ExitCode;
 use ts_config::AppPaths;
 
 #[derive(Parser)]
-#[command(name = "rublens", version, about = "Prix des objets d'Escape from Tarkov en surimpression")]
+#[command(name = "rublens", version, about = "Escape from Tarkov item prices in an overlay")]
 struct Cli {
-    /// Affiche aussi le journal dans la console.
+    /// Also shows the log in the console.
     #[arg(long)]
     console: bool,
-    /// Vérifie l'installation (configuration, données, OCR) puis quitte, sans
-    /// rien afficher ni enregistrer de raccourci.
+    /// Checks the installation (configuration, data, OCR) then exits, without
+    /// showing anything or registering a shortcut.
     #[arg(long)]
     check: bool,
-    /// Dessine hors écran la carte de l'objet le plus proche de NOM dans
-    /// FICHIER.png (aperçu du rendu avec les vrais prix), puis quitte.
-    #[arg(long, num_args = 2, value_names = ["NOM", "FICHIER"])]
+    /// Draws off screen the card of the item closest to NAME into FILE.png
+    /// (preview of the rendering with real prices), then exits.
+    #[arg(long, num_args = 2, value_names = ["NAME", "FILE"])]
     preview: Option<Vec<String>>,
-    /// Ouvre la fenêtre de réglages (aussi depuis l'icône de notification).
+    /// Opens the settings window (also available from the notification icon).
     #[arg(long)]
     settings: bool,
-    /// Usage interne : relancé par une mise à jour, attend la fin de
-    /// l'ancienne version (PID) avant de démarrer.
+    /// Internal use: relaunched by an update, waits for the old version (PID)
+    /// to exit before starting.
     #[arg(long, value_name = "PID", hide = true)]
     after_update: Option<u32>,
-    /// Usage interne : génère les images du README dans DOSSIER, sans rien
-    /// afficher.
-    #[arg(long, value_name = "DOSSIER", hide = true)]
+    /// Internal use: generates the README images into FOLDER, without showing
+    /// anything.
+    #[arg(long, value_name = "FOLDER", hide = true)]
     readme_images: Option<std::path::PathBuf>,
 }
 
@@ -53,23 +54,23 @@ fn main() -> ExitCode {
     let cli = Cli::parse();
     ts_platform::dpi::init_per_monitor_v2();
 
-    let paths = match AppPaths::resolve().and_then(|p| p.ensure_dirs().map(|_| p)) {
+    let paths = match AppPaths::resolve_migrating().and_then(|p| p.ensure_dirs().map(|_| p)) {
         Ok(p) => p,
-        Err(e) => return fatal(&format!("dossiers de l'application inaccessibles : {e}")),
+        Err(e) => return fatal(&format!("application folders unavailable: {e}")),
     };
     let log = logging::init(&paths.logs_dir, cli.console || cli.check || cfg!(debug_assertions));
     tracing::info!(
-        "Rublens {} (journal : {})",
+        "Rublens {} (log: {})",
         env!("CARGO_PKG_VERSION"),
         log.as_deref().map_or_else(|| "console".into(), |p| p.display().to_string())
     );
     for m in &paths.migrated {
         match m {
-            ts_config::Migration::Moved { from, to } => tracing::info!("ancien dossier repris : {} → {}", from.display(), to.display()),
+            ts_config::Migration::Moved { from, to } => tracing::info!("old folder taken over: {} → {}", from.display(), to.display()),
             ts_config::Migration::ConfigCopied { from, to, error } => {
-                tracing::warn!("{} non déplaçable ({error}) : configuration copiée dans {}", from.display(), to.display())
+                tracing::warn!("{} cannot be moved ({error}): configuration copied to {}", from.display(), to.display())
             }
-            ts_config::Migration::Failed { from, error } => tracing::warn!("ancien dossier {} non repris : {error}", from.display()),
+            ts_config::Migration::Failed { from, error } => tracing::warn!("old folder {} not taken over: {error}", from.display()),
         }
     }
 
@@ -77,7 +78,7 @@ fn main() -> ExitCode {
         return match app::preview(&paths, &args[0], std::path::Path::new(&args[1])) {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
-                eprintln!("échec : {e:#}");
+                eprintln!("failed: {e:#}");
                 ExitCode::FAILURE
             }
         };
@@ -86,7 +87,7 @@ fn main() -> ExitCode {
         return match app::check(&paths) {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
-                eprintln!("échec : {e:#}");
+                eprintln!("failed: {e:#}");
                 ExitCode::FAILURE
             }
         };
@@ -109,7 +110,7 @@ fn main() -> ExitCode {
         return match run() {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
-                eprintln!("échec : {e:#}");
+                eprintln!("failed: {e:#}");
                 ExitCode::FAILURE
             }
         };
@@ -123,14 +124,14 @@ fn main() -> ExitCode {
     }
 
     if let Some(pid) = cli.after_update {
-        tracing::info!("mise à jour installée : attente de la fin de l'ancienne version ({pid})");
+        tracing::info!("update installed: waiting for the old version to exit ({pid})");
         if !ts_platform::system::wait_for_process(pid, std::time::Duration::from_secs(15)) {
-            tracing::warn!("l'ancienne version tourne encore");
+            tracing::warn!("the old version is still running");
         }
     }
     let Some(_instance) = ts_platform::system::single_instance("Rublens") else {
-        tracing::warn!("déjà lancé");
-        ts_platform::system::error_dialog("Rublens", "Rublens est déjà lancé (icône dans la zone de notification, près de l'horloge).");
+        tracing::warn!("already running");
+        ts_platform::system::error_dialog("Rublens", system_texts().get("app.already_running"));
         return ExitCode::SUCCESS;
     };
     match app::run(paths, cli.after_update.is_some()) {
@@ -139,8 +140,14 @@ fn main() -> ExitCode {
     }
 }
 
+/// Texts in the system language: these dialogs may come before the settings
+/// are read.
+fn system_texts() -> &'static i18n::Texts {
+    i18n::texts(ts_platform::system::user_locale().unwrap_or(ts_core::Locale::En))
+}
+
 fn fatal(message: &str) -> ExitCode {
     tracing::error!("{message}");
-    ts_platform::system::error_dialog("Rublens", &format!("Rublens ne peut pas démarrer :\n\n{message}"));
+    ts_platform::system::error_dialog("Rublens", &system_texts().get("app.cannot_start").replace("{}", message));
     ExitCode::FAILURE
 }

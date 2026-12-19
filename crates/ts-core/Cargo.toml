@@ -1,6 +1,6 @@
 [package]
 name = "ts-core"
-description = "Modèle métier : objets, marchands, normalisation de texte, recherche floue, calcul des prix et frais."
+description = "Domain model: items, traders, text normalization, fuzzy search, price and fee calculation."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

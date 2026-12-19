@@ -1,36 +1,36 @@
-//! Index de recherche floue sur les noms d'objets.
+//! Fuzzy search index over item names.
 //!
-//! Le vocabulaire est fermé (~5 500 objets × 2 champs). Plutôt que de calculer
-//! une distance d'édition contre tout le catalogue à chaque scan, comme le fait
-//! RatScanner (~11 000 Levenshtein par scan), on procède en deux temps :
+//! The vocabulary is closed (~5,500 items × 2 fields). Instead of computing an
+//! edit distance against the whole catalog on each scan, as RatScanner does
+//! (~11,000 Levenshtein runs per scan), the search runs in two steps:
 //!
-//! 1. **présélection** par trigrammes : un index inversé donne en quelques
-//!    microsecondes les entrées qui partagent le plus de trigrammes avec la
-//!    requête (coefficient de Dice) ;
-//! 2. **reclassement** des meilleurs candidats seulement (`candidate_pool`, 48
-//!    par défaut) par distance de Levenshtein normalisée.
+//! 1. **preselection** by trigrams: an inverted index returns, in a few
+//!    microseconds, the entries that share the most trigrams with the query
+//!    (Dice coefficient);
+//! 2. **reranking** of the best candidates only (`candidate_pool`, 48 by
+//!    default) by normalized Levenshtein distance.
 //!
-//! Les noms tronqués par l'interface (« Fusil d'assaut Colt... ») sont gérés en
-//! mode préfixe.
+//! Names truncated by the game interface ("Fusil d'assaut Colt...") are
+//! handled in prefix mode.
 
 use crate::text::{has_ellipsis, normalize};
 use std::collections::HashMap;
 
-/// Champ de l'objet qui a été apparié.
+/// Item field that was matched.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum NameField {
     Name,
     ShortName,
 }
 
-/// Restreint la recherche à certains champs.
+/// Restricts the search to some fields.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum FieldFilter {
     #[default]
     Any,
-    /// Infobulle et titre d'inspection : nom complet.
+    /// Tooltip and inspection title: full name.
     NameOnly,
-    /// Texte imprimé sur les icônes de l'inventaire : nom court.
+    /// Text printed on inventory icons: short name.
     ShortNameOnly,
 }
 
@@ -47,11 +47,11 @@ impl FieldFilter {
 #[derive(Debug, Clone)]
 pub struct SearchOptions {
     pub fields: FieldFilter,
-    /// Nombre maximum de résultats (dédoublonnés par objet).
+    /// Maximum number of results (deduplicated per item).
     pub limit: usize,
-    /// Nombre de candidats reclassés par distance d'édition.
+    /// Number of candidates reranked by edit distance.
     pub candidate_pool: usize,
-    /// Score minimum (0 à 1) pour qu'un résultat soit renvoyé.
+    /// Minimum score (0 to 1) for a result to be returned.
     pub min_score: f32,
 }
 
@@ -61,13 +61,13 @@ impl Default for SearchOptions {
     }
 }
 
-/// Un résultat de recherche.
+/// A search result.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Match {
-    /// Indice de l'objet dans le catalogue.
+    /// Index of the item in the catalog.
     pub item_index: usize,
     pub field: NameField,
-    /// Score de 0 à 1 (1 = identique après normalisation).
+    /// Score from 0 to 1 (1 = identical after normalization).
     pub score: f32,
 }
 
@@ -78,7 +78,7 @@ struct Entry {
     gram_count: u16,
 }
 
-/// Index inversé de trigrammes sur les noms normalisés.
+/// Inverted trigram index over the normalized names.
 pub struct NameIndex {
     entries: Vec<Entry>,
     postings: HashMap<u64, Vec<u32>>,
@@ -97,7 +97,7 @@ const SIM_WEIGHT: f32 = 0.75;
 const DICE_WEIGHT: f32 = 0.25;
 
 impl NameIndex {
-    /// Construit l'index à partir de triplets (indice de l'objet, champ, texte brut).
+    /// Builds the index from triples (item index, field, raw text).
     pub fn build<'a, I>(names: I) -> Self
     where
         I: IntoIterator<Item = (usize, NameField, &'a str)>,
@@ -133,7 +133,7 @@ impl NameIndex {
         self.entries.is_empty()
     }
 
-    /// Recherche les objets dont le nom ressemble le plus à `query`.
+    /// Finds the items whose name is closest to `query`.
     pub fn search(&self, query: &str, opts: &SearchOptions) -> Vec<Match> {
         let prefix_mode = has_ellipsis(query);
         let q = normalize(query);
@@ -142,10 +142,10 @@ impl NameIndex {
         }
         let qchars: Vec<char> = q.chars().collect();
         let mut qgrams = Vec::new();
-        // En mode préfixe, la fin du texte n'est pas la fin réelle du nom.
+        // In prefix mode, the end of the text is not the real end of the name.
         trigrams_into(&qchars, !prefix_mode, &mut qgrams);
 
-        // 1. Présélection par trigrammes partagés.
+        // 1. Preselection by shared trigrams.
         let mut shared = vec![0u16; self.entries.len()];
         let mut touched: Vec<u32> = Vec::new();
         for g in &qgrams {
@@ -171,7 +171,7 @@ impl NameIndex {
             })
             .collect();
 
-        // Les correspondances exactes passent toujours la présélection.
+        // Exact matches always pass the preselection.
         if !prefix_mode && let Some(ids) = self.exact.get(&q) {
             for &e in ids {
                 if opts.fields.accepts(self.entries[e as usize].field) && !candidates.iter().any(|c| c.0 == e) {
@@ -186,7 +186,7 @@ impl NameIndex {
             candidates.truncate(pool);
         }
 
-        // 2. Reclassement par distance d'édition.
+        // 2. Reranking by edit distance.
         let mut lev = Levenshtein::default();
         let mut best_per_item: HashMap<u32, Match> = HashMap::new();
         for (e, dice) in candidates {
@@ -225,8 +225,8 @@ fn field_rank(f: NameField) -> u8 {
     }
 }
 
-/// Remplit `out` avec les trigrammes uniques (triés) de `chars`, encadrés par
-/// des marqueurs de début/fin.
+/// Fills `out` with the unique (sorted) trigrams of `chars`, framed by
+/// start/end markers.
 fn trigrams_into(chars: &[char], with_end: bool, out: &mut Vec<u64>) {
     out.clear();
     let mut padded = Vec::with_capacity(chars.len() + 2);
@@ -245,7 +245,7 @@ fn trigrams_into(chars: &[char], with_end: bool, out: &mut Vec<u64>) {
     out.dedup();
 }
 
-/// Levenshtein sur des `char`, avec tampons réutilisés entre les appels.
+/// Levenshtein over `char`s, with buffers reused between calls.
 #[derive(Default)]
 struct Levenshtein {
     prev: Vec<usize>,
@@ -310,7 +310,7 @@ mod tests {
     #[test]
     fn tolerates_ocr_noise() {
         let (_, idx) = index();
-        // Erreurs typiques d'OCR : l/I, 0/O, accents perdus, espaces.
+        // Typical OCR errors: l/I, 0/O, lost accents, spaces.
         assert_eq!(top(&idx, "Fusil d'assaut C0lt M4Al 5.56x45mm").unwrap().item_index, 0);
         assert_eq!(top(&idx, "Cle de la sortie de secour de l usine").unwrap().item_index, 2);
         assert_eq!(top(&idx, "Pistolet Makarov PM 9x18mm PM").unwrap().item_index, 3);

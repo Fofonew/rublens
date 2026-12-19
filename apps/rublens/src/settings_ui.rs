@@ -1,11 +1,10 @@
-//! Fenêtre de réglages : `rublens --settings`, ouverte depuis l'icône
-//! de notification.
+//! Settings window: `rublens --settings`, opened from the notification icon.
 //!
-//! Processus à part : l'interface (egui, rendu OpenGL) n'existe que le temps
-//! des réglages, l'application qui tourne en jeu reste légère. Chaque
-//! modification est enregistrée dans `config.toml` (validée, écriture
-//! atomique) puis signalée à l'application, qui l'applique aussitôt. Un aperçu
-//! de la carte, dessiné par le même moteur que l'overlay, suit les réglages.
+//! Separate process: the interface (egui, OpenGL rendering) only exists while
+//! the settings are open, so the application running in game stays light.
+//! Each change is saved to `config.toml` (validated, atomic write) then
+//! signaled to the application, which applies it at once. A card preview,
+//! drawn by the same engine as the overlay, follows the settings.
 
 use crate::app::{style, to_side};
 use crate::cards;
@@ -15,28 +14,41 @@ use eframe::egui::{self, Color32, RichText, Sense, Stroke, StrokeKind, Vec2};
 use std::time::{Duration, Instant, SystemTime};
 use ts_config::{AppPaths, ConfigStore, Density, DisplayMode, Hotkey, LanguageSetting, Settings, Side};
 use ts_core::{FleaReference, GameMode, Locale};
-use ts_overlay::external;
+use ts_overlay::{Card, external};
 use ts_platform::Rect;
 
-const TITLE: &str = "Réglages · Rublens";
-/// Délai entre la dernière modification et l'enregistrement.
+/// Window title, in the interface language: the window is also found by it.
+fn title(locale: Locale) -> &'static str {
+    labels::for_locale(locale).settings_title
+}
+
+/// Delay between the last change and the save.
 const SAVE_DELAY: Duration = Duration::from_millis(250);
 const FILE_POLL: Duration = Duration::from_secs(1);
 const GOLD: Color32 = Color32::from_rgb(0xE2, 0xBC, 0x62);
 
 pub fn run(paths: AppPaths) -> Result<()> {
     let Some(_instance) = ts_platform::system::single_instance("RublensSettings") else {
-        ts_platform::system::focus_window(TITLE);
+        // The open window may use another language than the saved one.
+        for locale in crate::i18n::available() {
+            if ts_platform::system::focus_window(title(locale)) {
+                break;
+            }
+        }
         return Ok(());
     };
     let (store, _) = ConfigStore::open(&paths.config_file)?;
+    let locale = store.get().general.ui_language.resolve(ts_platform::system::user_locale());
     let options = eframe::NativeOptions {
         renderer: eframe::Renderer::Glow,
-        viewport: egui::ViewportBuilder::default().with_title(TITLE).with_inner_size([1060.0, 720.0]).with_min_inner_size([900.0, 560.0]),
+        viewport: egui::ViewportBuilder::default()
+            .with_title(title(locale))
+            .with_inner_size([1060.0, 720.0])
+            .with_min_inner_size([900.0, 560.0]),
         ..Default::default()
     };
     eframe::run_native(
-        TITLE,
+        title(locale),
         options,
         Box::new(move |cc| {
             cc.egui_ctx.set_visuals(visuals());
@@ -44,15 +56,15 @@ pub fn run(paths: AppPaths) -> Result<()> {
             Ok(Box::new(SettingsApp::new(store, paths, true)))
         }),
     )
-    .map_err(|e| anyhow!("fenêtre de réglages : {e}"))
+    .map_err(|e| anyhow!("settings window: {e}"))
 }
 
-/// Polices système ajoutées à celles d'egui :
-/// - Segoe UI en tête (celle de la carte), pour le symbole du rouble (₽) ;
-/// - Segoe UI Symbol en dernier repli, pour les flèches et pictogrammes
-///   (↖, ⚠…) qu'aucune autre n'a.
+/// System fonts added to egui's own:
+/// - Segoe UI first (the card's font), for the ruble sign (₽);
+/// - Segoe UI Symbol as the last fallback, for the arrows and pictograms
+///   (↖, ⚠…) that no other font has.
 ///
-/// Une police absente est signalée et ignorée : egui garde les siennes.
+/// A missing font is reported and skipped: egui keeps its own fonts.
 fn fonts() -> egui::FontDefinitions {
     let mut fonts = egui::FontDefinitions::default();
     let dir = std::env::var_os("WINDIR").map_or_else(|| std::path::PathBuf::from(r"C:\Windows"), std::path::PathBuf::from).join("Fonts");
@@ -68,7 +80,7 @@ fn fonts() -> egui::FontDefinitions {
                 }
                 fonts.families.entry(egui::FontFamily::Monospace).or_default().push(name.to_owned());
             }
-            Err(e) => tracing::warn!("police {file} introuvable ({e}) : certains symboles s'afficheront en carré"),
+            Err(e) => tracing::warn!("font {file} not found ({e}): some symbols will show as squares"),
         }
     }
     fonts
@@ -93,7 +105,7 @@ enum Tab {
     General,
 }
 
-/// Raccourci en cours de saisie.
+/// Shortcut being captured.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Slot {
     Hover,
@@ -116,13 +128,15 @@ struct SettingsApp {
     capture_error: Option<String>,
     status: Option<(String, Instant)>,
     confirm_reset: bool,
-    /// Échelle d'UI du jeu (résolution lue dans ses réglages).
+    /// Game UI scale (resolution read from the game settings).
     game_scale: f32,
     game_size: (u32, u32),
     preview: Option<(egui::TextureHandle, (u32, u32))>,
     preview_of: Option<Settings>,
-    /// Prévenir l'application qui tourne (désactivé dans les tests).
+    /// Notify the running application (off in tests).
     notify: bool,
+    /// Scroll to the Intelligence Center level once (from the warning).
+    focus_ic: bool,
 }
 
 impl SettingsApp {
@@ -138,6 +152,7 @@ impl SettingsApp {
             changed_at: None,
             file_checked: Instant::now(),
             tab: Tab::Scan,
+            focus_ic: false,
             capture: None,
             capture_error: None,
             status: None,
@@ -150,21 +165,26 @@ impl SettingsApp {
         }
     }
 
-    fn fr(&self) -> bool {
-        self.edit.general.ui_language.resolve(ts_platform::system::user_locale()) == Locale::Fr
+    /// Language of the interface.
+    fn ui_locale(&self) -> Locale {
+        self.edit.general.ui_language.resolve(ts_platform::system::user_locale())
     }
 
-    /// Texte français ou anglais selon la langue de l'interface.
-    fn t(&self, fr: &'static str, en: &'static str) -> &'static str {
-        if self.fr() { fr } else { en }
+    fn texts(&self) -> &'static crate::i18n::Texts {
+        crate::i18n::texts(self.ui_locale())
+    }
+
+    /// Interface text `settings.<key>` in the interface language.
+    fn t(&self, key: &str) -> &'static str {
+        self.texts().get(&format!("settings.{key}"))
     }
 
     fn say(&mut self, msg: impl Into<String>) {
         self.status = Some((msg.into(), Instant::now()));
     }
 
-    /// Enregistre après un court délai sans modification, puis prévient
-    /// l'application qui tourne.
+    /// Saves after a short delay without changes, then notifies the running
+    /// application.
     fn autosave(&mut self, ctx: &egui::Context) {
         if self.edit != self.saved {
             let at = *self.changed_at.get_or_insert_with(Instant::now);
@@ -175,8 +195,8 @@ impl SettingsApp {
             self.save_now();
         }
         self.changed_at = None;
-        // Fichier modifié ailleurs (application, éditeur) : on le relit si rien
-        // n'est en cours ici.
+        // File changed elsewhere (application, editor): reload it if nothing
+        // is pending here.
         if self.file_checked.elapsed() >= FILE_POLL {
             self.file_checked = Instant::now();
             let m = mtime(&self.paths.config_file);
@@ -196,21 +216,14 @@ impl SettingsApp {
         match self.store.update(move |s| *s = edit) {
             Ok(s) => {
                 self.saved = (*s).clone();
-                // Valeurs corrigées par la validation : on les reprend.
+                // Values corrected by the validation: take them back.
                 self.edit = self.saved.clone();
                 self.file_mtime = mtime(&self.paths.config_file);
                 let running = self.notify && ts_overlay::notify_running(external::CONFIG_CHANGED);
-                let msg = if running {
-                    self.t("Enregistré et appliqué", "Saved and applied")
-                } else {
-                    self.t(
-                        "Enregistré (Rublens n'est pas lancé : appliqué au prochain démarrage)",
-                        "Saved (Rublens is not running: applied on next start)",
-                    )
-                };
+                let msg = if running { self.t("saved_and_applied") } else { self.t("saved_rublens_is_not_running_applied") };
                 self.say(msg);
             }
-            Err(e) => self.say(format!("{} : {e}", self.t("Échec de l'enregistrement", "Save failed"))),
+            Err(e) => self.say(labels::for_locale(self.ui_locale()).pair(self.t("save_failed"), &e.to_string())),
         }
         self.changed_at = None;
     }
@@ -242,15 +255,9 @@ impl SettingsApp {
                 _ => continue,
             };
             let Ok(hk) = text.parse::<Hotkey>() else { continue };
-            // Un clic gauche ou droit seul déclencherait un scan à chaque clic.
+            // A plain left or right click would trigger a scan on every click.
             if mouse && hk.modifiers.is_empty() && matches!(hk.key.vk(), 0x01 | 0x02) {
-                self.capture_error = Some(
-                    self.t(
-                        "Un clic seul n'est pas permis : ajoutez Shift, Ctrl ou Alt.",
-                        "A plain click is not allowed: add Shift, Ctrl or Alt.",
-                    )
-                    .into(),
-                );
+                self.capture_error = Some(self.t("a_plain_click_is_not_allowed_add").into());
                 continue;
             }
             let s = &mut self.edit.scan;
@@ -267,16 +274,16 @@ impl SettingsApp {
         }
     }
 
-    /// Bouton de raccourci : cliquer, puis appuyer sur la combinaison voulue.
+    /// Shortcut button: click it, then press the wanted combination.
     fn hotkey_button(&mut self, ui: &mut egui::Ui, slot: Slot, current: Option<Hotkey>) {
-        let l = labels::for_locale(if self.fr() { Locale::Fr } else { Locale::En });
+        let l = labels::for_locale(self.ui_locale());
         let waiting = self.capture == Some(slot);
         let text = if waiting {
-            RichText::new(self.t("Appuyez sur une touche… (Échap : annuler)", "Press a key… (Esc: cancel)")).color(GOLD)
+            RichText::new(self.t("press_a_key_esc_cancel")).color(GOLD)
         } else {
-            RichText::new(current.map_or_else(|| self.t("aucun", "none").to_owned(), |h| l.key(&h))).strong()
+            RichText::new(current.map_or_else(|| self.t("none").to_owned(), |h| l.key(&h))).strong()
         };
-        // Sens « clic » seulement : la saisie lit les clics suivants.
+        // "Click" sense only: the capture reads the following clicks.
         if ui.add(egui::Button::new(text).min_size(Vec2::new(170.0, 0.0))).clicked() && !waiting {
             self.capture = Some(slot);
             self.capture_error = None;
@@ -284,56 +291,81 @@ impl SettingsApp {
     }
 
     fn tab_scan(&mut self, ui: &mut egui::Ui) {
-        section(ui, self.t("Lecture rapide (nom court de l'icône)", "Quick read (short name on the icon)"));
-        hint(ui, self.t(
-            "Lit tout de suite le nom imprimé en haut à droite de l'icône, sans attendre l'infobulle. Le clic n'est pas consommé : le jeu le reçoit normalement. Ignoré en raid.",
-            "Reads the name printed at the top right of the icon right away, without waiting for the tooltip. The click is not consumed. Ignored in raid.",
-        ));
+        section(ui, self.t("quick_read_short_name_on_the_icon"));
+        hint(ui, self.t("reads_the_name_printed_at_the_top"));
         egui::Grid::new("quick").num_columns(2).spacing([18.0, 8.0]).show(ui, |ui| {
-            let label = self.t("Activée", "Enabled");
+            let label = self.t("enabled");
             ui.checkbox(&mut self.edit.scan.quick.enabled, label);
             let hk = self.edit.scan.quick.hotkey;
             self.hotkey_button(ui, Slot::Quick, Some(hk));
             ui.end_row();
         });
 
-        section(ui, self.t("Scan automatique au survol", "Automatic scan on hover"));
-        hint(ui, self.t(
-            "Quand le curseur s'arrête sur un objet, la carte s'affiche seule et disparaît quand vous le quittez. Seules les lectures sûres sont affichées.",
-            "When the cursor rests on an item, the card shows up by itself and goes away when you leave it. Only confident reads are shown.",
-        ));
+        section(ui, self.t("automatic_scan_on_hover"));
+        hint(ui, self.t("when_the_cursor_rests_on_an_item_the"));
         egui::Grid::new("auto").num_columns(2).spacing([18.0, 8.0]).show(ui, |ui| {
-            let label = self.t("Activé", "Enabled");
+            let label = self.t("enabled_2");
             ui.checkbox(&mut self.edit.scan.auto.enabled, label);
             ui.label("");
             ui.end_row();
-            ui.label(self.t("Délai avant lecture", "Delay before reading"));
+            ui.label(self.t("delay_before_reading"));
             ui.add(egui::Slider::new(&mut self.edit.scan.auto.rest_ms, 0..=1000).suffix(" ms"));
             ui.end_row();
-            ui.label(self.t("Activer / couper", "Toggle"));
+            ui.label(self.t("read"));
+            let icon_label = self.t("the_icon_short_name_fastest");
+            let tooltip_label = self.t("the_game_tooltip_equipment_slots");
+            ui.vertical(|ui| {
+                let a = &mut self.edit.scan.auto;
+                let (icon, tooltip) = (a.icon_name, a.tooltip);
+                // At least one source stays on.
+                ui.add_enabled(tooltip, egui::Checkbox::new(&mut a.icon_name, icon_label));
+                ui.add_enabled(icon, egui::Checkbox::new(&mut a.tooltip, tooltip_label));
+            });
+            ui.end_row();
+            ui.label(self.t("doubtful_names"));
+            let label = self.t("compare_icons_tarkov_dev_cached");
+            ui.checkbox(&mut self.edit.scan.icons.enabled, label).on_hover_text(self.t("a_shared_or_misread_short_name_is"));
+            ui.end_row();
+            ui.label(self.t("reading"));
+            let label = self.t("loading_bar_on_the_item");
+            ui.checkbox(&mut self.edit.scan.auto.progress, label);
+            ui.end_row();
+            ui.label(self.t("inspect_windows"));
+            let label = self.t("inspect_on_open");
+            ui.checkbox(&mut self.edit.scan.auto.inspect, label).on_hover_text(self.t("inspect_on_open_hint"));
+            ui.end_row();
+            ui.label(self.t("tooltip_card_hide_at"));
+            ui.add(egui::Slider::new(&mut self.edit.scan.auto.leave_px, 16..=400).suffix(" px"))
+                .on_hover_text(self.t("cursor_distance_in_1080p_pixels_the"));
+            ui.end_row();
+            ui.label(self.t("screenshots"));
+            let label = self.t("hide_the_card_from_captures");
+            ui.checkbox(&mut self.edit.overlay.hide_from_captures, label).on_hover_text(self.t("keeps_reads_from_seeing_the_card"));
+            ui.end_row();
+            ui.label(self.t("toggle"));
             ui.horizontal(|ui| {
                 let hk = self.edit.scan.auto.toggle;
                 self.hotkey_button(ui, Slot::ToggleAuto, hk);
-                if hk.is_some() && ui.small_button("×").on_hover_text(self.t("Aucun raccourci", "No shortcut")).clicked() {
+                if hk.is_some() && ui.small_button("×").on_hover_text(self.t("no_shortcut")).clicked() {
                     self.edit.scan.auto.toggle = None;
                 }
             });
             ui.end_row();
         });
 
-        section(ui, self.t("Touches", "Keys"));
+        section(ui, self.t("keys"));
         egui::Grid::new("keys").num_columns(2).spacing([18.0, 8.0]).show(ui, |ui| {
-            let label = self.t("Objet survolé (infobulle)", "Hovered item (tooltip)");
+            let label = self.t("hovered_item_tooltip");
             ui.checkbox(&mut self.edit.scan.hover.enabled, label);
             let hk = self.edit.scan.hover.hotkey;
             self.hotkey_button(ui, Slot::Hover, Some(hk));
             ui.end_row();
-            let label = self.t("Fenêtre d'inspection", "Inspect window");
+            let label = self.t("inspect_window");
             ui.checkbox(&mut self.edit.scan.inspect.enabled, label);
             let hk = self.edit.scan.inspect.hotkey;
             self.hotkey_button(ui, Slot::Inspect, Some(hk));
             ui.end_row();
-            ui.label(self.t("Basculer PvP / PvE", "Switch PvP / PvE"));
+            ui.label(self.t("switch_pvp_pve"));
             ui.horizontal(|ui| {
                 let hk = self.edit.scan.toggle_game_mode;
                 self.hotkey_button(ui, Slot::ToggleMode, hk);
@@ -347,60 +379,59 @@ impl SettingsApp {
             ui.colored_label(Color32::from_rgb(0xE2, 0x7C, 0x6C), e);
         }
         ui.add_space(6.0);
-        let label =
-            self.t("Touches actives seulement quand le jeu est au premier plan", "Keys active only while the game is in the foreground");
+        let label = self.t("keys_active_only_while_the_game_is");
         ui.checkbox(&mut self.edit.scan.hotkeys_only_in_game, label);
         let dups = self.edit.duplicate_hotkeys();
         for (a, b, hk) in dups {
-            ui.colored_label(Color32::from_rgb(0xE6, 0xA0, 0x4A), format!("⚠ {hk} : {a} / {b}"));
+            ui.colored_label(
+                Color32::from_rgb(0xE6, 0xA0, 0x4A),
+                format!("⚠ {}", labels::for_locale(self.ui_locale()).pair(&hk.to_string(), &format!("{a} / {b}"))),
+            );
         }
     }
 
     fn tab_display(&mut self, ui: &mut egui::Ui) {
-        section(ui, self.t("Où afficher les prix", "Where to show prices"));
-        let label = self.t("Carte à côté de l'objet", "Card next to the item");
+        section(ui, self.t("where_to_show_prices"));
+        let label = self.t("card_next_to_the_item");
         ui.radio_value(&mut self.edit.overlay.display, DisplayMode::Card, label);
-        let label = self.t("Panneau fixe, placé où vous voulez (comme RatScanner)", "Fixed panel, placed where you want (like RatScanner)");
+        let label = self.t("fixed_panel_placed_where_you_want");
         ui.radio_value(&mut self.edit.overlay.display, DisplayMode::Panel, label);
 
         if self.edit.overlay.display == DisplayMode::Card {
-            section(ui, self.t("Carte", "Card"));
+            section(ui, self.t("card"));
             egui::Grid::new("card").num_columns(2).spacing([18.0, 8.0]).show(ui, |ui| {
-                ui.label(self.t("Côté, objet ou infobulle", "Side, item or tooltip"));
+                ui.label(self.t("side_item_or_tooltip"));
                 self.side_combo(ui, "tooltip_side", true);
                 ui.end_row();
-                ui.label(self.t("Côté, fenêtre d'inspection", "Side, inspect window"));
+                ui.label(self.t("side_inspect_window"));
                 self.side_combo(ui, "inspect_side", false);
                 ui.end_row();
-                ui.label(self.t("Écart", "Gap"));
+                ui.label(self.t("gap"));
                 ui.add(egui::Slider::new(&mut self.edit.overlay.gap_px, 0..=40).suffix(" px"));
                 ui.end_row();
-                ui.label(self.t("Durée d'affichage", "Display time"));
+                ui.label(self.t("display_time"));
                 let mut secs = self.edit.overlay.duration_ms as f32 / 1000.0;
                 if ui.add(egui::Slider::new(&mut secs, 0.5..=20.0).suffix(" s").fixed_decimals(1)).changed() {
                     self.edit.overlay.duration_ms = (secs * 1000.0).round() as u64;
                 }
                 ui.end_row();
-                ui.label(self.t("Masquer si le curseur s'éloigne de", "Hide when the cursor moves away by"));
+                ui.label(self.t("hide_when_the_cursor_moves_away_by"));
                 ui.add(egui::Slider::new(&mut self.edit.overlay.hide_on_move_px, 0..=600).suffix(" px"))
-                    .on_hover_text(self.t("Pixels d'un écran 1080p ; 0 = jamais", "1080p pixels; 0 = never"));
+                    .on_hover_text(self.t("1080p_pixels_0_never"));
                 ui.end_row();
             });
         } else {
-            section(ui, self.t("Panneau", "Panel"));
-            hint(ui, self.t(
-                "Déplacez le panneau dans l'aperçu à droite, ou en jeu une fois déverrouillé (glisser-déposer). Verrouillé, il laisse passer les clics.",
-                "Move the panel in the preview on the right, or in game once unlocked (drag and drop). When locked, clicks go through it.",
-            ));
+            section(ui, self.t("panel"));
+            hint(ui, self.t("move_the_panel_in_the_preview_on_the"));
             ui.horizontal(|ui| {
                 let mut unlocked = !self.edit.overlay.panel.locked;
-                if ui.checkbox(&mut unlocked, self.t("Déplaçable à la souris en jeu", "Movable with the mouse in game")).changed() {
+                if ui.checkbox(&mut unlocked, self.t("movable_with_the_mouse_in_game")).changed() {
                     self.edit.overlay.panel.locked = !unlocked;
                 }
             });
             ui.add_space(4.0);
             ui.horizontal(|ui| {
-                ui.label(self.t("Coin :", "Corner:"));
+                ui.label(self.t("corner"));
                 for (label, x, y) in [("↖", 0.015, 0.02), ("↗", 0.985, 0.02), ("↙", 0.015, 0.98), ("↘", 0.985, 0.98), ("→", 0.985, 0.5)]
                 {
                     if ui.button(label).clicked() {
@@ -410,17 +441,17 @@ impl SettingsApp {
                 }
             });
             egui::Grid::new("panel").num_columns(2).spacing([18.0, 8.0]).show(ui, |ui| {
-                ui.label(self.t("Horizontal", "Horizontal"));
+                ui.label(self.t("horizontal"));
                 pct_slider(ui, &mut self.edit.overlay.panel.x);
                 ui.end_row();
-                ui.label(self.t("Vertical", "Vertical"));
+                ui.label(self.t("vertical"));
                 pct_slider(ui, &mut self.edit.overlay.panel.y);
                 ui.end_row();
             });
         }
-        section(ui, self.t("Messages", "Messages"));
+        section(ui, self.t("messages"));
         egui::Grid::new("msg").num_columns(2).spacing([18.0, 8.0]).show(ui, |ui| {
-            ui.label(self.t("Durée des messages d'échec", "Failure message time"));
+            ui.label(self.t("failure_message_time"));
             let mut secs = self.edit.overlay.error_duration_ms as f32 / 1000.0;
             if ui.add(egui::Slider::new(&mut secs, 0.3..=10.0).suffix(" s").fixed_decimals(1)).changed() {
                 self.edit.overlay.error_duration_ms = (secs * 1000.0).round() as u64;
@@ -431,11 +462,11 @@ impl SettingsApp {
 
     fn side_combo(&mut self, ui: &mut egui::Ui, id: &str, tooltip: bool) {
         let names = [
-            (Side::Above, self.t("Au-dessus", "Above")),
-            (Side::Below, self.t("En dessous", "Below")),
-            (Side::Left, self.t("À gauche", "Left")),
-            (Side::Right, self.t("À droite", "Right")),
-            (Side::Beside, self.t("À gauche ou à droite (le plus de place), en haut", "Left or right (most room), at the top")),
+            (Side::Above, self.t("above")),
+            (Side::Below, self.t("below")),
+            (Side::Left, self.t("left")),
+            (Side::Right, self.t("right")),
+            (Side::Beside, self.t("left_or_right_most_room_at_the_top")),
         ];
         let value = if tooltip { &mut self.edit.overlay.tooltip_side } else { &mut self.edit.overlay.inspect_side };
         let current = names.iter().find(|(s, _)| s == value).map_or("", |(_, n)| *n);
@@ -447,33 +478,29 @@ impl SettingsApp {
     }
 
     fn tab_look(&mut self, ui: &mut egui::Ui) {
-        section(ui, self.t("Taille et lisibilité", "Size and readability"));
+        section(ui, self.t("size_and_readability"));
         egui::Grid::new("look").num_columns(2).spacing([18.0, 8.0]).show(ui, |ui| {
-            ui.label(self.t("Taille", "Size"));
+            ui.label(self.t("size"));
             let mut pct = (self.edit.overlay.scale * 100.0).round() as u32;
-            if ui
-                .add(egui::Slider::new(&mut pct, 50..=300).suffix(" %"))
-                .on_hover_text(self.t("Par-dessus l'échelle de l'interface du jeu", "On top of the game UI scale"))
-                .changed()
-            {
+            if ui.add(egui::Slider::new(&mut pct, 50..=300).suffix(" %")).on_hover_text(self.t("on_top_of_the_game_ui_scale")).changed() {
                 self.edit.overlay.scale = pct as f32 / 100.0;
             }
             ui.end_row();
-            ui.label(self.t("Opacité du fond", "Background opacity"));
+            ui.label(self.t("background_opacity"));
             let mut pct = (self.edit.overlay.opacity * 100.0).round() as u32;
             if ui.add(egui::Slider::new(&mut pct, 20..=100).suffix(" %")).changed() {
                 self.edit.overlay.opacity = pct as f32 / 100.0;
             }
             ui.end_row();
-            ui.label(self.t("Espacement", "Spacing"));
+            ui.label(self.t("spacing"));
             ui.horizontal(|ui| {
-                let label = self.t("Confortable", "Comfortable");
+                let label = self.t("comfortable");
                 ui.radio_value(&mut self.edit.overlay.density, Density::Comfortable, label);
-                let label = self.t("Compact", "Compact");
+                let label = self.t("compact");
                 ui.radio_value(&mut self.edit.overlay.density, Density::Compact, label);
             });
             ui.end_row();
-            ui.label(self.t("Police", "Font"));
+            ui.label(self.t("font"));
             ui.horizontal(|ui| {
                 egui::ComboBox::from_id_salt("font").selected_text(self.edit.overlay.font_family.clone()).show_ui(ui, |ui| {
                     for f in ["Segoe UI", "Segoe UI Semibold", "Bahnschrift", "Arial", "Verdana", "Tahoma", "Consolas"] {
@@ -487,44 +514,40 @@ impl SettingsApp {
     }
 
     fn tab_content(&mut self, ui: &mut egui::Ui) {
-        section(ui, self.t("Lignes affichées", "Rows shown"));
-        let fr = self.fr();
-        let t = |a: &'static str, b: &'static str| if fr { a } else { b };
+        section(ui, self.t("rows_shown"));
+        let texts = self.texts();
+        let t = |key: &str| texts.get(&format!("settings.{key}"));
+        let available = self.edit.advice_available();
         let f = &mut self.edit.overlay.fields;
-        ui.checkbox(&mut f.advice, t("Conseil : vendre au flea ou au marchand", "Advice: sell on the flea or to a trader"));
-        ui.checkbox(&mut f.flea_recent, t("Prix flea récent", "Recent flea price"));
-        ui.checkbox(&mut f.avg24h, t("Moyenne 24 h", "24 h average"));
-        ui.checkbox(&mut f.change_48h, t("Tendance sur 48 h", "48 h trend"));
-        ui.checkbox(&mut f.best_trader, t("Meilleur marchand", "Best trader"));
-        ui.checkbox(&mut f.per_slot, t("Prix par case", "Price per slot"));
-        ui.checkbox(&mut f.flea_fee, t("Frais de vente au flea", "Flea listing fee"));
-        ui.checkbox(&mut f.subtitle, t("Sous-titre (nom court, taille, mode)", "Subtitle (short name, size, mode)"));
-        ui.checkbox(&mut f.freshness, t("Ancienneté des prix", "Price age"));
+        ui.add_enabled(available, egui::Checkbox::new(&mut f.advice, t("advice_sell_on_the_flea_or_to_a")))
+            .on_disabled_hover_text(t("set_the_intelligence_center_level"));
+        ui.checkbox(&mut f.flea_recent, t("recent_flea_price"));
+        ui.checkbox(&mut f.avg24h, t("24_h_average"));
+        ui.checkbox(&mut f.change_48h, t("48_h_trend"));
+        ui.checkbox(&mut f.best_trader, t("best_trader"));
+        ui.checkbox(&mut f.per_slot, t("price_per_slot"));
+        ui.checkbox(&mut f.flea_fee, t("flea_listing_fee"));
+        ui.checkbox(&mut f.subtitle, t("subtitle_short_name_size_mode"));
+        ui.checkbox(&mut f.freshness, t("price_age"));
 
-        section(ui, t("Flea ou marchand ?", "Flea or trader?"));
-        hint(
-            ui,
-            t(
-                "Le flea est conseillé quand, taxe déduite, il rapporte au moins ce pourcentage (et cette somme) de plus que le meilleur marchand. Sinon, la carte conseille le marchand et indique l'écart.",
-                "The flea is advised when, after the fee, it pays at least this percentage (and this amount) more than the best trader. Otherwise the card advises the trader and shows the gap.",
-            ),
-        );
+        section(ui, t("flea_or_trader"));
+        hint(ui, t("the_flea_is_advised_when_after_the"));
         egui::Grid::new("sell").num_columns(2).spacing([18.0, 8.0]).show(ui, |ui| {
-            ui.label(t("Flea plus cher d'au moins", "Flea pays at least"));
+            ui.label(t("flea_pays_at_least"));
             let mut pct = self.edit.sell.min_gain_percent.round() as u32;
             if ui.add(egui::Slider::new(&mut pct, 0..=100).suffix(" %").clamping(egui::SliderClamping::Never)).changed() {
                 self.edit.sell.min_gain_percent = pct.min(1000) as f32;
             }
             ui.end_row();
-            ui.label(t("et d'au moins", "and at least"));
+            ui.label(t("and_at_least"));
             ui.add(egui::DragValue::new(&mut self.edit.sell.min_gain_rub).range(0..=10_000_000).speed(250.0).suffix(" ₽"))
-                .on_hover_text(t("0 : pas de minimum", "0: no minimum"));
+                .on_hover_text(t("0_no_minimum"));
             ui.end_row();
-            ui.label(t("Prix flea retenu", "Flea price used"));
+            ui.label(t("flea_price_used"));
             let refs = [
-                (FleaReference::Last, t("Dernier prix bas (récent)", "Last low price (recent)")),
-                (FleaReference::Average, t("Moyenne 24 h", "24 h average")),
-                (FleaReference::Lowest, t("Le plus bas des deux (prudent)", "The lower of both (cautious)")),
+                (FleaReference::Last, t("last_low_price_recent")),
+                (FleaReference::Average, t("24_h_average")),
+                (FleaReference::Lowest, t("the_lower_of_both_cautious")),
             ];
             let current = refs.iter().find(|(r, _)| *r == self.edit.sell.flea_reference).map_or("", |(_, n)| *n);
             egui::ComboBox::from_id_salt("flea_ref").width(260.0).selected_text(current).show_ui(ui, |ui| {
@@ -535,27 +558,32 @@ impl SettingsApp {
             ui.end_row();
         });
 
-        section(ui, t("Taxe flea", "Flea fee"));
-        hint(
-            ui,
-            t(
-                "Taxe calculée avec la formule du jeu (tarkov.dev), réduite au niveau 3 du centre de renseignement. La compétence « gestion de la planque » augmente cette réduction.",
-                "Fee computed with the game formula (tarkov.dev), reduced at Intelligence Center level 3. The Hideout management skill increases that reduction.",
-            ),
-        );
-        let ic3 = self.edit.fees.intel_center_level >= 3;
+        section(ui, t("flea_fee"));
+        hint(ui, t("fee_computed_with_the_game_formula"));
+        let ic3 = self.edit.fees.intel_center_level.is_some_and(|l| l >= 3);
+        let focus = std::mem::take(&mut self.focus_ic);
         egui::Grid::new("fees").num_columns(2).spacing([18.0, 8.0]).show(ui, |ui| {
-            ui.label(t("Centre de renseignement", "Intelligence Center"));
-            ui.add(egui::Slider::new(&mut self.edit.fees.intel_center_level, 0..=3).prefix(t("niveau ", "level ")));
+            ui.label(t("intelligence_center"));
+            let row = ui.horizontal(|ui| {
+                let level = &mut self.edit.fees.intel_center_level;
+                ui.selectable_value(level, None, t("not_set"));
+                for l in 0..=3u8 {
+                    ui.selectable_value(level, Some(l), format!("{}{l}", t("level")));
+                }
+            });
+            if focus {
+                row.response.scroll_to_me(Some(egui::Align::Center));
+                row.response.highlight();
+            }
             ui.end_row();
-            ui.label(t("Réduction au niveau 3", "Level 3 reduction"));
+            ui.label(t("level_3_reduction"));
             ui.add_enabled(ic3, egui::Slider::new(&mut self.edit.fees.intel_center_discount_percent, 0..=100).suffix(" %"))
-                .on_hover_text(t("30 % dans le jeu", "30 % in game"));
+                .on_hover_text(t("30_in_game"));
             ui.end_row();
-            ui.label(t("Gestion de la planque", "Hideout management"));
-            ui.add_enabled(ic3, egui::Slider::new(&mut self.edit.fees.hideout_management_level, 0..=51).prefix(t("niveau ", "level ")));
+            ui.label(t("hideout_management"));
+            ui.add_enabled(ic3, egui::Slider::new(&mut self.edit.fees.hideout_management_level, 0..=51).prefix(t("level")));
             ui.end_row();
-            ui.label(t("Réduction effective", "Effective reduction"));
+            ui.label(t("effective_reduction"));
             let f = &self.edit.fees;
             let eff =
                 if ic3 { f64::from(f.intel_center_discount_percent) * (1.0 + f64::from(f.hideout_management_level) * 0.01) } else { 0.0 };
@@ -565,24 +593,28 @@ impl SettingsApp {
     }
 
     fn tab_general(&mut self, ui: &mut egui::Ui) {
-        section(ui, self.t("Jeu", "Game"));
+        section(ui, self.t("game"));
         egui::Grid::new("general").num_columns(2).spacing([18.0, 8.0]).show(ui, |ui| {
-            ui.label(self.t("Mode", "Mode"));
+            ui.label(self.t("mode"));
             ui.horizontal(|ui| {
                 for m in GameMode::ALL {
                     ui.radio_value(&mut self.edit.general.game_mode, m, m.label());
                 }
             });
             ui.end_row();
-            ui.label(self.t("Langue du jeu", "Game language"));
-            let auto = self.t("Automatique (réglages du jeu)", "Automatic (game settings)");
+            ui.label("");
+            let label = self.t("follow_the_mode_picked_in_the_game");
+            ui.checkbox(&mut self.edit.general.follow_game_mode, label).on_hover_text(self.t("read_from_the_game_logs_like"));
+            ui.end_row();
+            ui.label(self.t("game_language"));
+            let auto = self.t("automatic_game_settings");
             language_combo(ui, "game_lang", &mut self.edit.general.game_language, auto, &Locale::ALL);
             ui.end_row();
-            ui.label(self.t("Langue de Rublens", "Rublens language"));
-            let auto = self.t("Automatique (Windows)", "Automatic (Windows)");
-            language_combo(ui, "ui_lang", &mut self.edit.general.ui_language, auto, &[Locale::Fr, Locale::En]);
+            ui.label(self.t("rublens_language"));
+            let auto = self.t("automatic_windows");
+            language_combo(ui, "ui_lang", &mut self.edit.general.ui_language, auto, &crate::i18n::available());
             ui.end_row();
-            ui.label(self.t("Actualisation des prix", "Price refresh"));
+            ui.label(self.t("price_refresh"));
             let mut min = (self.edit.data.refresh_interval_secs / 60) as u32;
             if ui.add(egui::Slider::new(&mut min, 1..=60).suffix(" min")).changed() {
                 self.edit.data.refresh_interval_secs = u64::from(min) * 60;
@@ -590,46 +622,36 @@ impl SettingsApp {
             ui.end_row();
         });
 
-        section(ui, self.t("Mises à jour", "Updates"));
-        ui.label(format!("{} {}", self.t("Version installée :", "Installed version:"), crate::update::CURRENT));
-        let label = self.t(
-            "Rechercher automatiquement (jamais installées sans votre accord)",
-            "Check automatically (never installed without your consent)",
-        );
+        section(ui, self.t("updates"));
+        ui.label(format!("{} {}", self.t("installed_version"), crate::update::CURRENT));
+        let label = self.t("check_automatically_never_installed");
         ui.checkbox(&mut self.edit.update.check, label);
         ui.add_enabled_ui(self.edit.update.check, |ui| {
             ui.horizontal(|ui| {
-                ui.label(self.t("Toutes les", "Every"));
+                ui.label(self.t("every"));
                 ui.add(egui::Slider::new(&mut self.edit.update.interval_hours, 1..=48).suffix(" h"));
             });
         });
-        if ui.button(self.t("Rechercher maintenant", "Check now")).clicked() {
+        if ui.button(self.t("check_now")).clicked() {
             let msg = if self.notify && ts_overlay::notify_running(external::CHECK_UPDATE) {
-                self.t(
-                    "Recherche lancée : le résultat s'affiche à l'écran, et la mise à jour s'installe depuis le menu de l'icône ₽",
-                    "Check started: the result shows on screen, and the update installs from the ₽ tray menu",
-                )
+                self.t("check_started_the_result_shows_on")
             } else {
-                self.t("Rublens n'est pas lancé", "Rublens is not running")
+                self.t("rublens_is_not_running")
             };
             self.say(msg);
         }
 
-        section(ui, self.t("Fichiers", "Files"));
+        section(ui, self.t("files"));
         ui.horizontal(|ui| {
-            if ui.button(self.t("Ouvrir config.toml", "Open config.toml")).clicked() {
+            if ui.button(self.t("open_config_toml")).clicked() {
                 crate::app::open_with("notepad.exe", &self.paths.config_file);
             }
-            if ui.button(self.t("Dossier des journaux", "Logs folder")).clicked() {
+            if ui.button(self.t("logs_folder")).clicked() {
                 crate::app::open_with("explorer.exe", &self.paths.logs_dir);
             }
         });
         ui.add_space(10.0);
-        let label = if self.confirm_reset {
-            self.t("Confirmer : tout remettre par défaut", "Confirm: reset everything")
-        } else {
-            self.t("Réinitialiser tous les réglages…", "Reset all settings…")
-        };
+        let label = if self.confirm_reset { self.t("confirm_reset_everything") } else { self.t("reset_all_settings") };
         if ui.button(label).clicked() {
             if self.confirm_reset {
                 self.edit = Settings::default();
@@ -640,17 +662,23 @@ impl SettingsApp {
         }
     }
 
-    /// Carte d'exemple dessinée par le moteur de l'overlay.
+    /// Sample card drawn by the overlay engine.
+    /// Sample card shown in the preview, with the rows the game would show.
+    fn preview_card(&self) -> Card {
+        let l = labels::for_locale(self.ui_locale());
+        let mut card = cards::sample_card(self.edit.effective_fields(), &self.edit.sell_rules(), l, self.edit.general.game_mode);
+        if self.edit.overlay.display == DisplayMode::Panel && !self.edit.overlay.panel.locked {
+            card.footer = Some(format!("{}\n{}", card.footer.take().unwrap_or_default(), l.panel_hint).trim().to_owned());
+        }
+        card
+    }
+
     fn refresh_preview(&mut self, ctx: &egui::Context) {
         if self.preview_of.as_ref() == Some(&self.edit) {
             return;
         }
         self.preview_of = Some(self.edit.clone());
-        let l = labels::for_locale(if self.fr() { Locale::Fr } else { Locale::En });
-        let mut card = cards::sample_card(self.edit.overlay.fields, &self.edit.sell_rules(), l, self.edit.general.game_mode);
-        if self.edit.overlay.display == DisplayMode::Panel && !self.edit.overlay.panel.locked {
-            card.footer = Some(format!("{}\n{}", card.footer.take().unwrap_or_default(), l.panel_hint).trim().to_owned());
-        }
+        let card = self.preview_card();
         let scale = self.game_scale * self.edit.overlay.scale;
         let Ok((w, h, bgra)) = ts_overlay::render_preview(&card, &style(&self.edit), scale) else { return };
         let rgba: Vec<u8> = bgra.as_chunks::<4>().0.iter().flat_map(|p| [p[2], p[1], p[0], p[3]]).collect();
@@ -665,8 +693,8 @@ impl SettingsApp {
     }
 
     fn preview_panel(&mut self, ui: &mut egui::Ui) {
-        ui.heading(self.t("Aperçu", "Preview"));
-        hint(ui, self.t("Taille réelle sur votre écran de jeu.", "Actual size on your game screen."));
+        ui.heading(self.t("preview"));
+        hint(ui, self.t("actual_size_on_your_game_screen"));
         let ppp = ui.ctx().pixels_per_point();
         if let Some((tex, (w, h))) = &self.preview {
             let max_w = ui.available_width() - 24.0;
@@ -680,25 +708,21 @@ impl SettingsApp {
             });
         }
         ui.add_space(12.0);
-        ui.label(RichText::new(self.t("Position à l'écran", "Position on screen")).strong());
+        ui.label(RichText::new(self.t("position_on_screen")).strong());
         self.placement_map(ui);
         ui.add_space(10.0);
-        if ui.button(self.t("Tester en jeu (5 s)", "Test in game (5 s)")).clicked() {
+        if ui.button(self.t("test_in_game_5_s")).clicked() {
             if self.edit != self.saved {
                 self.save_now();
             }
             let ok = self.notify && ts_overlay::notify_running(external::PREVIEW);
-            let msg = if ok {
-                self.t("Aperçu affiché sur l'écran du jeu", "Preview shown on the game screen")
-            } else {
-                self.t("Rublens n'est pas lancé", "Rublens is not running")
-            };
+            let msg = if ok { self.t("preview_shown_on_the_game_screen") } else { self.t("rublens_is_not_running") };
             self.say(msg);
         }
     }
 
-    /// Plan de l'écran du jeu : où la carte se place autour d'une infobulle et
-    /// d'une fenêtre d'inspection, ou où se trouve le panneau (déplaçable ici).
+    /// Map of the game screen: where the card goes around a tooltip and an
+    /// inspect window, or where the panel is (it can be moved here).
     fn placement_map(&mut self, ui: &mut egui::Ui) {
         let (gw, gh) = self.game_size;
         let width = ui.available_width() - 8.0;
@@ -722,29 +746,23 @@ impl SettingsApp {
             DisplayMode::Card => {
                 let s = self.game_scale;
                 let gap = (o.gap_px as f32 * s) as i32;
-                // Objet survolé (2×1 cases) au centre.
+                // Hovered item (2×1 slots) at the center.
                 let item = Rect::from_xywh((gw as f32 * 0.55) as i32, (gh as f32 * 0.55) as i32, (126.0 * s) as u32, (63.0 * s) as u32);
                 let p = ts_overlay::place(card, item, screen, gap, to_side(o.tooltip_side));
                 painter.rect_filled(to_ui(item), 2.0, Color32::from_gray(90));
                 painter.rect_filled(to_ui(Rect::from_xywh(p.x, p.y, card.0, card.1)), 2.0, gold);
-                // Fenêtre d'inspection à gauche.
+                // Inspect window on the left.
                 let bar = Rect::from_xywh((gw as f32 * 0.08) as i32, (gh as f32 * 0.2) as i32, (560.0 * s) as u32, (21.0 * s) as u32);
                 let window = Rect::new(bar.left, bar.top, bar.right, bar.top + (420.0 * s) as i32);
                 let p = ts_overlay::place(card, bar, screen, gap, to_side(o.inspect_side));
                 painter.rect_filled(to_ui(window), 2.0, Color32::from_gray(45));
                 painter.rect_filled(to_ui(bar), 0.0, Color32::from_gray(100));
                 painter.rect_filled(to_ui(Rect::from_xywh(p.x, p.y, card.0, card.1)), 2.0, gold);
-                painter.text(
-                    to_ui(window).center(),
-                    egui::Align2::CENTER_CENTER,
-                    self.t("inspection", "inspect"),
-                    font.clone(),
-                    Color32::from_gray(160),
-                );
+                painter.text(to_ui(window).center(), egui::Align2::CENTER_CENTER, self.t("inspect"), font.clone(), Color32::from_gray(160));
                 painter.text(
                     to_ui(item).center_bottom() + Vec2::new(0.0, 8.0),
                     egui::Align2::CENTER_TOP,
-                    self.t("objet", "item"),
+                    self.t("item"),
                     font,
                     Color32::from_gray(160),
                 );
@@ -761,7 +779,7 @@ impl SettingsApp {
                 }
                 let r = to_ui(panel);
                 painter.rect_filled(r, 2.0, gold);
-                painter.text(r.center(), egui::Align2::CENTER_CENTER, self.t("panneau", "panel"), font, Color32::BLACK);
+                painter.text(r.center(), egui::Align2::CENTER_CENTER, self.t("panel_2"), font, Color32::BLACK);
                 if response.hovered() {
                     ui.ctx().set_cursor_icon(egui::CursorIcon::Move);
                 }
@@ -787,13 +805,7 @@ impl SettingsApp {
                 let msg = self.status.as_ref().filter(|(_, at)| at.elapsed() < Duration::from_secs(6)).map(|(m, _)| m.clone());
                 match msg {
                     Some(m) => ui.label(RichText::new(m).color(GOLD)),
-                    None => ui.label(
-                        RichText::new(self.t(
-                            "Les modifications sont enregistrées et appliquées automatiquement.",
-                            "Changes are saved and applied automatically.",
-                        ))
-                        .weak(),
-                    ),
+                    None => ui.label(RichText::new(self.t("changes_are_saved_and_applied")).weak()),
                 };
             });
         });
@@ -805,18 +817,21 @@ impl SettingsApp {
             ui.horizontal(|ui| {
                 ui.heading(RichText::new("Rublens").color(GOLD));
                 ui.add_space(12.0);
-                for (tab, fr, en) in [
-                    (Tab::Scan, "Scan", "Scan"),
-                    (Tab::Display, "Affichage", "Display"),
-                    (Tab::Look, "Apparence", "Look"),
-                    (Tab::Content, "Contenu", "Content"),
-                    (Tab::General, "Général", "General"),
+                for (tab, key) in [
+                    (Tab::Scan, "tab_scan"),
+                    (Tab::Display, "tab_display"),
+                    (Tab::Look, "tab_look"),
+                    (Tab::Content, "tab_content"),
+                    (Tab::General, "tab_general"),
                 ] {
-                    let label = self.t(fr, en);
+                    let label = self.t(key);
                     ui.selectable_value(&mut self.tab, tab, RichText::new(label).size(15.0));
                 }
             });
             ui.separator();
+            if !self.edit.advice_available() {
+                self.ic_warning(ui);
+            }
             egui::ScrollArea::vertical().id_salt("settings_scroll").show(ui, |ui| {
                 ui.set_max_width(560.0);
                 match self.tab {
@@ -831,6 +846,32 @@ impl SettingsApp {
         });
 
         self.autosave(&ctx);
+    }
+}
+
+impl SettingsApp {
+    /// Banner shown on every tab until the Intelligence Center level is set;
+    /// a click leads to that setting.
+    fn ic_warning(&mut self, ui: &mut egui::Ui) {
+        let text = self.t("flea_or_trader_advice_is_off_set");
+        let frame = egui::Frame::new()
+            .fill(Color32::from_rgb(58, 46, 20))
+            .stroke(egui::Stroke::new(1.0, GOLD))
+            .corner_radius(4.0)
+            .inner_margin(egui::Margin::symmetric(10, 6));
+        let response = frame
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(RichText::new(text).color(GOLD));
+            })
+            .response
+            .interact(egui::Sense::click())
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        if response.clicked() {
+            self.tab = Tab::Content;
+            self.focus_ic = true;
+        }
+        ui.add_space(6.0);
     }
 }
 
@@ -865,7 +906,7 @@ fn language_combo(ui: &mut egui::Ui, id: &str, value: &mut LanguageSetting, auto
     });
 }
 
-/// « Ctrl+Shift+ » d'après l'état des modificateurs.
+/// "Ctrl+Shift+" from the modifier state.
 fn mods(m: egui::Modifiers) -> String {
     let mut s = String::new();
     if m.ctrl {
@@ -880,7 +921,7 @@ fn mods(m: egui::Modifiers) -> String {
     s
 }
 
-/// Nom de touche compris par [`Hotkey`], à partir d'une touche egui.
+/// Key name understood by [`Hotkey`], from an egui key.
 fn key_name(key: egui::Key) -> Option<String> {
     use egui::Key as K;
     let alias = match key {
@@ -902,19 +943,24 @@ fn mtime(path: &std::path::Path) -> Option<SystemTime> {
     std::fs::metadata(path).and_then(|m| m.modified()).ok()
 }
 
-/// Images de la documentation : la fenêtre de réglages, onglet par onglet,
-/// rendue hors écran (rien ne s'affiche).
+/// Documentation images: the settings window, tab by tab, rendered off screen
+/// (nothing is shown).
 pub fn readme_shots(dir: &std::path::Path) -> Result<()> {
+    shots(dir, Some(3), Locale::En, "")
+}
+
+/// Renders the scan, display and content tabs into `dir`, offscreen.
+fn shots(dir: &std::path::Path, intel_center_level: Option<u8>, ui: Locale, prefix: &str) -> Result<()> {
     let tmp = std::env::temp_dir().join(format!("ts-readme-{}", std::process::id()));
     let paths = AppPaths::under(&tmp, true);
     paths.ensure_dirs()?;
     let (store, _) = ConfigStore::open(&paths.config_file)?;
     let mut app = SettingsApp::new(store, paths, false);
-    app.edit.general.ui_language = LanguageSetting::Fixed(Locale::Fr);
-    app.edit.fees.intel_center_level = 3;
+    app.edit.general.ui_language = LanguageSetting::Fixed(ui);
+    app.edit.fees.intel_center_level = intel_center_level;
     app.edit.fees.hideout_management_level = 20;
     app.edit.scan.auto.enabled = true;
-    // Écran de référence fixe : les images ne dépendent pas de la machine.
+    // Fixed reference screen: the images do not depend on the machine.
     app.game_size = (2560, 1440);
     let ctx = egui::Context::default();
     ctx.set_visuals(visuals());
@@ -928,16 +974,16 @@ pub fn readme_shots(dir: &std::path::Path) -> Result<()> {
     for (tab, display, file) in shots {
         app.tab = tab;
         app.edit.overlay.display = display;
-        // Réglages de démonstration considérés comme enregistrés : rien
-        // n'est écrit et la barre d'état reste neutre.
+        // Demo settings treated as saved: nothing is written and the status
+        // bar stays neutral.
         app.saved = app.edit.clone();
         app.changed_at = None;
         app.status = None;
         let canvas = snap.render((1325, 900), 1.25, visuals().panel_fill, |ui| app.draw(ui));
         let frame =
             ts_capture::Frame { width: canvas.width, height: canvas.height, origin: ts_platform::Point::new(0, 0), bgra: canvas.to_bgra() };
-        frame.save_png(&dir.join(file))?;
-        println!("réglages → {file}");
+        frame.save_png(&dir.join(format!("{prefix}{file}")))?;
+        println!("settings → {prefix}{file}");
     }
     let _ = std::fs::remove_dir_all(&tmp);
     Ok(())
@@ -947,7 +993,32 @@ pub fn readme_shots(dir: &std::path::Path) -> Result<()> {
 mod tests {
     use super::*;
 
-    /// Dossier temporaire propre au test, supprimé à la fin.
+    /// Offscreen render for review: `RUBLENS_SHOTS=<dir> cargo test -p rublens
+    /// review_shots -- --ignored`. Level unset, so the warning shows.
+    #[test]
+    fn the_preview_has_no_advice_until_the_level_is_set() {
+        let tmp = TempDir::new("preview-advice");
+        let paths = AppPaths::under(&tmp.0, true);
+        paths.ensure_dirs().unwrap();
+        let (store, _) = ConfigStore::open(&paths.config_file).unwrap();
+        let mut app = SettingsApp::new(store, paths, false);
+        app.edit.general.ui_language = LanguageSetting::Fixed(Locale::En);
+        app.edit.fees.intel_center_level = None;
+        assert!(app.preview_card().rows.iter().all(|r| r.label != "Sell"));
+        app.edit.fees.intel_center_level = Some(1);
+        assert!(app.preview_card().rows.iter().any(|r| r.label == "Sell"));
+    }
+
+    #[test]
+    #[ignore = "writes images for a manual review"]
+    fn review_shots() {
+        let dir = std::path::PathBuf::from(std::env::var("RUBLENS_SHOTS").expect("RUBLENS_SHOTS"));
+        std::fs::create_dir_all(&dir).unwrap();
+        shots(&dir, None, Locale::Fr, "fr-").unwrap();
+        shots(&dir, None, Locale::En, "en-").unwrap();
+    }
+
+    /// Temporary folder owned by the test, removed at the end.
     struct TempDir(std::path::PathBuf);
     impl TempDir {
         fn new(name: &str) -> Self {
@@ -983,8 +1054,8 @@ mod tests {
         out.textures_delta.clear();
     }
 
-    /// Chaque symbole écrit dans cette fenêtre (₽, flèches, pictogrammes)
-    /// doit exister dans ses polices, sinon il s'affiche en carré vide.
+    /// Every symbol written in this window (₽, arrows, pictograms) must exist
+    /// in its fonts, otherwise it shows as an empty square.
     #[test]
     fn every_symbol_of_the_window_has_a_glyph() {
         let source = include_str!("settings_ui.rs");
@@ -996,13 +1067,13 @@ mod tests {
             .collect();
         symbols.sort_unstable();
         symbols.dedup();
-        assert!(symbols.contains(&'₽') && symbols.contains(&'↖'), "la recherche des symboles ne trouve rien : {symbols:?}");
+        assert!(symbols.contains(&'₽') && symbols.contains(&'↖'), "the symbol search finds nothing: {symbols:?}");
         let ctx = egui::Context::default();
         ctx.set_fonts(fonts());
         let mut out = ctx.run_ui(Default::default(), |ui| {
             for family in [egui::FontId::proportional(14.0), egui::FontId::monospace(14.0)] {
                 let missing: String = symbols.iter().filter(|&&c| !ui.fonts_mut(|f| f.has_glyph(&family, c))).collect();
-                assert!(missing.is_empty(), "sans glyphe pour {family:?} : {missing}");
+                assert!(missing.is_empty(), "no glyph for {family:?}: {missing}");
             }
         });
         out.textures_delta.clear();
@@ -1020,7 +1091,7 @@ mod tests {
                 frame(&ctx, &mut app, vec![]);
             }
         }
-        let (_, (w, h)) = app.preview.as_ref().expect("aperçu dessiné");
+        let (_, (w, h)) = app.preview.as_ref().expect("preview drawn");
         assert!(*w > 100 && *h > 60, "{w}x{h}");
     }
 
@@ -1053,7 +1124,7 @@ mod tests {
         };
         app.capture = Some(Slot::Quick);
         frame(&ctx, &mut app, vec![click(egui::Modifiers::NONE)]);
-        assert_eq!(app.capture, Some(Slot::Quick), "un clic seul est refusé");
+        assert_eq!(app.capture, Some(Slot::Quick), "a plain click is refused");
         assert!(app.capture_error.is_some());
         frame(&ctx, &mut app, vec![click(egui::Modifiers::CTRL)]);
         assert_eq!(app.capture, None);

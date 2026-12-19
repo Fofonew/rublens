@@ -1,16 +1,16 @@
-//! Raccourcis clavier globaux.
+//! Global keyboard shortcuts.
 //!
-//! RatScanner intercepte la souris et le clavier avec des hooks bas niveau
-//! **synchrones** : tant que le traitement n'est pas fini, l'entrée est
-//! bloquée, d'où des saccades (RatScanner #595). Ici, on utilise
-//! `RegisterHotKey` : c'est Windows qui détecte la combinaison et poste un
-//! message à notre thread. Le jeu n'attend jamais après nous.
+//! RatScanner intercepts the mouse and keyboard with **synchronous** low-level
+//! hooks: input is blocked until processing ends, which causes stutter
+//! (RatScanner #595). Here we use `RegisterHotKey`: Windows detects the
+//! combination and posts a message to our thread. The game never waits on
+//! us.
 //!
-//! Limite connue : une touche enregistrée est « consommée » (le jeu ne la
-//! reçoit plus). On choisit donc des touches que le jeu n'utilise pas, et
-//! chaque raccourci est réglable. Les combinaisons avec un bouton de souris
-//! (« Shift+MouseLeft ») sont lues par scrutation de l'état des boutons : le
-//! clic n'est ni retardé ni consommé, le jeu le reçoit normalement.
+//! Known limit: a registered key is "consumed" (the game no longer receives
+//! it). So we pick keys the game does not use, and every shortcut is
+//! configurable. Combinations with a mouse button ("Shift+MouseLeft") are read
+//! by polling the button state: the click is neither delayed nor consumed, and
+//! the game receives it normally.
 
 use crossbeam_channel::Receiver;
 use std::time::Instant;
@@ -22,16 +22,16 @@ mod win;
 #[cfg(windows)]
 pub use win::HotkeyListener;
 
-/// Un raccourci a été déclenché.
+/// A shortcut was triggered.
 #[derive(Debug, Clone)]
 pub struct HotkeyEvent<A> {
     pub action: A,
     pub hotkey: Hotkey,
-    /// Instant de réception, pour mesurer la latence de bout en bout.
+    /// Time of receipt, to measure end-to-end latency.
     pub at: Instant,
 }
 
-/// Un raccourci n'a pas pu être enregistré.
+/// A shortcut could not be registered.
 #[derive(Debug, Clone)]
 pub struct RegistrationFailure {
     pub hotkey: Hotkey,
@@ -40,11 +40,11 @@ pub struct RegistrationFailure {
 
 #[derive(Debug, thiserror::Error)]
 pub enum InputError {
-    #[error("le thread d'écoute des raccourcis n'a pas démarré")]
+    #[error("the shortcut listener thread did not start")]
     ThreadStart,
 }
 
-/// Interface commune (permet un faux écouteur dans les tests).
+/// Common interface (allows a fake listener in tests).
 pub trait HotkeySource<A> {
     fn events(&self) -> &Receiver<HotkeyEvent<A>>;
 }

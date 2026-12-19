@@ -1,15 +1,16 @@
-//! Cœur métier de Rublens.
+//! Rublens domain core.
 //!
-//! Ce crate ne dépend d'aucune API Windows ni du réseau : tout y est testable
-//! unitairement. Il contient :
-//! - le modèle de données ([`Item`], [`Trader`], [`Catalog`]) ;
-//! - les paramètres de contexte ([`GameMode`], [`Locale`]) ;
-//! - la normalisation de texte multilingue ([`text`]) ;
-//! - l'index de recherche floue utilisé pour apparier une sortie OCR à un objet ([`matcher`]) ;
-//! - le calcul des prix, frais flea et meilleure vente ([`pricing`]).
+//! This crate depends on no Windows API and no network: everything in it can
+//! be unit tested. It contains:
+//! - the data model ([`Item`], [`Trader`], [`Catalog`]);
+//! - the context parameters ([`GameMode`], [`Locale`]);
+//! - multilingual text normalization ([`text`]);
+//! - the fuzzy search index used to match OCR output to an item ([`matcher`]);
+//! - price, flea fee and best sale calculation ([`pricing`]).
 
 pub mod catalog;
 pub mod format;
+pub mod image;
 pub mod locale;
 pub mod matcher;
 pub mod model;
@@ -18,6 +19,7 @@ pub mod text;
 pub mod time;
 
 pub use catalog::{Catalog, DataOrigin};
+pub use image::RgbImage;
 pub use locale::{Locale, Script};
 pub use matcher::{Match, NameField, NameIndex, SearchOptions};
 pub use model::{FleaMarket, GameMode, Item, ItemFlags, Trader, TraderOffer};

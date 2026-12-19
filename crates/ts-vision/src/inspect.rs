@@ -1,34 +1,34 @@
-//! Fenêtres d'inspection.
+//! Inspection windows.
 //!
-//! En 1.3.5, chaque fenêtre a une barre de titre de couleur unie, avec une
-//! loupe, le nom complet de l'objet, puis un bouton de fermeture rouge sombre
-//! (croix blanche) à droite. Plusieurs fenêtres peuvent être ouvertes et
-//! empilées en cascade : on les renvoie toutes.
+//! In 1.3.5, each window has a solid-color title bar, with a magnifier, the
+//! full item name, then a dark red close button (white cross) on the right.
+//! Several windows can be open and stacked in a cascade: we return all of
+//! them.
 //!
-//! Méthode :
-//! 1. on repère les boutons rouges (rares à l'écran), on vérifie qu'ils sont
-//!    posés sur une barre de titre et on mesure cette barre ;
-//! 2. pour les fenêtres dont le bouton est hors champ (coupé par le bord de la
-//!    capture), on repère le début de la barre de titre et la loupe blanche
-//!    qui précède le nom.
+//! Method:
+//! 1. we locate the red buttons (rare on screen), check that they sit on a
+//!    title bar, and measure that bar;
+//! 2. for windows whose button is out of frame (cut by the capture edge), we
+//!    locate the start of the title bar and the white magnifier before the
+//!    name.
 
 use crate::theme::UiTheme;
 use serde::Serialize;
 use ts_capture::Frame;
 use ts_platform::Rect;
 
-/// Fenêtre d'inspection trouvée.
+/// Inspection window found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct InspectWindow {
-    /// Barre de titre (partie visible ; ~20 px de haut en 1080p).
+    /// Title bar (visible part; ~20 px high in 1080p).
     pub title_bar: Rect,
-    /// Bouton de fermeture, s'il est visible.
+    /// Close button, if visible.
     pub close_button: Option<Rect>,
-    /// Zone du nom de l'objet : entre la loupe et le bouton.
+    /// Item name area: between the magnifier and the button.
     pub title_text: Rect,
 }
 
-/// Cherche toutes les fenêtres d'inspection visibles, de haut en bas.
+/// Looks for all visible inspection windows, from top to bottom.
 pub fn find_inspect_windows(frame: &Frame, scale: f32, theme: &UiTheme) -> Vec<InspectWindow> {
     let scale = scale.max(0.5);
     let (w, h) = (frame.width, frame.height);
@@ -44,7 +44,7 @@ pub fn find_inspect_windows(frame: &Frame, scale: f32, theme: &UiTheme) -> Vec<I
             if visited[idx] || !theme.is_close_red(frame.rgb(x, y)) {
                 continue;
             }
-            // Remplissage (4-connexité) de la tache rouge.
+            // Flood fill (4-connectivity) of the red blob.
             let (mut l, mut t, mut r, mut b, mut n) = (x, y, x, y, 0u32);
             visited[idx] = true;
             stack.push((x, y));
@@ -64,7 +64,7 @@ pub fn find_inspect_windows(frame: &Frame, scale: f32, theme: &UiTheme) -> Vec<I
             }
             let (bw, bh) = (r - l + 1, b - t + 1);
             let squareish = bw * 10 >= bh * 6 && bh * 10 >= bw * 6;
-            // La croix blanche occupe une partie du bouton : remplissage partiel.
+            // The white cross covers part of the button: partial fill.
             let filled = n * 10 >= bw * bh * 4;
             if (min_btn..=max_btn).contains(&bw)
                 && (min_btn..=max_btn).contains(&bh)
@@ -81,8 +81,8 @@ pub fn find_inspect_windows(frame: &Frame, scale: f32, theme: &UiTheme) -> Vec<I
     out
 }
 
-/// Fenêtres repérées par le début de leur barre de titre et leur loupe, si
-/// elles n'ont pas déjà été trouvées par leur bouton.
+/// Windows located by the start of their title bar and their magnifier, if
+/// they were not already found by their button.
 fn find_by_magnifier(frame: &Frame, theme: &UiTheme, scale: f32, out: &mut Vec<InspectWindow>) {
     let is_bar = |x: i32, y: i32| {
         x >= 0 && y >= 0 && (x as u32) < frame.width && (y as u32) < frame.height && theme.is_title_bar(frame.rgb(x as u32, y as u32))
@@ -101,7 +101,7 @@ fn find_by_magnifier(frame: &Frame, theme: &UiTheme, scale: f32, out: &mut Vec<I
             while x < w && is_bar(x, y) {
                 x += 1;
             }
-            // Ligne du haut de la barre, assez longue, avec un vrai bord gauche.
+            // Top row of the bar, long enough, with a real left edge.
             if x - x0 < min_run || x0 == 0 || is_bar(x0 + 3, y - 1) {
                 continue;
             }
@@ -114,7 +114,7 @@ fn find_by_magnifier(frame: &Frame, theme: &UiTheme, scale: f32, out: &mut Vec<I
             if bar_h < 16.0 * scale || bar_h > 23.0 * scale {
                 continue;
             }
-            // Loupe : pixels clairs juste après le début de la barre.
+            // Magnifier: bright pixels just after the start of the bar.
             let (mx0, mx1) = (x0 + (8.0 * scale) as i32, x0 + (24.0 * scale) as i32);
             let bright = (y..=bottom)
                 .flat_map(|yy| (mx0..mx1).map(move |xx| (xx, yy)))
@@ -134,13 +134,13 @@ fn find_by_magnifier(frame: &Frame, theme: &UiTheme, scale: f32, out: &mut Vec<I
     }
 }
 
-/// Mesure la barre de titre autour d'un bouton (coordonnées locales) et
-/// renvoie la fenêtre en coordonnées du bureau virtuel.
+/// Measures the title bar around a button (local coordinates) and returns
+/// the window in virtual desktop coordinates.
 fn measure_bar(frame: &Frame, theme: &UiTheme, scale: f32, btn: Rect) -> Option<InspectWindow> {
     let is_bar = |x: i32, y: i32| {
         x >= 0 && y >= 0 && (x as u32) < frame.width && (y as u32) < frame.height && theme.is_title_bar(frame.rgb(x as u32, y as u32))
     };
-    // Colonne de référence juste à gauche du bouton.
+    // Reference column just left of the button.
     let probe_x = btn.left - (3.0 * scale).max(2.0) as i32;
     let mid_y = (btn.top + btn.bottom) / 2;
     if !is_bar(probe_x, mid_y) {
@@ -158,8 +158,8 @@ fn measure_bar(frame: &Frame, theme: &UiTheme, scale: f32, btn: Rect) -> Option<
     if bar_h < 16.0 * scale || bar_h > 23.0 * scale {
         return None;
     }
-    // Bords gauche et droit, sur la ligne juste sous le haut de la barre
-    // (au-dessus du texte).
+    // Left and right edges, on the row just below the top of the bar
+    // (above the text).
     let row = top + 1;
     let mut left = probe_x;
     while is_bar(left - 1, row) {
@@ -176,8 +176,8 @@ fn measure_bar(frame: &Frame, theme: &UiTheme, scale: f32, btn: Rect) -> Option<
     let oy = frame.origin.y;
     let abs = |r: Rect| Rect::new(r.left + ox, r.top + oy, r.right + ox, r.bottom + oy);
     let title_bar = Rect::new(left, top, right, bottom + 1);
-    // Le texte commence après la loupe (~26 px en 1080p), sauf si la fenêtre
-    // déborde à gauche de l'image (loupe hors champ).
+    // The text starts after the magnifier (~26 px in 1080p), unless the
+    // window overflows the left of the image (magnifier out of frame).
     let text_left = if left == 0 { 0 } else { left + (26.0 * scale) as i32 };
     let title_text = Rect::new(text_left, top, btn.left - (4.0 * scale) as i32, bottom + 1);
     Some(InspectWindow { title_bar: abs(title_bar), close_button: Some(abs(btn)), title_text: abs(title_text) })

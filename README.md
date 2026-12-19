@@ -1,117 +1,130 @@
 # Rublens
 
-Prix des objets d'Escape from Tarkov en overlay, pour Windows (jeu en version 1.3.5).
+Escape from Tarkov item prices in an overlay, for Windows (game version 1.3.5).
 
-<p align="center"><img src="docs/img/in-game.jpg" alt="Carte de prix à côté de l'infobulle d'un objet dans le stash" width="820"></p>
+<p align="center"><img src="docs/img/in-game.jpg" alt="Price card next to the tooltip of an item in the stash" width="820"></p>
 
-Survolez un objet : une carte affiche son prix flea récent, sa moyenne sur 24 h, le meilleur marchand et l'endroit où le vendre. La carte s'affiche à côté de l'objet, sans prendre le focus du jeu.
+Hover an item: a card shows its recent flea price, its 24 h average, the best trader and where to sell it. The card shows up next to the item and never takes the focus from the game.
 
-## Fonctionnalités
+## Features
 
-### Trois façons de lire un objet
+### Three ways to read an item
 
-- **Scan automatique.** Le curseur s'arrête sur un objet, la carte apparaît. Elle disparaît quand le curseur s'en va. Seules les lectures sûres s'affichent.
-- **Shift+clic.** Lit le nom court imprimé sur l'icône, sans attendre l'infobulle. Le clic passe normalement au jeu.
-- **F4 / Shift+F4.** Lit l'infobulle ou la fenêtre d'inspection ouverte. Sur une fenêtre d'inspection, la carte se colle en haut, du côté où il reste de la place.
+- **Automatic scan.** The cursor rests on an item and the card appears. It goes away when the cursor leaves. Only sure reads are shown.
+- **Shift+click.** Reads the short name printed on the icon, without waiting for the tooltip. The click still reaches the game.
+- **F4 / Shift+F4.** Reads the tooltip or the open inspect window. On an inspect window, the card sticks to the top, on the side with room left.
+- **Inspect windows.** When an inspect window opens, its card shows next to it by itself, and stays until the window closes.
 
-Une fois affichée, la carte ne bouge plus tant que vous restez sur l'objet, même quand l'infobulle du jeu apparaît.
+Once shown, the card stays still while you stay on the item, even when the game's tooltip appears.
 
-### Flea ou marchand
+### Doubtful names
+
+Some short names are shared by several items ("Bandage", "M62", "Docs"), and the text recognition sometimes misreads a letter. Rublens then compares the item's icon with the reference icons of the candidates and keeps the one that clearly matches. On 38 stash screenshots, the icons settled 59 of these reads. When the icons do not settle it, or when the name cannot be read at all, the card waits for the game's tooltip. A thin bar along the bottom of the item shows that the read is in progress.
+
+Reference icons come from tarkov.dev, only for the candidates of a doubtful read, a few kilobytes each. They are kept on disk.
+
+### Flea or trader
 
 <p align="center">
-  <img src="docs/img/card-flea.png" alt="Carte conseillant le flea" width="380">
-  <img src="docs/img/card-trader.png" alt="Carte conseillant le marchand" width="360">
+  <img src="docs/img/card-flea.png" alt="Card advising the flea market" width="380">
+  <img src="docs/img/card-trader.png" alt="Card advising a trader" width="360">
 </p>
 
-La première ligne de la carte dit où vendre. Le calcul déduit la taxe du flea, avec la formule du jeu et les taux de l'API.
+The first row of the card says where to sell. The flea fee is deducted, with the game's formula and the rates from the API.
 
-- Le flea est conseillé s'il rapporte au moins 10 % de plus que le meilleur marchand, taxe déduite. Le seuil se règle, ainsi qu'un gain minimum en roubles.
-- Sinon, la carte conseille le marchand et donne l'écart.
-- La taxe tient compte du niveau du centre de renseignement et de la compétence « gestion de la planque ».
+- The flea is advised when it pays at least 10 % more than the best trader, fee deducted. The threshold can be changed, as well as a minimum gain in roubles.
+- Otherwise the card advises the trader and shows the gap.
+- The fee takes the Intelligence Center level and the Hideout management skill into account.
 
-Exemple : la LEDX se vend 563 333 ₽ au flea. La taxe de 85 220 ₽ laisse 478 113 ₽, moins que les 494 700 ₽ de Therapist. La carte conseille donc Therapist.
+The advice stays off until you set your Intelligence Center level, since the fee depends on it. A banner at the top of the settings leads to that setting.
 
-### Carte ou panneau fixe
+Example: LEDX sells for 563,333 ₽ on the flea. The 85,220 ₽ fee leaves 478,113 ₽, less than the 494,700 ₽ paid by Therapist. The card advises Therapist.
 
-<p align="center"><img src="docs/img/settings-display.png" alt="Onglet Affichage des réglages, mode panneau fixe" width="760"></p>
+### Card or fixed panel
 
-La carte s'affiche à côté de l'objet par défaut. En mode panneau, les prix s'affichent toujours au même endroit de l'écran. Pour placer le panneau, faites-le glisser sur le plan des réglages, ou directement en jeu une fois déverrouillé. Verrouillé, il laisse passer les clics.
+<p align="center"><img src="docs/img/settings-display.png" alt="Display tab of the settings, fixed panel mode" width="760"></p>
 
-### Réglages
+By default, the card shows up next to the item. In panel mode, prices always show at the same place on the screen. To place the panel, drag it on the map in the settings, or directly in game once unlocked. When locked, clicks go through it.
 
-<p align="center"><img src="docs/img/settings-scan.png" alt="Onglet Scan des réglages" width="760"></p>
+### PvP and PvE
 
-<p align="center"><img src="docs/img/settings-content.png" alt="Onglet Contenu des réglages : seuil flea et taxe" width="760"></p>
+Prices follow the mode you pick in the game's main menu. Rublens reads it from the game's own log files, like TarkovMonitor. You can still switch by hand with Ctrl+Alt+P or from the ₽ icon. A manual switch holds until you pick a mode in the game again.
 
-Chaque modification s'applique tout de suite, sans redémarrer. L'aperçu montre la carte à sa taille réelle sur votre écran de jeu.
+### Settings
 
-| Onglet | Contenu |
+<p align="center"><img src="docs/img/settings-scan.png" alt="Scan tab of the settings" width="760"></p>
+
+<p align="center"><img src="docs/img/settings-content.png" alt="Content tab of the settings: flea threshold and fee" width="760"></p>
+
+Every change applies at once, without a restart. The preview shows the card at its real size on your game screen.
+
+| Tab | Content |
 |---|---|
-| Scan | lecture rapide, scan automatique et son délai, raccourcis |
-| Affichage | carte ou panneau, côté, écart, durée, position du panneau |
-| Apparence | taille, opacité, police, espacement |
-| Contenu | lignes affichées, seuil flea ou marchand, taxe flea |
-| Général | mode PvP ou PvE, langues, actualisation des prix, mises à jour |
+| Scan | quick read, automatic scan (sources, delay, icons, loading bar, inspect windows), shortcuts |
+| Display | card or panel, side, gap, duration, panel position |
+| Look | size, opacity, font, spacing |
+| Content | rows shown, flea or trader threshold, flea fee |
+| General | PvP or PvE, languages, price refresh, updates |
 
-La langue du jeu, la résolution et l'échelle de l'interface sont détectées automatiquement. Les textes de l'application existent en français et en anglais.
+The game language, the resolution and the interface scale are detected automatically. The interface is available in English and French. A new language is one file in [apps/rublens/locales](apps/rublens/locales).
 
 ## Installation
 
-1. Téléchargez `rublens.exe` depuis la page [Releases](https://github.com/Fofonew/rublens/releases/latest).
-2. Mettez le jeu en **Fenêtré sans bordure**.
-3. Lancez `rublens.exe`. Une carte « prêt » s'affiche, puis l'application se range dans la zone de notification, sous l'icône ₽.
+1. Download `rublens.exe` from the [Releases](https://github.com/Fofonew/rublens/releases/latest) page.
+2. Set the game to **Borderless windowed**.
+3. Run `rublens.exe`. A "ready" card shows up, then the app goes to the notification area, under the ₽ icon.
 
-Aucune installation n'est nécessaire. Pour une version portable, déposez un fichier `portable.flag` à côté de l'exécutable : réglages et cache iront dans un dossier `data\` à côté de lui.
+Nothing needs to be installed. For a portable copy, put a `portable.flag` file next to the executable: settings and cache then go to a `data\` folder next to it.
 
-## Utilisation
+## Usage
 
-| Action | Par défaut |
+| Action | Default |
 |---|---|
-| Lecture rapide (nom court de l'icône) | Shift+clic |
-| Activer ou couper le scan automatique | Ctrl+Alt+A |
-| Objet survolé (infobulle) | F4 |
-| Fenêtre d'inspection | Shift+F4 |
-| Basculer PvP / PvE | Ctrl+Alt+P |
-| Ouvrir les réglages | double-clic sur l'icône ₽ |
+| Quick read (short name on the icon) | Shift+click |
+| Turn the automatic scan on or off | Ctrl+Alt+A |
+| Hovered item (tooltip) | F4 |
+| Inspect window | Shift+F4 |
+| Switch PvP / PvE | Ctrl+Alt+P |
+| Open the settings | double-click on the ₽ icon |
 
-Les raccourcis ne sont actifs que lorsque le jeu est au premier plan. Le clic droit sur l'icône ₽ donne accès au mode, au scan automatique, au panneau, aux réglages, à l'actualisation des prix et aux journaux.
+Shortcuts only work while the game is in the foreground. A right click on the ₽ icon gives the mode, the automatic scan, the panel, the settings, the price refresh and the logs.
 
-## Mises à jour
+## Updates
 
-L'application vérifie les nouvelles versions au démarrage, puis toutes les 12 h. Une mise à jour disponible apparaît en haut du menu de l'icône ₽. Rien ne s'installe sans votre clic. Le fichier téléchargé est vérifié (taille, empreinte SHA-256) avant de remplacer l'ancien, puis l'application redémarre.
+The app looks for a new version at start, then every 12 h. An available update shows at the top of the ₽ icon menu. Nothing is installed without your click. The downloaded file is checked (size, SHA-256) before it replaces the old one, then the app restarts.
 
-## Données et vie privée
+## Data and privacy
 
-- Les prix viennent de [tarkov.dev](https://tarkov.dev). Ils sont gardés en cache et restent disponibles hors ligne.
-- Aucun compte n'est demandé. Aucune donnée personnelle n'est envoyée.
-- L'application lit seulement l'image de la fenêtre du jeu, au moment d'un scan. Elle ne lit pas la mémoire du jeu, n'y injecte rien et ne simule aucune touche.
-- Les captures ne sont pas enregistrées.
+- Prices and reference icons come from [tarkov.dev](https://tarkov.dev). They are cached and stay available offline.
+- No account is needed. No personal data is sent.
+- The app only reads the image of the game window, at the time of a scan, and the game's log files to know the mode. It does not read the game's memory, injects nothing and never simulates a key.
+- Screen captures are not saved. The card is left out of screen captures, so that a read never sees it over the game's text. Untick "Hide the card from captures" to see it in your screenshots and streams.
 
-## Ressources
+## Resources
 
 | | |
 |---|---|
-| Exécutable | un seul fichier de 9 Mo |
-| Mémoire en jeu | environ 45 Mo de mémoire privée |
-| Lecture d'un objet | environ 20 ms, capture comprise |
+| Executable | one file of about 9 MB |
+| Memory in game | about 45 MB of private memory |
+| Reading an item | about 20 ms, capture included |
 
-L'overlay est dessiné en natif (Direct2D), sans navigateur embarqué. La fenêtre de réglages tourne dans un processus à part, fermé avec elle.
+The overlay is drawn natively (Direct2D), without an embedded browser. The settings window runs in a separate process, closed with it.
 
-## Fichiers
+## Files
 
-- Réglages : `%APPDATA%\Rublens\config\config.toml`. Le fichier est commenté et relu dès que vous l'enregistrez.
-- Journal : `%LOCALAPPDATA%\Rublens\data\logs\rublens.log`.
+- Settings: `%APPDATA%\Rublens\config\config.toml`. The file is read again as soon as you save it.
+- Log: `%LOCALAPPDATA%\Rublens\data\logs\rublens.log`.
 
 ```sh
-rublens --check      # diagnostic sans rien afficher : jeu, langue, données, raccourcis
-rublens --settings   # fenêtre de réglages
-rublens --console    # journal aussi dans la console
+rublens --check      # diagnostics without any window: game, language, data, shortcuts
+rublens --settings   # settings window
+rublens --console    # log in the console too
 ```
 
-## Développement
+## Development
 
-Le code est en Rust. La compilation, les outils de mesure, la CI et la publication sont décrits dans [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md). L'étude des technologies et la feuille de route sont dans [PLAN.md](PLAN.md).
+The code is in Rust. Building, measuring tools, CI and releases are described in [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md). The technology study and the roadmap are in [PLAN.md](PLAN.md).
 
-Inspiré de [RatScanner](https://github.com/RatScanner/RatScanner). Données de prix : [tarkov.dev](https://tarkov.dev). Licence [MIT](LICENSE).
+Inspired by [RatScanner](https://github.com/RatScanner/RatScanner). Price data: [tarkov.dev](https://tarkov.dev). [MIT](LICENSE) license.
 
-Rublens est un outil indépendant, sans lien avec Battlestate Games.
+Rublens is an independent tool, not affiliated with Battlestate Games.

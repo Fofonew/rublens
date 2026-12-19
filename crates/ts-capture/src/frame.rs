@@ -1,15 +1,15 @@
-//! Image capturée.
+//! Captured image.
 
 use std::io::{BufReader, BufWriter, Write};
 use std::path::Path;
 use ts_platform::{Point, Rect};
 
-/// Image BGRA 8 bits, lignes contiguës, de haut en bas.
+/// 8-bit BGRA image, contiguous rows, top to bottom.
 #[derive(Clone)]
 pub struct Frame {
     pub width: u32,
     pub height: u32,
-    /// Position du pixel (0, 0) sur le bureau virtuel.
+    /// Position of pixel (0, 0) on the virtual desktop.
     pub origin: Point,
     pub bgra: Vec<u8>,
 }
@@ -21,7 +21,7 @@ impl std::fmt::Debug for Frame {
 }
 
 impl Frame {
-    /// Rectangle couvert sur le bureau virtuel.
+    /// Rectangle covered on the virtual desktop.
     pub fn rect(&self) -> Rect {
         Rect::from_xywh(self.origin.x, self.origin.y, self.width, self.height)
     }
@@ -34,21 +34,21 @@ impl Frame {
         self.bgra.get(i..i + 4).map(|p| [p[0], p[1], p[2], p[3]])
     }
 
-    /// Composantes (R, G, B) du pixel en coordonnées **locales**, sans contrôle
-    /// de bornes autre que celui de la tranche (pour les boucles de détection).
+    /// (R, G, B) components of the pixel in **local** coordinates, with no bounds
+    /// check other than the slice one (for detection loops).
     #[inline]
     pub fn rgb(&self, x: u32, y: u32) -> [u8; 3] {
         let i = ((y * self.width + x) * 4) as usize;
         [self.bgra[i + 2], self.bgra[i + 1], self.bgra[i]]
     }
 
-    /// Convertit un rectangle du bureau virtuel en rectangle local, rogné à l'image.
+    /// Converts a virtual desktop rectangle into a local rectangle, clipped to the image.
     pub fn to_local(&self, r: Rect) -> Option<Rect> {
         let local = Rect::new(r.left - self.origin.x, r.top - self.origin.y, r.right - self.origin.x, r.bottom - self.origin.y);
         local.intersect(&Rect::from_xywh(0, 0, self.width, self.height))
     }
 
-    /// Sous-image (coordonnées du bureau virtuel), rognée à l'image.
+    /// Sub-image (virtual desktop coordinates), clipped to the image.
     pub fn crop(&self, r: Rect) -> Option<Frame> {
         let l = self.to_local(r)?;
         let (w, h) = (l.width(), l.height());
@@ -60,12 +60,12 @@ impl Frame {
         Some(Frame { width: w, height: h, origin: Point::new(self.origin.x + l.left, self.origin.y + l.top), bgra })
     }
 
-    /// Lit un PNG (gris, RGB ou RGBA ; 8 ou 16 bits), placé à `origin`.
+    /// Reads a PNG (grey, RGB or RGBA; 8 or 16 bits), placed at `origin`.
     pub fn load_png(path: &Path, origin: Point) -> std::io::Result<Frame> {
         let mut dec = png::Decoder::new(BufReader::new(std::fs::File::open(path)?));
         dec.set_transformations(png::Transformations::normalize_to_color8());
         let mut reader = dec.read_info().map_err(std::io::Error::other)?;
-        let size = reader.output_buffer_size().ok_or_else(|| std::io::Error::other("image trop grande"))?;
+        let size = reader.output_buffer_size().ok_or_else(|| std::io::Error::other("image too large"))?;
         let mut buf = vec![0; size];
         let info = reader.next_frame(&mut buf).map_err(std::io::Error::other)?;
         let (w, h) = (info.width, info.height);
@@ -74,7 +74,7 @@ impl Frame {
             png::ColorType::GrayscaleAlpha => 2,
             png::ColorType::Rgb => 3,
             png::ColorType::Rgba => 4,
-            png::ColorType::Indexed => return Err(std::io::Error::other("palette non développée")),
+            png::ColorType::Indexed => return Err(std::io::Error::other("palette not expanded")),
         };
         let mut bgra = Vec::with_capacity((w * h * 4) as usize);
         for y in 0..h as usize {
@@ -87,7 +87,7 @@ impl Frame {
         Ok(Frame { width: w, height: h, origin, bgra })
     }
 
-    /// Conversion en RGBA (pour l'export PNG ou les bibliothèques d'image).
+    /// Conversion to RGBA (for PNG export or image libraries).
     pub fn to_rgba(&self) -> Vec<u8> {
         let mut out = self.bgra.clone();
         for px in out.as_chunks_mut::<4>().0 {
@@ -96,7 +96,7 @@ impl Frame {
         out
     }
 
-    /// Enregistre l'image en PNG.
+    /// Saves the image as PNG.
     pub fn save_png(&self, path: &Path) -> std::io::Result<()> {
         let file = std::fs::File::create(path)?;
         let mut w = BufWriter::new(file);
@@ -135,7 +135,7 @@ mod tests {
 
     #[test]
     fn crop_in_desktop_coordinates() {
-        // 3×2, valeur = indice du pixel.
+        // 3×2, value = pixel index.
         let bgra = (0..6u8).flat_map(|i| [i, i, i, 255]).collect();
         let f = Frame { width: 3, height: 2, origin: Point::new(100, 50), bgra };
         let c = f.crop(Rect::new(101, 50, 200, 51)).unwrap();

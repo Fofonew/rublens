@@ -1,6 +1,6 @@
 [package]
 name = "ts-ocr"
-description = "Lecture de texte (OCR) : préparation des images et moteurs interchangeables (Windows.Media.Ocr d'abord)."
+description = "Text reading (OCR): image preparation and swappable engines (Windows.Media.Ocr first)."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

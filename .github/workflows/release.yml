@@ -1,13 +1,13 @@
 name: Release
 
-# Build de Rublens pour Windows.
-# - Tag `v*` (ex. `git tag v0.2.0 && git push --tags`, version identique à Cargo.toml) : tests, build,
-#   puis release GitHub avec `rublens.exe` et `latest.json`, que l'application lit pour proposer
-#   la mise à jour (taille et empreinte SHA-256 vérifiées avant de l'installer).
-# - Lancement manuel (onglet Actions) : build seul, binaires en artefacts du workflow.
+# Rublens build for Windows.
+# - Tag `v*` (e.g. `git tag v0.2.0 && git push --tags`, same version as Cargo.toml): tests, build,
+#   then a GitHub release with `rublens.exe` and `latest.json`, which the application reads to offer
+#   the update (size and SHA-256 hash checked before installing it).
+# - Manual run (Actions tab): build only, binaries as workflow artifacts.
 #
-# La release paraît dans ce dépôt (public) : l'application y lit latest.json. Runner GitHub, gratuit pour
-# un dépôt public.
+# The release is published in this (public) repository: the application reads latest.json there.
+# GitHub runner, free for a public repository.
 
 on:
   push:
@@ -34,19 +34,19 @@ jobs:
         with:
           key: release
 
-      - name: Le tag correspond à la version
+      - name: Tag matches the version
         if: startsWith(github.ref, 'refs/tags/v')
         shell: bash
         run: |
           v=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
           if [ "v$v" != "$GITHUB_REF_NAME" ]; then
-            echo "::error::le tag $GITHUB_REF_NAME ne correspond pas à la version $v de Cargo.toml"
+            echo "::error::tag $GITHUB_REF_NAME does not match version $v in Cargo.toml"
             exit 1
           fi
 
-      # Prix embarqués à jour (repli hors ligne au premier lancement). En cas d'échec réseau,
-      # le snapshot du dépôt est gardé.
-      - name: Snapshot des prix
+      # Up-to-date embedded prices (offline fallback at first launch). If the network fails,
+      # the snapshot from the repository is kept.
+      - name: Price snapshot
         continue-on-error: true
         run: cargo run -p ts-bench --release -- snapshot
 
@@ -54,7 +54,7 @@ jobs:
 
       - run: cargo build --release -p rublens
 
-      - name: Exécutable et manifeste
+      - name: Executable and manifest
         shell: powershell
         run: |
           $ErrorActionPreference = 'Stop'
@@ -78,14 +78,14 @@ jobs:
           [System.IO.File]::WriteAllText("$PWD/dist/latest.json", $json, (New-Object System.Text.UTF8Encoding $false))
           Get-Content dist/latest.json
 
-      - name: Artefacts du workflow
+      - name: Workflow artifacts
         uses: actions/upload-artifact@v4
         with:
           name: rublens-windows-x64
           path: dist/*
           if-no-files-found: error
 
-      - name: Release GitHub
+      - name: GitHub release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
@@ -95,7 +95,7 @@ jobs:
           name: Rublens ${{ github.ref_name }}
           files: dist/*
           body: |
-            `rublens.exe` : un seul fichier, sans installation. Jeu en « Fenêtré sans bordure ».
+            `rublens.exe`: a single file, nothing to install. Set the game to "Borderless windowed".
 
-            L'exécutable n'est pas signé : SmartScreen → « Informations complémentaires » → « Exécuter quand même ».
-            Les versions installées proposent la mise à jour depuis le menu de l'icône ₽.
+            The executable is not signed: SmartScreen → "More info" → "Run anyway".
+            Installed copies offer the update from the ₽ icon menu.

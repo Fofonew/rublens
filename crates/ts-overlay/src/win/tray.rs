@@ -1,4 +1,4 @@
-//! Icône de notification et son menu.
+//! Notification icon and its menu.
 
 use super::WM_TRAY;
 use super::render::Renderer;
@@ -53,7 +53,7 @@ impl Tray {
         self.menu = menu;
     }
 
-    /// Après un redémarrage d'Explorer.
+    /// After an Explorer restart.
     pub(crate) fn readd(&mut self) {
         unsafe {
             let _ = Shell_NotifyIconW(NIM_ADD, &self.data);
@@ -77,7 +77,7 @@ fn set_tip(data: &mut NOTIFYICONDATAW, tip: &str) {
     }
 }
 
-/// Ouvre le menu au curseur ; renvoie l'identifiant choisi.
+/// Opens the menu at the cursor; returns the chosen id.
 pub(crate) fn popup(hwnd: HWND, menu: &TrayMenu) -> Option<u32> {
     unsafe {
         let hmenu = CreatePopupMenu().ok()?;
@@ -98,8 +98,8 @@ pub(crate) fn popup(hwnd: HWND, menu: &TrayMenu) -> Option<u32> {
         }
         let mut p = POINT::default();
         let _ = GetCursorPos(&mut p);
-        // Sans cela, le menu ne se ferme pas quand on clique ailleurs
-        // (comportement documenté de TrackPopupMenu).
+        // Without this, the menu does not close on a click elsewhere
+        // (documented behavior of TrackPopupMenu).
         let _ = SetForegroundWindow(hwnd);
         let chosen = TrackPopupMenu(hmenu, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_NONOTIFY, p.x, p.y, None, hwnd, None);
         let _ = PostMessageW(Some(hwnd), WM_NULL, WPARAM(0), LPARAM(0));
@@ -108,10 +108,10 @@ pub(crate) fn popup(hwnd: HWND, menu: &TrayMenu) -> Option<u32> {
     }
 }
 
-/// Icône dessinée à la volée (aucune ressource à embarquer).
+/// Icon drawn on the fly (no resource to embed).
 fn make_icon(renderer: &mut Renderer, style: &Style, size: u32) -> Result<HICON> {
     let surface = renderer.render_icon(size, style)?;
-    // Les icônes attendent un alpha non prémultiplié.
+    // Icons expect non-premultiplied alpha.
     let mut pixels = surface.pixels_mut().to_vec();
     for px in pixels.as_chunks_mut::<4>().0 {
         let a = u32::from(px[3]);
@@ -132,7 +132,7 @@ fn make_icon(renderer: &mut Renderer, style: &Style, size: u32) -> Result<HICON>
     }
 }
 
-/// DIB 32 bits autonome (non sélectionnée dans un DC) remplie avec `pixels`.
+/// Standalone 32-bit DIB (not selected into a DC) filled with `pixels`.
 unsafe fn dib(size: u32, pixels: &[u8]) -> Result<HBITMAP> {
     let info = BITMAPINFO {
         bmiHeader: BITMAPINFOHEADER {
@@ -149,7 +149,7 @@ unsafe fn dib(size: u32, pixels: &[u8]) -> Result<HBITMAP> {
     let mut bits = std::ptr::null_mut();
     let bitmap = unsafe { CreateDIBSection(None, &info, DIB_RGB_COLORS, &mut bits, None, 0)? };
     let len = (size * size * 4) as usize;
-    // SAFETY : la DIB fait exactement size × size × 4 octets.
+    // SAFETY: the DIB is exactly size × size × 4 bytes.
     unsafe { std::ptr::copy_nonoverlapping(pixels.as_ptr(), bits.cast::<u8>(), len.min(pixels.len())) };
     Ok(bitmap)
 }

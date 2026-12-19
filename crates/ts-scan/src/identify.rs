@@ -1,51 +1,51 @@
-//! Texte lu → objet du catalogue.
+//! Read text → catalogue item.
 //!
-//! Le vocabulaire est fermé : on n'a pas besoin d'un OCR parfait, seulement
-//! d'un appariement flou suivi d'une politique de confiance. En cas de doute
-//! (score faible, deux noms différents trop proches, titre coupé), le résultat
-//! est marqué incertain et les autres candidats sont conservés.
+//! The vocabulary is closed: a perfect OCR is not needed, only a fuzzy match
+//! followed by a confidence policy. In case of doubt (low score, two different
+//! names too close, cut title), the result is marked uncertain and the other
+//! candidates are kept.
 
 use ts_core::matcher::FieldFilter;
 use ts_core::text::normalize;
 use ts_core::{Catalog, Match, SearchOptions};
 
-/// Seuils de décision.
+/// Decision thresholds.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MatchPolicy {
-    /// En dessous, aucun objet n'est proposé.
+    /// Below this, no item is offered.
     pub min_score: f32,
-    /// À partir de ce score, et avec assez d'écart avec le suivant, le
-    /// résultat est sûr.
+    /// From this score, with enough lead over the next one, the result is
+    /// sure.
     pub confident_score: f32,
-    /// Écart minimal avec le premier candidat portant un autre nom.
+    /// Minimum lead over the first candidate with another name.
     pub min_margin: f32,
-    /// Nombre d'autres candidats conservés pour l'affichage.
+    /// Number of other candidates kept for display.
     pub alternatives: usize,
 }
 
 impl Default for MatchPolicy {
-    /// Mesuré sur 34 zones réelles : les bonnes lectures ont un score ≥ 0,86,
-    /// la seule erreur (titre coupé) 0,54.
+    /// Measured on 34 real regions: good reads score ≥ 0.86, the only error
+    /// (cut title) 0.54.
     fn default() -> Self {
         MatchPolicy { min_score: 0.5, confident_score: 0.8, min_margin: 0.05, alternatives: 3 }
     }
 }
 
-/// Niveau de confiance d'une identification.
+/// Confidence level of an identification.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Confidence {
     High,
     Low,
 }
 
-/// Raison d'un doute.
+/// Reason for a doubt.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Doubt {
-    /// Score sous [`MatchPolicy::confident_score`].
+    /// Score below [`MatchPolicy::confident_score`].
     LowScore,
-    /// Un autre objet, de nom différent, a un score presque égal.
+    /// Another item, with a different name, has an almost equal score.
     Ambiguous,
-    /// Le texte touche le bord de la capture : le nom est peut-être tronqué.
+    /// The text touches the edge of the capture: the name may be truncated.
     Clipped,
 }
 
@@ -55,12 +55,12 @@ pub struct Identification {
     pub score: f32,
     pub confidence: Confidence,
     pub doubt: Option<Doubt>,
-    /// Autres candidats (noms différents du premier), du plus probable au
-    /// moins probable.
+    /// Other candidates (names different from the first one), from most to
+    /// least likely.
     pub alternatives: Vec<Match>,
 }
 
-/// Identifie l'objet dont le nom complet a été lu.
+/// Identifies the item whose full name was read.
 pub fn identify(catalog: &Catalog, text: &str, clipped: bool, policy: &MatchPolicy) -> Option<Identification> {
     if text.trim().is_empty() {
         return None;
@@ -75,8 +75,8 @@ pub fn identify(catalog: &Catalog, text: &str, clipped: bool, policy: &MatchPoli
     let best = found.next()?;
     let best_name = normalized_name(catalog, best.item_index);
 
-    // Les homonymes exacts (même nom affiché) ne sont pas une ambiguïté de
-    // lecture : on ne garde comme alternatives que des noms différents.
+    // Exact homonyms (same displayed name) are not a reading ambiguity: only
+    // different names are kept as alternatives.
     let alternatives: Vec<Match> =
         found.filter(|m| normalized_name(catalog, m.item_index) != best_name).take(policy.alternatives).collect();
 
@@ -85,8 +85,8 @@ pub fn identify(catalog: &Catalog, text: &str, clipped: bool, policy: &MatchPoli
     } else if alternatives.first().is_some_and(|m| best.score - m.score < policy.min_margin) {
         Some(Doubt::Ambiguous)
     } else if clipped && (best.score < policy.confident_score + 0.1 || is_fragment(text, &best_name)) {
-        // Titre au bord de l'image : douteux seulement si la lecture est
-        // imparfaite ou nettement plus courte que le nom trouvé.
+        // Title at the edge of the image: doubtful only if the read is
+        // imperfect or clearly shorter than the name found.
         Some(Doubt::Clipped)
     } else {
         None
@@ -95,15 +95,15 @@ pub fn identify(catalog: &Catalog, text: &str, clipped: bool, policy: &MatchPoli
     Some(Identification { item_index: best.item_index, score: best.score, confidence, doubt, alternatives })
 }
 
-/// Bonus de classement d'un candidat dont la taille correspond à l'objet vu.
+/// Ranking bonus for a candidate whose size matches the item seen.
 const SIZE_BONUS: f32 = 0.1;
 
-/// Identifie l'objet dont le **nom court** (imprimé sur son icône) a été lu.
+/// Identifies the item whose **short name** (printed on its icon) was read.
 ///
-/// Les noms courts sont brefs et parfois partagés : `cells`, la taille de
-/// l'objet vue dans la grille (en cases, dans un sens ou dans l'autre),
-/// départage les candidats. Deux objets différents au même nom court et à la
-/// même taille restent ambigus (confiance faible).
+/// Short names are brief and sometimes shared: `cells`, the item size seen in
+/// the grid (in cells, either way round), breaks ties between candidates. Two
+/// different items with the same short name and the same size stay ambiguous
+/// (low confidence).
 pub fn identify_short(catalog: &Catalog, text: &str, cells: Option<(u32, u32)>, policy: &MatchPolicy) -> Option<Identification> {
     if text.trim().is_empty() {
         return None;
@@ -118,9 +118,9 @@ pub fn identify_short(catalog: &Catalog, text: &str, cells: Option<(u32, u32)>, 
     };
     let rank = |m: &Match| m.score + if fits(m) { SIZE_BONUS } else { 0.0 };
     let mut found = catalog.search(text, &opts);
-    // Second passage, insensible aux confusions de la police du jeu (zéro
-    // barré lu « O » ou « a », « 1 » lu « I »…) : « DVL-IO » → « DVL-10 ».
-    // Seulement si la lecture brute n'est pas déjà sûre (~2 ms sur 5 500 objets).
+    // Second pass, immune to the game font's confusions (slashed zero read
+    // as "O" or "a", "1" read as "I"…): "DVL-IO" → "DVL-10".
+    // Only if the raw read is not already sure (~2 ms over 5,500 items).
     let sure = found.first().is_some_and(|m| m.score >= policy.confident_score);
     let folded = fold_digits(&normalize(text));
     for (i, item) in catalog.items().iter().enumerate() {
@@ -154,12 +154,12 @@ pub fn identify_short(catalog: &Catalog, text: &str, cells: Option<(u32, u32)>, 
     Some(Identification { item_index: best.item_index, score: best.score, confidence, doubt, alternatives })
 }
 
-/// Poids d'une correspondance obtenue en confondant lettres et chiffres
-/// proches : un peu sous une lecture exacte.
+/// Weight of a match found by merging look-alike letters and digits: a bit
+/// below an exact read.
 const FOLDED_WEIGHT: f32 = 0.96;
 
-/// Ramène les caractères que l'OCR confond dans la police du jeu à un seul
-/// représentant (appliqué des deux côtés de la comparaison).
+/// Maps the characters that the OCR confuses in the game font to a single
+/// representative (applied to both sides of the comparison).
 fn fold_digits(s: &str) -> String {
     s.chars()
         .map(|c| match c {
@@ -173,7 +173,7 @@ fn fold_digits(s: &str) -> String {
         .collect()
 }
 
-/// Similarité de 0 à 1 (1 − distance d'édition / longueur maximale).
+/// Similarity from 0 to 1 (1 − edit distance / longest length).
 fn similarity(a: &str, b: &str) -> f32 {
     let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
     let n = a.len().max(b.len());
@@ -192,7 +192,7 @@ fn similarity(a: &str, b: &str) -> f32 {
     1.0 - prev[b.len()] as f32 / n as f32
 }
 
-/// Le texte lu ne couvre qu'une partie du nom (moins de 85 % des caractères).
+/// The read text covers only part of the name (less than 85% of the characters).
 fn is_fragment(text: &str, name: &str) -> bool {
     let read = normalize(text).chars().count() as f32;
     let full = name.chars().count() as f32;
@@ -308,7 +308,7 @@ mod tests {
         assert_eq!(id.confidence, Confidence::High);
         let id = identify_short(&c, "APS", Some((1, 1)), &p).unwrap();
         assert_eq!(c.item(id.item_index).unwrap().id, "apsmag");
-        // Taille inconnue : deux objets possibles.
+        // Unknown size: two possible items.
         assert_eq!(identify_short(&c, "APS", None, &p).unwrap().confidence, Confidence::Low);
         let id = identify_short(&c, "Razor HD Gen.2", Some((2, 1)), &p).unwrap();
         assert_eq!(c.item(id.item_index).unwrap().id, "rhd");

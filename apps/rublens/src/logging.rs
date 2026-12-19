@@ -1,4 +1,4 @@
-//! Journal dans un fichier (et la console si demandé).
+//! Log to a file (and to the console if asked).
 
 use std::fs::OpenOptions;
 use std::path::{Path, PathBuf};
@@ -6,11 +6,11 @@ use std::sync::Mutex;
 use tracing::Level;
 use tracing_subscriber::fmt::writer::MakeWriterExt;
 
-/// Au-delà, le journal est renommé en `.old.log` au démarrage.
+/// Above this size, the log is renamed to `.old.log` at startup.
 const MAX_LOG_BYTES: u64 = 5 * 1024 * 1024;
 
-/// Installe le journal ; renvoie le chemin du fichier s'il a pu être ouvert.
-/// Niveau `INFO`, ou `DEBUG` si la variable `TS_DEBUG` est définie.
+/// Sets up the log and returns the file path if the file could be opened.
+/// Level `INFO`, or `DEBUG` if the `TS_DEBUG` variable is set.
 pub fn init(dir: &Path, console: bool) -> Option<PathBuf> {
     let path = dir.join("rublens.log");
     if std::fs::metadata(&path).is_ok_and(|m| m.len() > MAX_LOG_BYTES) {

@@ -1,17 +1,17 @@
-//! Structure complète des réglages.
+//! Full settings structure.
 //!
-//! Toutes les sections utilisent `#[serde(default)]` : un fichier partiel, ou
-//! écrit par une version plus ancienne, se charge sans erreur, et les champs
-//! manquants prennent leur valeur par défaut. Les champs inconnus (fichier
-//! écrit par une version plus récente) sont ignorés.
+//! Every section uses `#[serde(default)]`: a partial file, or one written by
+//! an older version, loads without error, and missing fields take their
+//! default value. Unknown fields (file written by a newer version) are
+//! ignored.
 
 use crate::hotkey::Hotkey;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::path::PathBuf;
 use ts_core::{FeeContext, FleaReference, GameMode, Locale, SellRules};
 
-/// Version du schéma de configuration, pour de futures migrations.
-pub const SCHEMA_VERSION: u32 = 1;
+/// Configuration schema version, for future migrations.
+pub const SCHEMA_VERSION: u32 = 2;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -43,7 +43,7 @@ impl Default for Settings {
     }
 }
 
-/// Langue : détectée automatiquement ou forcée.
+/// Language: detected automatically or forced.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum LanguageSetting {
     #[default]
@@ -52,7 +52,7 @@ pub enum LanguageSetting {
 }
 
 impl LanguageSetting {
-    /// Langue effective : la langue forcée, sinon la langue détectée, sinon l'anglais.
+    /// Effective language: the forced language, else the detected language, else English.
     pub fn resolve(self, detected: Option<Locale>) -> Locale {
         match self {
             LanguageSetting::Fixed(l) => l,
@@ -83,51 +83,73 @@ impl<'de> Deserialize<'de> for LanguageSetting {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct GeneralSettings {
-    /// Langue du jeu : détermine les noms d'objets et le moteur OCR.
+    /// Game language: decides the item names and the OCR engine.
     pub game_language: LanguageSetting,
-    /// Langue de l'interface de Rublens (indépendante de celle du jeu).
+    /// Rublens interface language (independent of the game language).
     pub ui_language: LanguageSetting,
     pub game_mode: GameMode,
+    /// Switches `game_mode` when the game reports the mode the player picked
+    /// (from its logs). A manual switch holds until the game reports a mode
+    /// again.
+    pub follow_game_mode: bool,
 }
 
 impl Default for GeneralSettings {
     fn default() -> Self {
-        GeneralSettings { game_language: LanguageSetting::Auto, ui_language: LanguageSetting::Auto, game_mode: GameMode::Regular }
+        GeneralSettings {
+            game_language: LanguageSetting::Auto,
+            ui_language: LanguageSetting::Auto,
+            game_mode: GameMode::Regular,
+            follow_game_mode: true,
+        }
     }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct DataSettings {
-    /// Racine des dumps JSON (`{base_url}/{regular|pve}/{items|traders…}`).
+    /// Root of the JSON dumps (`{base_url}/{regular|pve}/{items|traders...}`).
     pub base_url: String,
-    /// Intervalle entre deux vérifications des prix.
+    /// Interval between two price checks.
     pub refresh_interval_secs: u64,
     pub request_timeout_secs: u64,
+    /// Root of the reference item icons (`{icons_url}/{id}-grid-image.jpg`).
+    pub icons_url: String,
 }
+
+/// Default root of the reference item icons.
+pub const DEFAULT_ICONS_URL: &str = "https://assets.tarkov.dev";
 
 impl Default for DataSettings {
     fn default() -> Self {
-        DataSettings { base_url: "https://json.tarkov.dev".into(), refresh_interval_secs: 300, request_timeout_secs: 30 }
+        DataSettings {
+            base_url: "https://json.tarkov.dev".into(),
+            refresh_interval_secs: 300,
+            request_timeout_secs: 30,
+            icons_url: DEFAULT_ICONS_URL.into(),
+        }
     }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct FeeSettings {
-    /// Niveau du centre de renseignement (0 à 3).
-    pub intel_center_level: u8,
-    /// Niveau de la compétence « Hideout management » (0 à 51).
+    /// Intelligence Center level (0 to 3). `None` until the player sets it:
+    /// the flea-or-trader advice stays off meanwhile, since the fee depends
+    /// on it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub intel_center_level: Option<u8>,
+    /// Level of the "Hideout management" skill (0 to 51).
     pub hideout_management_level: u8,
-    /// Réduction de la taxe flea au niveau 3 du centre de renseignement, en %
-    /// (30 dans le jeu).
+    /// Flea fee discount at Intelligence Center level 3, in %
+    /// (30 in the game).
     pub intel_center_discount_percent: u8,
 }
 
 impl Default for FeeSettings {
     fn default() -> Self {
         FeeSettings {
-            intel_center_level: 0,
+            intel_center_level: None,
             hideout_management_level: 0,
             intel_center_discount_percent: ts_core::pricing::INTEL_CENTER_DISCOUNT_PERCENT,
         }
@@ -137,25 +159,25 @@ impl Default for FeeSettings {
 impl From<FeeSettings> for FeeContext {
     fn from(f: FeeSettings) -> Self {
         FeeContext {
-            intel_center_level: f.intel_center_level,
+            intel_center_level: f.intel_center_level.unwrap_or(0),
             hideout_management_level: f.hideout_management_level,
             intel_center_discount_percent: f.intel_center_discount_percent,
         }
     }
 }
 
-/// Adresse par défaut du manifeste des mises à jour (dernière release).
+/// Default address of the update manifest (latest release).
 pub const DEFAULT_UPDATE_URL: &str = "https://github.com/Fofonew/rublens/releases/latest/download/latest.json";
 
-/// Mises à jour de l'application.
+/// Application updates.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct UpdateSettings {
-    /// Rechercher les mises à jour au démarrage puis régulièrement (elles ne
-    /// sont jamais installées sans le demander).
+    /// Check for updates at startup, then regularly (they are never
+    /// installed without asking).
     pub check: bool,
     pub interval_hours: u64,
-    /// Manifeste `latest.json` de la dernière release (HTTPS).
+    /// `latest.json` manifest of the latest release (HTTPS).
     pub manifest_url: String,
 }
 
@@ -165,17 +187,17 @@ impl Default for UpdateSettings {
     }
 }
 
-/// Conseil de vente : à partir de quand le flea vaut la peine.
+/// Sale advice: from what point the flea is worth it.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SellSettings {
-    /// Prix flea retenu : `last` (dernier prix bas), `average` (moyenne
-    /// 24 h) ou `lowest` (le plus bas des deux, prudent).
+    /// Flea price used: `last` (last low price), `average` (24 h average)
+    /// or `lowest` (the lower of the two, cautious).
     pub flea_reference: FleaReference,
-    /// Le flea est conseillé s'il rapporte, taxe déduite, au moins ce
-    /// pourcentage de plus que le meilleur marchand…
+    /// The flea is advised if, after the fee, it pays at least this
+    /// percentage more than the best trader...
     pub min_gain_percent: f32,
-    /// … et au moins cette somme de plus (0 : pas de minimum).
+    /// ... and at least this amount more (0: no minimum).
     pub min_gain_rub: u64,
 }
 
@@ -186,7 +208,7 @@ impl Default for SellSettings {
     }
 }
 
-/// Un mode de scan et son raccourci.
+/// A scan mode and its hotkey.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ScanBinding {
     pub enabled: bool,
@@ -196,24 +218,43 @@ pub struct ScanBinding {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ScanSettings {
-    /// Survol d'un objet + touche : lecture de l'infobulle du jeu (ou, si
-    /// elle n'est pas encore affichée, du nom court de l'icône).
+    /// Hovering an item + key: reads the game tooltip (or, if it is not
+    /// shown yet, the short name on the icon).
     pub hover: ScanBinding,
-    /// Lecture immédiate du nom court imprimé sur l'icône, sans attendre
-    /// l'infobulle (Shift+clic par défaut, comme RatScanner). Le clic n'est
-    /// pas consommé : le jeu le reçoit normalement. Ignoré en raid.
+    /// Immediate read of the short name printed on the icon, without waiting
+    /// for the tooltip (Shift+click by default, like RatScanner). The click
+    /// is not consumed: the game receives it normally. Ignored in raid.
     pub quick: ScanBinding,
-    /// Fenêtre d'inspection ouverte + touche : lecture du titre.
+    /// Inspection window open + key: reads the title.
     pub inspect: ScanBinding,
-    /// Icône sous le curseur + touche : reconnaissance visuelle.
+    /// Icon under the cursor + key: visual recognition.
     pub icon: ScanBinding,
-    /// Bascule PvP / PvE.
+    /// PvP / PvE toggle.
     pub toggle_game_mode: Option<Hotkey>,
-    /// N'enregistre les raccourcis que lorsque le jeu est au premier plan :
-    /// F4 & co. restent utilisables dans les autres applications.
+    /// Registers the hotkeys only while the game is in the foreground:
+    /// F4 and co. stay usable in other applications.
     pub hotkeys_only_in_game: bool,
-    /// Scan automatique au survol (sans touche).
+    /// Automatic scan on hover (no key).
     pub auto: AutoScanSettings,
+    /// Settles doubtful icon-name reads by comparing item icons.
+    pub icons: IconMatchSettings,
+}
+
+/// Icon comparison for doubtful short-name reads (shared names, OCR noise).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct IconMatchSettings {
+    pub enabled: bool,
+    /// Minimum similarity of the chosen icon (-1 to 1).
+    pub min_similarity: f32,
+    /// Minimum lead over the next candidate.
+    pub min_margin: f32,
+}
+
+impl Default for IconMatchSettings {
+    fn default() -> Self {
+        IconMatchSettings { enabled: true, min_similarity: 0.55, min_margin: 0.12 }
+    }
 }
 
 impl Default for ScanSettings {
@@ -226,37 +267,50 @@ impl Default for ScanSettings {
             toggle_game_mode: Some(Hotkey::must("Ctrl+Alt+P")),
             hotkeys_only_in_game: true,
             auto: AutoScanSettings::default(),
+            icons: IconMatchSettings::default(),
         }
     }
 }
 
-/// Scan automatique : quand le curseur s'arrête sur un objet dans le jeu, la
-/// zone de l'infobulle est lue et la carte s'affiche seule ; elle disparaît
-/// avec l'infobulle. Les touches de scan restent utilisables.
+/// Automatic scan: when the cursor stops on an item in the game, the tooltip
+/// area is read and the card shows by itself. It goes away with the tooltip.
+/// The scan keys stay usable.
 ///
-/// Rien n'est lu si le jeu n'est pas au premier plan, en raid (curseur
-/// verrouillé au centre) ou pendant un glisser-déposer. Aucune touche n'est
-/// simulée.
+/// Nothing is read if the game is not in the foreground, in raid (cursor
+/// locked at the center) or during a drag and drop. No key is simulated.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AutoScanSettings {
     pub enabled: bool,
-    /// Active ou coupe le scan automatique.
+    /// Turns the automatic scan on or off.
     pub toggle: Option<Hotkey>,
-    /// Immobilité du curseur avant la première lecture (ms).
+    /// Cursor rest time before the first read (ms).
     pub rest_ms: u64,
-    /// Nouvel essai tant que l'infobulle n'est pas apparue (ms).
+    /// New attempt while the tooltip has not appeared (ms).
     pub retry_ms: u64,
-    /// Abandon si aucune infobulle après ce temps d'immobilité (ms).
+    /// Gives up if no tooltip after this rest time (ms).
     pub search_ms: u64,
-    /// Vérifie que l'infobulle est toujours là, carte affichée (ms) : la
-    /// carte disparaît avec elle, ou change si l'objet sous le curseur change
-    /// (molette).
+    /// Checks that the tooltip is still there while the card is shown (ms):
+    /// the card goes away with it, or changes if the item under the cursor
+    /// changes (mouse wheel).
     pub confirm_ms: u64,
-    /// Arrêt des vérifications après ce temps sur le même objet (ms).
+    /// Stops the checks after this time on the same item (ms).
     pub hold_ms: u64,
-    /// Lecture de la position du curseur (ms). Lecture seule, coût négligeable.
+    /// Cursor position polling (ms). Read only, negligible cost.
     pub poll_ms: u64,
+    /// Reads the short name printed on the icon: fastest, no tooltip needed.
+    pub icon_name: bool,
+    /// Reads the game tooltip: slower, but covers equipment slots and
+    /// doubtful icon names.
+    pub tooltip: bool,
+    /// Thin loading bar on the item while it is being read.
+    pub progress: bool,
+    /// A card read from a tooltip alone goes away when the cursor moves this
+    /// far (pixels at 1080p): the item's own frame is unknown.
+    pub leave_px: u32,
+    /// Reads an inspect window as soon as it opens and shows the card next to
+    /// it, until it closes.
+    pub inspect: bool,
 }
 
 impl Default for AutoScanSettings {
@@ -270,11 +324,16 @@ impl Default for AutoScanSettings {
             confirm_ms: 400,
             hold_ms: 20_000,
             poll_ms: 40,
+            icon_name: true,
+            tooltip: true,
+            progress: true,
+            leave_px: 48,
+            inspect: true,
         }
     }
 }
 
-/// Champs affichés dans la carte d'overlay.
+/// Fields shown in the overlay card.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct OverlayFields {
@@ -284,11 +343,11 @@ pub struct OverlayFields {
     pub best_trader: bool,
     pub per_slot: bool,
     pub flea_fee: bool,
-    /// Conseil : vendre au flea ou au marchand.
+    /// Advice: sell on the flea or to a trader.
     pub advice: bool,
-    /// Sous-titre : nom court, taille, mode.
+    /// Subtitle: short name, size, mode.
     pub subtitle: bool,
-    /// Ancienneté des prix et données hors ligne.
+    /// Price age and offline data.
     pub freshness: bool,
 }
 
@@ -308,19 +367,19 @@ impl Default for OverlayFields {
     }
 }
 
-/// Où s'affichent les prix.
+/// Where the prices are shown.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum DisplayMode {
-    /// Carte à côté de l'élément lu (infobulle, fenêtre d'inspection).
+    /// Card next to the element read (tooltip, inspection window).
     #[default]
     Card,
-    /// Panneau fixe, placé où l'on veut, mis à jour à chaque scan.
+    /// Fixed panel, placed anywhere, updated on each scan.
     Panel,
 }
 
-/// Côté préféré de la carte par rapport à l'élément lu. Si la carte n'y tient
-/// pas, les autres côtés sont essayés.
+/// Preferred side of the card relative to the element read. If the card does
+/// not fit there, the other sides are tried.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Side {
@@ -328,11 +387,11 @@ pub enum Side {
     Below,
     Left,
     Right,
-    /// À gauche ou à droite, du côté où il y a le plus de place, aligné en haut.
+    /// Left or right, on the side with the most room, aligned at the top.
     Beside,
 }
 
-/// Espacements de la carte.
+/// Card spacing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Density {
@@ -341,17 +400,16 @@ pub enum Density {
     Compact,
 }
 
-/// Panneau fixe (mode [`DisplayMode::Panel`]).
+/// Fixed panel ([`DisplayMode::Panel`] mode).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PanelSettings {
-    /// Position dans la fenêtre du jeu, de 0 (gauche/haut) à 1 (droite/bas).
-    /// Le bord du panneau le plus proche du bord de l'écran sert de repère :
-    /// un panneau calé à droite grandit vers la gauche.
+    /// Position in the game window, from 0 (left/top) to 1 (right/bottom).
+    /// The panel edge closest to the screen edge is the anchor: a panel
+    /// pinned to the right grows to the left.
     pub x: f32,
     pub y: f32,
-    /// Verrouillé : transparent aux clics. Déverrouillé : se déplace à la
-    /// souris.
+    /// Locked: click-through. Unlocked: can be moved with the mouse.
     pub locked: bool,
 }
 
@@ -365,24 +423,28 @@ impl Default for PanelSettings {
 #[serde(default)]
 pub struct OverlaySettings {
     pub display: DisplayMode,
-    /// Opacité du fond (0.2 à 1).
+    /// Background opacity (0.2 to 1).
     pub opacity: f32,
-    /// Durée d'affichage après un scan.
+    /// Display time after a scan.
     pub duration_ms: u64,
-    /// Facteur de taille appliqué par-dessus la mise à l'échelle automatique.
+    /// Size factor applied on top of the automatic scaling.
     pub scale: f32,
-    /// Masque la carte quand le curseur s'éloigne de plus de cette distance
-    /// (pixels d'une interface 1080p ; 0 = jamais).
+    /// Hides the card when the cursor moves farther than this distance
+    /// (pixels of a 1080p interface; 0 = never).
     pub hide_on_move_px: u32,
-    /// Durée d'affichage des messages d'échec (rien trouvé, illisible).
+    /// Keeps the card out of screen captures, so that a read never sees it
+    /// over the game's text. Turn off to see the card in screenshots and
+    /// streams.
+    pub hide_from_captures: bool,
+    /// Display time of failure messages (nothing found, unreadable).
     pub error_duration_ms: u64,
-    /// Côté préféré pour une infobulle.
+    /// Preferred side for a tooltip.
     pub tooltip_side: Side,
-    /// Côté préféré pour une fenêtre d'inspection.
+    /// Preferred side for an inspection window.
     pub inspect_side: Side,
-    /// Écart entre la carte et l'élément lu (pixels 1080p).
+    /// Gap between the card and the element read (1080p pixels).
     pub gap_px: u32,
-    /// Police (celle du système si elle n'est pas installée).
+    /// Font (the system font if it is not installed).
     pub font_family: String,
     pub density: Density,
     pub fields: OverlayFields,
@@ -397,6 +459,7 @@ impl Default for OverlaySettings {
             duration_ms: 4000,
             scale: 1.0,
             hide_on_move_px: 180,
+            hide_from_captures: true,
             error_duration_ms: 1800,
             tooltip_side: Side::Above,
             inspect_side: Side::Beside,
@@ -411,8 +474,8 @@ impl Default for OverlaySettings {
 
 pub const DEFAULT_FONT: &str = "Segoe UI";
 
-/// Zone capturée, relative au curseur, exprimée en pixels d'une interface
-/// 1080p (mise à l'échelle automatiquement selon la résolution du jeu).
+/// Captured area, relative to the cursor, in pixels of a 1080p interface
+/// (scaled automatically to the game resolution).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RegionSpec {
     pub left: i32,
@@ -427,43 +490,43 @@ pub struct CaptureBinding {
     pub region: RegionSpec,
 }
 
-/// Outil de collecte de captures (phase 0).
+/// Screenshot collection tool (phase 0).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct CollectorSettings {
-    /// Dossier de sortie ; par défaut `captures` dans le dossier courant.
+    /// Output folder. Defaults to `captures` in the current folder.
     pub output_dir: Option<PathBuf>,
-    /// Bip sonore de confirmation (utile en plein jeu).
+    /// Confirmation beep (useful mid-game).
     pub beep: bool,
     pub tooltip: CaptureBinding,
     pub inspect: CaptureBinding,
     pub icon: CaptureBinding,
     pub fullscreen: Hotkey,
-    /// Collecte automatique, sans raccourci.
+    /// Automatic collection, without a hotkey.
     pub auto: AutoCollectSettings,
 }
 
-/// Collecte automatique : le collecteur enregistre seul les infobulles et les
-/// fenêtres d'inspection détectées pendant que vous jouez.
+/// Automatic collection: the collector saves by itself the tooltips and
+/// inspection windows detected while you play.
 ///
-/// Rien n'est capturé si le jeu n'est pas au premier plan ou si le curseur est
-/// masqué (en raid). Aucune touche n'est simulée.
+/// Nothing is captured if the game is not in the foreground or if the cursor
+/// is hidden (in raid). No key is simulated.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AutoCollectSettings {
-    /// Activée par défaut au lancement du collecteur (sinon : option `--auto`).
+    /// On by default when the collector starts (otherwise: `--auto` option).
     pub enabled: bool,
-    /// Fréquence de lecture du curseur (ms). Lecture seule, coût négligeable.
+    /// Cursor polling rate (ms). Read only, negligible cost.
     pub poll_ms: u64,
-    /// Immobilité du curseur requise avant une capture (ms).
+    /// Cursor rest time required before a capture (ms).
     pub rest_ms: u64,
-    /// Nouvelle vérification tant que le curseur reste immobile (ms).
+    /// New check while the cursor stays still (ms).
     pub recheck_ms: u64,
-    /// Écran entier au plus toutes les N secondes, seulement dans les menus
-    /// (une infobulle ou une fenêtre d'inspection vient d'être vue) et si
-    /// l'écran a changé. 0 = jamais.
+    /// Full screen at most every N seconds, only in menus (a tooltip or an
+    /// inspection window was just seen) and if the screen changed.
+    /// 0 = never.
     pub fullscreen_interval_secs: u64,
-    /// Arrêt de la collecte automatique au-delà de cette taille de session (Mo).
+    /// Stops the automatic collection beyond this session size (MB).
     pub max_session_mb: u64,
 }
 
@@ -495,23 +558,25 @@ impl Default for CollectorSettings {
 }
 
 impl Settings {
-    /// Corrige les valeurs hors bornes et renvoie la liste des corrections,
-    /// pour les journaliser. Ne fait jamais échouer le chargement.
+    /// Fixes out-of-range values and returns the list of fixes, for logging.
+    /// Never makes loading fail.
     pub fn validate(&mut self) -> Vec<String> {
         let mut warnings = Vec::new();
         let defaults = Settings::default();
 
         if self.schema_version > SCHEMA_VERSION {
-            warnings.push(format!(
-                "configuration écrite par une version plus récente (schéma {}), champs inconnus ignorés",
-                self.schema_version
-            ));
+            warnings.push(format!("configuration written by a newer version (schema {}), unknown fields ignored", self.schema_version));
+        }
+        // Schema 1 always wrote `intel_center_level = 0`, set or not: 0 now
+        // means "not set yet", other levels were chosen by the player.
+        if self.schema_version < 2 && self.fees.intel_center_level == Some(0) {
+            self.fees.intel_center_level = None;
         }
         self.schema_version = SCHEMA_VERSION;
 
         let url = self.data.base_url.trim().trim_end_matches('/').to_owned();
         if !url.starts_with("https://") {
-            warnings.push(format!("data.base_url « {} » doit être en https, valeur par défaut utilisée", self.data.base_url));
+            warnings.push(format!("data.base_url \"{}\" must use https, default used", self.data.base_url));
             self.data.base_url = defaults.data.base_url.clone();
         } else {
             self.data.base_url = url;
@@ -519,14 +584,30 @@ impl Settings {
 
         clamp_u64(&mut self.data.refresh_interval_secs, 60, 86_400, "data.refresh_interval_secs", &mut warnings);
         clamp_u64(&mut self.data.request_timeout_secs, 5, 300, "data.request_timeout_secs", &mut warnings);
-        clamp_u8(&mut self.fees.intel_center_level, 0, 3, "fees.intel_center_level", &mut warnings);
+        if let Some(level) = self.fees.intel_center_level.as_mut() {
+            clamp_u8(level, 0, 3, "fees.intel_center_level", &mut warnings);
+        }
+        let icons = self.data.icons_url.trim().trim_end_matches('/').to_owned();
+        if !icons.starts_with("https://") {
+            warnings.push(format!("data.icons_url \"{}\" must use https, default used", self.data.icons_url));
+            self.data.icons_url = DEFAULT_ICONS_URL.into();
+        } else {
+            self.data.icons_url = icons;
+        }
+        clamp_f32(&mut self.scan.icons.min_similarity, 0.0, 1.0, "scan.icons.min_similarity", &mut warnings);
+        clamp_f32(&mut self.scan.icons.min_margin, 0.0, 1.0, "scan.icons.min_margin", &mut warnings);
+        clamp_u32(&mut self.scan.auto.leave_px, 16, 400, "scan.auto.leave_px", &mut warnings);
+        if !self.scan.auto.icon_name && !self.scan.auto.tooltip {
+            warnings.push("scan.auto reads neither the icon name nor the tooltip: tooltip enabled".into());
+            self.scan.auto.tooltip = true;
+        }
         clamp_u8(&mut self.fees.hideout_management_level, 0, 51, "fees.hideout_management_level", &mut warnings);
         clamp_u8(&mut self.fees.intel_center_discount_percent, 0, 100, "fees.intel_center_discount_percent", &mut warnings);
         clamp_f32(&mut self.sell.min_gain_percent, 0.0, 1000.0, "sell.min_gain_percent", &mut warnings);
         clamp_u64(&mut self.update.interval_hours, 1, 168, "update.interval_hours", &mut warnings);
         let url = self.update.manifest_url.trim().to_owned();
         if !url.starts_with("https://") {
-            warnings.push(format!("update.manifest_url « {} » doit être en https, valeur par défaut utilisée", self.update.manifest_url));
+            warnings.push(format!("update.manifest_url \"{}\" must use https, default used", self.update.manifest_url));
             self.update.manifest_url = DEFAULT_UPDATE_URL.into();
         } else {
             self.update.manifest_url = url;
@@ -538,17 +619,17 @@ impl Settings {
         clamp_u64(&mut self.overlay.error_duration_ms, 300, 10_000, "overlay.error_duration_ms", &mut warnings);
         let hide = self.overlay.hide_on_move_px.min(4000);
         if hide != self.overlay.hide_on_move_px {
-            warnings.push(format!("overlay.hide_on_move_px corrigé en {hide}"));
+            warnings.push(format!("overlay.hide_on_move_px corrected to {hide}"));
             self.overlay.hide_on_move_px = hide;
         }
         let gap = self.overlay.gap_px.min(200);
         if gap != self.overlay.gap_px {
-            warnings.push(format!("overlay.gap_px corrigé en {gap}"));
+            warnings.push(format!("overlay.gap_px corrected to {gap}"));
             self.overlay.gap_px = gap;
         }
         let font = self.overlay.font_family.trim();
         if font.is_empty() || font.chars().count() > 64 {
-            warnings.push(format!("overlay.font_family « {} » invalide, « {DEFAULT_FONT} » utilisée", self.overlay.font_family));
+            warnings.push(format!("overlay.font_family \"{}\" is invalid, \"{DEFAULT_FONT}\" used", self.overlay.font_family));
             self.overlay.font_family = DEFAULT_FONT.into();
         } else if font.len() != self.overlay.font_family.len() {
             self.overlay.font_family = font.to_owned();
@@ -574,7 +655,7 @@ impl Settings {
             r.width = w.clamp(16, 8000);
             r.height = h.clamp(16, 8000);
             if (w, h) != (r.width, r.height) {
-                warnings.push(format!("{name}.region corrigée en {}x{}", r.width, r.height));
+                warnings.push(format!("{name}.region corrected to {}x{}", r.width, r.height));
             }
         }
 
@@ -587,12 +668,12 @@ impl Settings {
         }
         clamp_u64(&mut auto.max_session_mb, 10, 1_000_000, "collector.auto.max_session_mb", &mut warnings);
 
-        warnings.extend(self.duplicate_hotkeys().into_iter().map(|(a, b, hk)| format!("raccourci {hk} utilisé à la fois par {a} et {b}")));
+        warnings.extend(self.duplicate_hotkeys().into_iter().map(|(a, b, hk)| format!("hotkey {hk} used by both {a} and {b}")));
         warnings
     }
 
-    /// Paires de réglages actifs qui utilisent le même raccourci (au sein d'un
-    /// même outil).
+    /// Pairs of active settings that use the same hotkey (within the same
+    /// tool).
     pub fn duplicate_hotkeys(&self) -> Vec<(&'static str, &'static str, Hotkey)> {
         let scan: Vec<(&'static str, Hotkey)> = [
             ("scan.hover", self.scan.hover.enabled.then_some(self.scan.hover.hotkey)),
@@ -624,11 +705,21 @@ impl Settings {
         dups
     }
 
+    /// The flea-or-trader advice needs the Intelligence Center level.
+    pub fn advice_available(&self) -> bool {
+        self.fees.intel_center_level.is_some()
+    }
+
+    /// Rows to show: the advice needs the Intelligence Center level.
+    pub fn effective_fields(&self) -> OverlayFields {
+        OverlayFields { advice: self.overlay.fields.advice && self.advice_available(), ..self.overlay.fields }
+    }
+
     pub fn fee_context(&self) -> FeeContext {
         self.fees.into()
     }
 
-    /// Frais et seuils du conseil de vente.
+    /// Fees and thresholds of the sale advice.
     pub fn sell_rules(&self) -> SellRules {
         SellRules {
             fees: self.fee_context(),
@@ -642,15 +733,21 @@ impl Settings {
 fn clamp_u64(v: &mut u64, min: u64, max: u64, name: &str, w: &mut Vec<String>) {
     let c = (*v).clamp(min, max);
     if c != *v {
-        w.push(format!("{name} = {} hors bornes [{min}, {max}], corrigé en {c}", *v));
+        w.push(format!("{name} = {} out of range [{min}, {max}], corrected to {c}", *v));
         *v = c;
     }
+}
+
+fn clamp_u32(v: &mut u32, min: u32, max: u32, name: &str, w: &mut Vec<String>) {
+    let mut wide = u64::from(*v);
+    clamp_u64(&mut wide, u64::from(min), u64::from(max), name, w);
+    *v = wide as u32;
 }
 
 fn clamp_u8(v: &mut u8, min: u8, max: u8, name: &str, w: &mut Vec<String>) {
     let c = (*v).clamp(min, max);
     if c != *v {
-        w.push(format!("{name} = {} hors bornes [{min}, {max}], corrigé en {c}", *v));
+        w.push(format!("{name} = {} out of range [{min}, {max}], corrected to {c}", *v));
         *v = c;
     }
 }
@@ -658,7 +755,7 @@ fn clamp_u8(v: &mut u8, min: u8, max: u8, name: &str, w: &mut Vec<String>) {
 fn clamp_f32(v: &mut f32, min: f32, max: f32, name: &str, w: &mut Vec<String>) {
     let c = if v.is_finite() { v.clamp(min, max) } else { max };
     if c != *v {
-        w.push(format!("{name} = {} hors bornes [{min}, {max}], corrigé en {c}", *v));
+        w.push(format!("{name} = {} out of range [{min}, {max}], corrected to {c}", *v));
         *v = c;
     }
 }
@@ -689,7 +786,7 @@ mod tests {
         .unwrap();
         assert_eq!(s.general.game_language, LanguageSetting::Fixed(Locale::Fr));
         assert_eq!(s.general.game_mode, GameMode::Pve);
-        assert_eq!(s.fees.intel_center_level, 3);
+        assert_eq!(s.fees.intel_center_level, Some(3));
         assert_eq!(s.data, DataSettings::default());
         assert_eq!(s.scan, ScanSettings::default());
     }
@@ -711,14 +808,14 @@ mod tests {
         s.data.refresh_interval_secs = 1;
         s.data.base_url = "http://insecure".into();
         s.overlay.opacity = 7.0;
-        s.fees.intel_center_level = 9;
+        s.fees.intel_center_level = Some(9);
         let w = s.validate();
         assert_eq!(s.data.refresh_interval_secs, 60);
         assert_eq!(s.data.base_url, "https://json.tarkov.dev");
         assert_eq!(s.overlay.opacity, 1.0);
-        assert_eq!(s.fees.intel_center_level, 3);
+        assert_eq!(s.fees.intel_center_level, Some(3));
         assert_eq!(w.len(), 4, "{w:?}");
-        // Une configuration valide ne produit aucun avertissement.
+        // A valid configuration produces no warning.
         assert!(Settings::default().validate().is_empty());
     }
 
@@ -782,7 +879,7 @@ mod tests {
         assert_eq!(r.min_gain_percent, 25.0);
         assert_eq!(r.min_gain_rub, 5000);
         assert_eq!(r.fees.intel_center_level, 3);
-        assert_eq!(r.fees.intel_center_discount_percent, 30, "valeur du jeu par défaut");
+        assert_eq!(r.fees.intel_center_discount_percent, 30, "default game value");
         assert!(s.overlay.fields.advice);
 
         let mut bad = s.clone();
@@ -790,6 +887,44 @@ mod tests {
         bad.fees.intel_center_discount_percent = 250;
         assert_eq!(bad.validate().len(), 2);
         assert_eq!(bad.fees.intel_center_discount_percent, 100);
+    }
+
+    #[test]
+    fn the_advice_waits_for_the_intelligence_center_level() {
+        let mut fresh = Settings::default();
+        assert!(fresh.validate().is_empty());
+        assert!(!fresh.advice_available());
+        let text = toml::to_string(&fresh).unwrap();
+        assert!(!text.contains("intel_center_level"), "an unset level is not written");
+
+        // Schema 1 wrote the old default 0 whether the player set it or not.
+        let mut old: Settings = toml::from_str("schema_version = 1\n[fees]\nintel_center_level = 0").unwrap();
+        old.validate();
+        assert_eq!(old.fees.intel_center_level, None);
+        // A level the player chose is kept.
+        let mut chosen: Settings = toml::from_str("schema_version = 1\n[fees]\nintel_center_level = 2").unwrap();
+        chosen.validate();
+        assert_eq!(chosen.fees.intel_center_level, Some(2));
+        assert!(chosen.advice_available());
+        assert!(chosen.effective_fields().advice);
+        assert!(!old.effective_fields().advice, "no advice until the level is set");
+        // From schema 2 on, 0 is a real level.
+        let mut zero: Settings = toml::from_str("schema_version = 2\n[fees]\nintel_center_level = 0").unwrap();
+        zero.validate();
+        assert_eq!(zero.fees.intel_center_level, Some(0));
+    }
+
+    #[test]
+    fn auto_scan_always_reads_something() {
+        let mut s = Settings::default();
+        assert!(s.scan.auto.icon_name && s.scan.auto.tooltip && s.scan.auto.progress);
+        s.scan.auto.icon_name = false;
+        s.scan.auto.tooltip = false;
+        s.data.icons_url = "http://example.com".into();
+        let warnings = s.validate();
+        assert_eq!(warnings.len(), 2, "{warnings:?}");
+        assert!(s.scan.auto.tooltip);
+        assert_eq!(s.data.icons_url, DEFAULT_ICONS_URL);
     }
 
     #[test]

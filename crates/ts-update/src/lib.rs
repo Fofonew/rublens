@@ -1,14 +1,13 @@
-//! Mises à jour de l'application.
+//! Application updates.
 //!
-//! Chaque release publie l'exécutable et un manifeste `latest.json` (version,
-//! adresse, taille, empreinte SHA-256). L'application lit le manifeste de la
-//! dernière release, propose la mise à jour, puis, sur demande seulement,
-//! télécharge l'exécutable, vérifie sa taille et son empreinte, et remplace
-//! celui qui tourne (Windows permet de renommer un exécutable en cours
-//! d'exécution).
+//! Each release publishes the executable and a `latest.json` manifest
+//! (version, address, size, SHA-256 hash). The application reads the
+//! manifest of the latest release, offers the update, then, only on request,
+//! downloads the executable, checks its size and hash, and replaces the
+//! running one (Windows allows renaming a running executable).
 //!
-//! Tout passe en HTTPS (TLS de Windows) ; l'empreinte est calculée par
-//! l'API cryptographique de Windows (CNG), sans bibliothèque embarquée.
+//! Everything goes over HTTPS (Windows TLS). The hash is computed by the
+//! Windows cryptography API (CNG), with no embedded library.
 
 use serde::{Deserialize, Serialize};
 use std::fmt;
@@ -17,27 +16,27 @@ use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::time::Duration;
 
-/// Taille maximale acceptée pour l'exécutable téléchargé.
+/// Maximum accepted size for the downloaded executable.
 pub const MAX_DOWNLOAD: u64 = 64 * 1024 * 1024;
-/// Taille maximale du manifeste.
+/// Maximum manifest size.
 const MAX_MANIFEST: u64 = 64 * 1024;
 
 #[derive(Debug, thiserror::Error)]
 pub enum UpdateError {
-    #[error("réseau : {0}")]
+    #[error("network: {0}")]
     Network(String),
-    #[error("HTTP {status} pour {url}")]
+    #[error("HTTP {status} for {url}")]
     Http { status: u16, url: String },
-    #[error("manifeste invalide : {0}")]
+    #[error("invalid manifest: {0}")]
     Manifest(String),
-    #[error("fichier téléchargé refusé : {0}")]
+    #[error("downloaded file rejected: {0}")]
     Integrity(String),
-    #[error("{path} : {source}")]
+    #[error("{path}: {source}")]
     Io { path: PathBuf, source: std::io::Error },
 }
 
 impl UpdateError {
-    /// Aucune release publiée à cette adresse (pas une panne).
+    /// No release published at this address (not an outage).
     pub fn is_not_found(&self) -> bool {
         matches!(self, UpdateError::Http { status: 404, .. })
     }
@@ -47,14 +46,14 @@ fn io_err(path: &Path) -> impl FnOnce(std::io::Error) -> UpdateError + '_ {
     move |source| UpdateError::Io { path: path.to_owned(), source }
 }
 
-/// Version `majeur.mineur.correctif`, éventuellement suivie d'un suffixe de
-/// préversion (`-beta.1`), qui passe avant la version finale.
+/// Version `major.minor.patch`, optionally followed by a prerelease suffix
+/// (`-beta.1`), which sorts before the final version.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Version {
     pub major: u32,
     pub minor: u32,
     pub patch: u32,
-    /// `false` pour une préversion : `1.0.0-beta < 1.0.0`.
+    /// `false` for a prerelease: `1.0.0-beta < 1.0.0`.
     release: bool,
 }
 
@@ -76,12 +75,12 @@ impl FromStr for Version {
         let mut next = |name: &str| -> Result<u32, String> {
             match parts.next() {
                 None => Ok(0),
-                Some(p) => p.parse().map_err(|_| format!("« {s} » : {name} invalide")),
+                Some(p) => p.parse().map_err(|_| format!("\"{s}\": invalid {name}")),
             }
         };
-        let v = Version { major: next("majeur")?, minor: next("mineur")?, patch: next("correctif")?, release: !pre };
+        let v = Version { major: next("major")?, minor: next("minor")?, patch: next("patch")?, release: !pre };
         if parts.next().is_some() || core.is_empty() {
-            return Err(format!("« {s} » n'est pas une version"));
+            return Err(format!("\"{s}\" is not a version"));
         }
         Ok(v)
     }
@@ -97,7 +96,7 @@ impl fmt::Display for Version {
     }
 }
 
-/// Manifeste `latest.json` d'une release.
+/// `latest.json` manifest of a release.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Manifest {
     pub version: String,
@@ -105,12 +104,12 @@ pub struct Manifest {
     pub notes: String,
     #[serde(default)]
     pub pub_date: String,
-    /// Exécutable Windows x64.
+    /// Windows x64 executable.
     pub url: String,
     pub size: u64,
-    /// Empreinte SHA-256 de l'exécutable, en hexadécimal.
+    /// SHA-256 hash of the executable, in hexadecimal.
     pub sha256: String,
-    /// Page de la release (notes, téléchargement manuel).
+    /// Release page (notes, manual download).
     #[serde(default)]
     pub page: String,
 }
@@ -129,40 +128,40 @@ impl Manifest {
     fn validate(&self) -> Result<(), UpdateError> {
         self.parsed_version()?;
         if !self.url.starts_with("https://") {
-            return Err(UpdateError::Manifest(format!("adresse non HTTPS : {}", self.url)));
+            return Err(UpdateError::Manifest(format!("non-HTTPS address: {}", self.url)));
         }
         if self.size == 0 || self.size > MAX_DOWNLOAD {
-            return Err(UpdateError::Manifest(format!("taille {} hors bornes", self.size)));
+            return Err(UpdateError::Manifest(format!("size {} out of range", self.size)));
         }
         if self.sha256.len() != 64 || !self.sha256.bytes().all(|b| b.is_ascii_hexdigit()) {
-            return Err(UpdateError::Manifest("empreinte SHA-256 invalide".into()));
+            return Err(UpdateError::Manifest("invalid SHA-256 hash".into()));
         }
         Ok(())
     }
 
-    /// Vérifie un exécutable téléchargé : taille, empreinte, en-tête PE.
+    /// Checks a downloaded executable: size, hash, PE header.
     pub fn verify(&self, data: &[u8]) -> Result<(), UpdateError> {
         if data.len() as u64 != self.size {
-            return Err(UpdateError::Integrity(format!("{} octets reçus, {} attendus", data.len(), self.size)));
+            return Err(UpdateError::Integrity(format!("{} bytes received, {} expected", data.len(), self.size)));
         }
         let digest = sha256_hex(data)?;
         if !digest.eq_ignore_ascii_case(&self.sha256) {
-            return Err(UpdateError::Integrity(format!("empreinte {digest}, {} attendue", self.sha256)));
+            return Err(UpdateError::Integrity(format!("hash {digest}, {} expected", self.sha256)));
         }
         if !data.starts_with(b"MZ") {
-            return Err(UpdateError::Integrity("ce n'est pas un exécutable Windows".into()));
+            return Err(UpdateError::Integrity("not a Windows executable".into()));
         }
         Ok(())
     }
 }
 
-/// `candidate` est-elle plus récente que `current` ? Les préversions ne sont
-/// proposées qu'à qui en utilise déjà une.
+/// Is `candidate` newer than `current`? Prereleases are offered only to
+/// users already on one.
 pub fn is_newer(current: Version, candidate: Version) -> bool {
     candidate > current && (candidate.release || !current.release)
 }
 
-/// Client des mises à jour.
+/// Update client.
 pub struct Updater {
     agent: ureq::Agent,
     manifest_url: String,
@@ -171,7 +170,7 @@ pub struct Updater {
 impl Updater {
     pub fn new(manifest_url: &str, user_agent: &str, timeout: Duration) -> Result<Self, UpdateError> {
         if !manifest_url.starts_with("https://") {
-            return Err(UpdateError::Manifest(format!("adresse du manifeste non HTTPS : {manifest_url}")));
+            return Err(UpdateError::Manifest(format!("non-HTTPS manifest address: {manifest_url}")));
         }
         let tls = ureq::tls::TlsConfig::builder()
             .provider(ureq::tls::TlsProvider::NativeTls)
@@ -191,7 +190,7 @@ impl Updater {
     }
 
     fn get(&self, url: &str, limit: u64) -> Result<Vec<u8>, UpdateError> {
-        let resp = self.agent.get(url).call().map_err(|e| UpdateError::Network(format!("{url} : {e}")))?;
+        let resp = self.agent.get(url).call().map_err(|e| UpdateError::Network(format!("{url}: {e}")))?;
         let status = resp.status().as_u16();
         if status != 200 {
             return Err(UpdateError::Http { status, url: url.to_owned() });
@@ -202,24 +201,24 @@ impl Updater {
             .limit(limit)
             .reader()
             .read_to_end(&mut data)
-            .map_err(|e| UpdateError::Network(format!("{url} : {e}")))?;
+            .map_err(|e| UpdateError::Network(format!("{url}: {e}")))?;
         Ok(data)
     }
 
-    /// Manifeste de la dernière release.
+    /// Manifest of the latest release.
     pub fn latest(&self) -> Result<Manifest, UpdateError> {
         let body = self.get(&self.manifest_url, MAX_MANIFEST)?;
-        let text = String::from_utf8(body).map_err(|_| UpdateError::Manifest("pas du texte UTF-8".into()))?;
+        let text = String::from_utf8(body).map_err(|_| UpdateError::Manifest("not UTF-8 text".into()))?;
         Manifest::parse(&text)
     }
 
-    /// La dernière release, si elle est plus récente que `current`.
+    /// The latest release, if it is newer than `current`.
     pub fn check(&self, current: Version) -> Result<Option<Manifest>, UpdateError> {
         let m = self.latest()?;
         Ok(is_newer(current, m.parsed_version()?).then_some(m))
     }
 
-    /// Télécharge et vérifie l'exécutable, puis l'écrit dans `dest`.
+    /// Downloads and checks the executable, then writes it to `dest`.
     pub fn download(&self, m: &Manifest, dest: &Path) -> Result<(), UpdateError> {
         let data = self.get(&m.url, m.size + 1)?;
         m.verify(&data)?;
@@ -230,19 +229,19 @@ impl Updater {
     }
 }
 
-/// Ancien exécutable mis de côté par [`replace_executable`].
+/// Old executable set aside by [`replace_executable`].
 pub fn old_path(current: &Path) -> PathBuf {
     current.with_extension("exe.old")
 }
 
-/// Fichier où télécharger la nouvelle version, à côté de l'exécutable.
+/// File to download the new version to, next to the executable.
 pub fn staging_path(current: &Path) -> PathBuf {
     current.with_extension("exe.new")
 }
 
-/// Remplace l'exécutable `current` (même en cours d'exécution) par `new` :
-/// l'ancien est renommé, le nouveau prend sa place. En cas d'échec, l'ancien
-/// est remis.
+/// Replaces the `current` executable (even while it runs) with `new`: the old
+/// one is renamed, the new one takes its place. On failure, the old one is
+/// put back.
 pub fn replace_executable(current: &Path, new: &Path) -> Result<(), UpdateError> {
     let old = old_path(current);
     let _ = std::fs::remove_file(&old);
@@ -254,19 +253,19 @@ pub fn replace_executable(current: &Path, new: &Path) -> Result<(), UpdateError>
     Ok(())
 }
 
-/// Supprime les restes d'une mise à jour précédente (au démarrage).
+/// Removes the leftovers of a previous update (at startup).
 pub fn remove_leftovers(current: &Path) {
     for p in [old_path(current), staging_path(current), staging_path(current).with_extension("part")] {
         if p.exists() {
             match std::fs::remove_file(&p) {
-                Ok(()) => tracing::info!("ancienne version supprimée : {}", p.display()),
-                Err(e) => tracing::debug!("{} non supprimé : {e}", p.display()),
+                Ok(()) => tracing::info!("old version removed: {}", p.display()),
+                Err(e) => tracing::debug!("{} not removed: {e}", p.display()),
             }
         }
     }
 }
 
-/// Empreinte SHA-256 en hexadécimal (CNG de Windows).
+/// SHA-256 hash in hexadecimal (Windows CNG).
 pub fn sha256_hex(data: &[u8]) -> Result<String, UpdateError> {
     #[cfg(windows)]
     {
@@ -274,14 +273,14 @@ pub fn sha256_hex(data: &[u8]) -> Result<String, UpdateError> {
         let mut out = [0u8; 32];
         let status = unsafe { BCryptHash(BCRYPT_SHA256_ALG_HANDLE, None, data, &mut out) };
         if status.is_err() {
-            return Err(UpdateError::Integrity(format!("calcul de l'empreinte impossible ({:#x})", status.0)));
+            return Err(UpdateError::Integrity(format!("cannot compute the hash ({:#x})", status.0)));
         }
         Ok(out.iter().map(|b| format!("{b:02x}")).collect())
     }
     #[cfg(not(windows))]
     {
         let _ = data;
-        Err(UpdateError::Integrity("empreinte SHA-256 : Windows uniquement".into()))
+        Err(UpdateError::Integrity("SHA-256 hash: Windows only".into()))
     }
 }
 
@@ -376,7 +375,7 @@ mod tests {
         assert_eq!(std::fs::read(&current).unwrap(), b"new");
         assert_eq!(std::fs::read(old_path(&current)).unwrap(), b"old");
         assert!(!new.exists());
-        // Nouveau fichier absent : l'ancien est remis en place.
+        // New file missing: the old one is put back.
         assert!(replace_executable(&current, &dir.join("absent.exe")).is_err());
         assert_eq!(std::fs::read(&current).unwrap(), b"new");
         remove_leftovers(&current);

@@ -1,6 +1,6 @@
 [package]
 name = "ts-capture"
-description = "Capture d'une zone de l'écran à la demande (GDI ; DXGI à venir), images BGRA, export PNG."
+description = "On-demand capture of a screen region (GDI; DXGI to come), BGRA images, PNG export."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

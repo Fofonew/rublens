@@ -1,13 +1,13 @@
-//! Modèle de données métier, indépendant du format de l'API.
+//! Domain data model, independent of the API format.
 
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
-/// Mode de jeu : les prix (et parfois les objets) diffèrent entre PvP et PvE.
+/// Game mode: prices (and sometimes items) differ between PvP and PvE.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum GameMode {
-    /// PvP (« regular » dans l'API).
+    /// PvP ("regular" in the API).
     #[default]
     Regular,
     Pve,
@@ -16,7 +16,7 @@ pub enum GameMode {
 impl GameMode {
     pub const ALL: [GameMode; 2] = [GameMode::Regular, GameMode::Pve];
 
-    /// Segment d'URL utilisé par json.tarkov.dev.
+    /// URL segment used by json.tarkov.dev.
     pub const fn api_path(self) -> &'static str {
         match self {
             GameMode::Regular => "regular",
@@ -45,7 +45,7 @@ impl fmt::Display for GameMode {
     }
 }
 
-/// Sous-ensemble utile des `types` d'un objet, stocké en bits.
+/// Useful subset of an item's `types`, stored as bits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct ItemFlags(pub u32);
@@ -74,8 +74,8 @@ impl ItemFlags {
         self.0 |= other.0;
     }
 
-    /// Construit les drapeaux depuis la liste `types` de l'API ; les types
-    /// inconnus sont ignorés (compatibilité avec les futures versions).
+    /// Builds the flags from the API `types` list. Unknown types are ignored
+    /// (compatibility with future versions).
     pub fn from_api_types<'a>(types: impl IntoIterator<Item = &'a str>) -> Self {
         let mut flags = ItemFlags::empty();
         for t in types {
@@ -98,42 +98,42 @@ impl ItemFlags {
     }
 }
 
-/// Offre de rachat d'un marchand pour un objet.
+/// A trader's buy offer for an item.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TraderOffer {
     pub trader_id: String,
-    /// Prix dans la devise du marchand.
+    /// Price in the trader's currency.
     pub price: u64,
-    /// Devise (`RUB`, `USD`, `EUR`).
+    /// Currency (`RUB`, `USD`, `EUR`).
     pub currency: String,
-    /// Prix converti en roubles.
+    /// Price converted to roubles.
     pub price_rub: u64,
 }
 
-/// Un objet du jeu, avec ses prix.
+/// A game item, with its prices.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Item {
     pub id: String,
-    /// Nom complet dans la langue du catalogue (vide tant que les traductions
-    /// ne sont pas appliquées).
+    /// Full name in the catalog language (empty until the translations are
+    /// applied).
     #[serde(default)]
     pub name: String,
     #[serde(default)]
     pub short_name: String,
-    /// Slug anglais stable (`colt-m4a1-556x45-assault-rifle`).
+    /// Stable English slug (`colt-m4a1-556x45-assault-rifle`).
     pub normalized_name: String,
     pub width: u8,
     pub height: u8,
     pub base_price: u64,
     pub flags: ItemFlags,
-    /// Prix flea le plus bas lors du dernier relevé (« prix flea récent »).
+    /// Lowest flea price at the last reading ("recent flea price").
     pub last_low_price: Option<u64>,
     pub avg24h_price: Option<u64>,
     pub low24h_price: Option<u64>,
     pub high24h_price: Option<u64>,
     pub change_last48h_percent: Option<f32>,
     pub last_offer_count: Option<u32>,
-    /// Date (Unix, secondes) de la dernière mise à jour des prix.
+    /// Date (Unix, seconds) of the last price update.
     pub updated: Option<i64>,
     pub min_level_for_flea: Option<u32>,
     pub sell_to_trader: Vec<TraderOffer>,
@@ -143,7 +143,7 @@ pub struct Item {
 }
 
 impl Item {
-    /// Nombre de cases occupées dans l'inventaire (au moins 1).
+    /// Number of inventory slots taken (at least 1).
     pub fn slots(&self) -> u32 {
         (u32::from(self.width) * u32::from(self.height)).max(1)
     }
@@ -152,7 +152,7 @@ impl Item {
         !self.flags.contains(ItemFlags::NO_FLEA)
     }
 
-    /// Nom à afficher, avec repli sur le slug si la traduction manque.
+    /// Name to display, falling back to the slug if the translation is missing.
     pub fn display_name(&self) -> String {
         if self.name.is_empty() { self.normalized_name.replace('-', " ") } else { self.name.clone() }
     }
@@ -173,7 +173,7 @@ impl Trader {
     }
 }
 
-/// Paramètres globaux du marché aux puces, utilisés pour le calcul des frais.
+/// Global flea market parameters, used for the fee calculation.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FleaMarket {
     pub enabled: bool,
@@ -183,8 +183,8 @@ pub struct FleaMarket {
 }
 
 impl Default for FleaMarket {
-    /// Valeurs observées sur l'API (décembre 2026), utilisées seulement si
-    /// l'API ne les fournit pas.
+    /// Values observed on the API (December 2026), used only if the API does
+    /// not provide them.
     fn default() -> Self {
         FleaMarket { enabled: true, min_player_level: 15, sell_offer_fee_rate: 0.05, sell_requirement_fee_rate: 0.05 }
     }

@@ -1,12 +1,13 @@
 [package]
 name = "ts-vision"
-description = "Repérage des éléments d'interface du jeu (infobulle, fenêtres d'inspection) dans une capture."
+description = "Locates game interface elements (tooltip, inspection windows) in a capture."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
 [dependencies]
+ts-core.workspace = true
 ts-platform.workspace = true
 ts-capture.workspace = true
 serde.workspace = true

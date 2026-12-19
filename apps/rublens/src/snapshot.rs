@@ -1,15 +1,16 @@
-//! Rendu logiciel d'une interface egui dans une image, sans fenêtre ni GPU.
+//! Software rendering of an egui interface into an image, without a window or
+//! a GPU.
 //!
-//! Sert aux images de la documentation (fenêtre de réglages) : elles se
-//! régénèrent sans rien afficher à l'écran, même jeu lancé. egui fournit des
-//! triangles (couleurs prémultipliées, coordonnées de texture) et ses textures
-//! (atlas des polices, images) : on les rastérise ici, avec le découpage de
-//! chaque primitive.
+//! Used for the documentation images (settings window): they are regenerated
+//! without showing anything on screen, even with the game running. egui
+//! provides triangles (premultiplied colors, texture coordinates) and its
+//! textures (font atlas, images). They are rasterized here, with the clipping
+//! of each primitive.
 
 use eframe::egui::{self, Color32, epaint};
 use std::collections::HashMap;
 
-/// Image RGBA prémultipliée.
+/// Premultiplied RGBA image.
 pub struct Canvas {
     pub width: u32,
     pub height: u32,
@@ -22,13 +23,13 @@ impl Canvas {
         Canvas { width, height, rgba: vec![c; (width * height) as usize] }
     }
 
-    /// Pixels BGRA 8 bits (format de `ts_capture::Frame`), alpha conservé.
+    /// 8-bit BGRA pixels (`ts_capture::Frame` format), alpha kept.
     pub fn to_bgra(&self) -> Vec<u8> {
         self.rgba
             .iter()
             .flat_map(|p| {
                 let a = p[3].clamp(0.0, 1.0);
-                // Retour à l'alpha non prémultiplié pour le PNG.
+                // Back to non-premultiplied alpha for the PNG.
                 let un = |v: f32| if a > 0.0 { (v / a).clamp(0.0, 1.0) } else { 0.0 };
                 [to_u8(un(p[2])), to_u8(un(p[1])), to_u8(un(p[0])), to_u8(a)]
             })
@@ -78,8 +79,8 @@ impl Texture {
     }
 }
 
-/// Contexte egui hors écran et ses textures. egui n'envoie chaque texture
-/// qu'une fois par contexte : elles doivent survivre d'une image à l'autre.
+/// Off-screen egui context and its textures. egui sends each texture only once
+/// per context, so they must survive from one image to the next.
 pub struct Snapshot {
     pub ctx: egui::Context,
     textures: HashMap<egui::TextureId, Texture>,
@@ -90,9 +91,9 @@ impl Snapshot {
         Snapshot { ctx, textures: HashMap::new() }
     }
 
-    /// Exécute `ui` sur quelques passes (mise en page, polices, textures
-    /// créées en cours de route) puis rastérise la dernière, à
-    /// `pixels_per_point` pixels par point.
+    /// Runs `ui` for a few passes (layout, fonts, textures created along the
+    /// way) then rasterizes the last one, at `pixels_per_point` pixels per
+    /// point.
     pub fn render(&mut self, size_px: (u32, u32), pixels_per_point: f32, background: Color32, mut ui: impl FnMut(&mut egui::Ui)) -> Canvas {
         self.ctx.set_pixels_per_point(pixels_per_point);
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(size_px.0 as f32, size_px.1 as f32) / pixels_per_point);
@@ -104,7 +105,7 @@ impl Snapshot {
             out.textures_delta.clear();
             last = Some(out);
         }
-        let out = last.expect("au moins une passe");
+        let out = last.expect("at least one pass");
         let primitives = self.ctx.tessellate(out.shapes, out.pixels_per_point);
         let mut canvas = Canvas::new(size_px.0, size_px.1, background);
         for p in &primitives {
@@ -208,14 +209,14 @@ mod tests {
             ui.painter().text(egui::pos2(100.0, 60.0), egui::Align2::LEFT_TOP, "Abc", egui::FontId::proportional(20.0), Color32::WHITE);
         });
         let px = |x: u32, y: u32| canvas.rgba[(y * canvas.width + x) as usize];
-        assert!(px(30, 25)[0] > 0.95 && px(30, 25)[1] < 0.05, "rectangle rouge");
-        assert!(px(5, 5)[0] < 0.05, "fond noir");
-        // Du texte blanc a été dessiné dans sa zone.
+        assert!(px(30, 25)[0] > 0.95 && px(30, 25)[1] < 0.05, "red rectangle");
+        assert!(px(5, 5)[0] < 0.05, "black background");
+        // White text was drawn in its area.
         let lit = (100..160).flat_map(|x| (60..85).map(move |y| (x, y))).filter(|&(x, y)| px(x, y)[1] > 0.5).count();
-        assert!(lit > 20, "{lit} pixels de texte");
+        assert!(lit > 20, "{lit} text pixels");
 
-        // Deuxième image avec le même contexte : egui ne renvoie pas l'atlas
-        // des polices, le texte doit pourtant toujours apparaître.
+        // Second image with the same context: egui does not send the font
+        // atlas again, yet the text must still appear.
         let again = snap.render((200, 100), 1.0, Color32::BLACK, |ui| {
             ui.painter().text(egui::pos2(100.0, 60.0), egui::Align2::LEFT_TOP, "Abc", egui::FontId::proportional(20.0), Color32::WHITE);
         });
@@ -223,6 +224,6 @@ mod tests {
             .flat_map(|x| (60..85).map(move |y| (x, y)))
             .filter(|&(x, y)| again.rgba[(y * again.width + x) as usize][1] > 0.5)
             .count();
-        assert!(lit > 20, "seconde image : {lit} pixels de texte");
+        assert!(lit > 20, "second image: {lit} text pixels");
     }
 }

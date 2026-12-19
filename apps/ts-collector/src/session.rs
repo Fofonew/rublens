@@ -1,4 +1,4 @@
-//! Session de collecte : dossier, images, métadonnées et manifeste.
+//! Collection session: folder, images, metadata and manifest.
 
 use anyhow::{Context, Result};
 use serde::Serialize;
@@ -30,7 +30,7 @@ impl Kind {
     }
 }
 
-/// Origine de la capture.
+/// What triggered the capture.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Trigger {
@@ -38,14 +38,14 @@ pub enum Trigger {
     Auto,
 }
 
-/// État de l'écran et du jeu au moment d'une capture.
+/// State of the screen and the game at capture time.
 pub struct Env {
     pub cursor: Point,
     pub game: Option<GameWindow>,
     pub monitor: Option<MonitorInfo>,
     pub ui_scale: f32,
-    /// Limite de toute capture : la fenêtre du jeu, sinon l'écran sous le
-    /// curseur. Jamais un autre écran ni le reste du bureau.
+    /// Bound of every capture: the game window, otherwise the monitor under
+    /// the cursor. Never another monitor or the rest of the desktop.
     pub bounds: Rect,
 }
 
@@ -60,14 +60,14 @@ impl Env {
         Some(Env { cursor, game, monitor, ui_scale, bounds })
     }
 
-    /// Zone relative au curseur (définie pour une interface 1080p), mise à
-    /// l'échelle et limitée à [`Env::bounds`].
+    /// Region relative to the cursor (defined for a 1080p interface), scaled
+    /// and clipped to [`Env::bounds`].
     pub fn region(&self, spec: RegionSpec) -> Option<Rect> {
         region_around(self.cursor, spec, self.ui_scale).intersect(&self.bounds)
     }
 }
 
-/// Zone relative au curseur, définie pour une UI 1080p, mise à l'échelle.
+/// Region relative to the cursor, defined for a 1080p UI, then scaled.
 pub fn region_around(cursor: Point, spec: RegionSpec, scale: f32) -> Rect {
     let s = |v: f32| (v * scale).round();
     Rect::from_xywh(
@@ -78,7 +78,7 @@ pub fn region_around(cursor: Point, spec: RegionSpec, scale: f32) -> Rect {
     )
 }
 
-/// Ce que les détecteurs ont trouvé dans l'image (coordonnées du bureau).
+/// What the detectors found in the image (desktop coordinates).
 #[derive(Debug, Default, Clone, Serialize)]
 pub struct Detections {
     pub tooltip: Option<TooltipBox>,
@@ -113,11 +113,11 @@ struct CaptureMeta<'a> {
     game_language: &'a str,
     game_mode: &'a str,
     detections: Option<&'a Detections>,
-    /// À remplir lors de l'étiquetage (nom réel de l'objet).
+    /// Filled in during labeling (real item name).
     label: Option<String>,
 }
 
-/// Une capture à enregistrer.
+/// A capture to save.
 pub struct Shot<'a> {
     pub kind: Kind,
     pub trigger: Trigger,
@@ -142,7 +142,7 @@ pub struct Session {
 impl Session {
     pub fn create(root: &Path, game_settings: GameSettingsInfo, language: &str, mode: &str) -> Result<Session> {
         let dir = root.join(format!("session_{}", ts_core::time::now_unix()));
-        std::fs::create_dir_all(&dir).with_context(|| format!("création de {}", dir.display()))?;
+        std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
         let manifest = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("manifest.jsonl"))?;
         Ok(Session { dir, manifest, counter: 0, bytes: 0, game_settings, language: language.to_owned(), mode: mode.to_owned() })
     }
@@ -151,13 +151,13 @@ impl Session {
         self.counter
     }
 
-    /// Octets écrits pendant la session.
+    /// Bytes written during the session.
     pub fn bytes(&self) -> u64 {
         self.bytes
     }
 
-    /// Enregistre l'image, son JSON et une ligne de manifeste ; renvoie le nom
-    /// de l'image.
+    /// Saves the image, its JSON and a manifest line; returns the image
+    /// name.
     pub fn save(&mut self, shot: &Shot) -> Result<String> {
         self.counter += 1;
         let stamp = ts_core::time::now_unix_ms();
@@ -210,15 +210,15 @@ mod tests {
     fn region_scales_with_ui() {
         let spec = RegionSpec { left: -300, top: -200, width: 1100, height: 400 };
         assert_eq!(region_around(Point::new(1000, 500), spec, 1.0), Rect::new(700, 300, 1800, 700));
-        // 1440p : ×1,333
+        // 1440p: ×1.333
         let r = region_around(Point::new(1000, 500), spec, 4.0 / 3.0);
         assert_eq!((r.left, r.top, r.width(), r.height()), (600, 233, 1467, 533));
     }
 
     #[test]
     fn region_never_leaves_bounds() {
-        // Curseur près du haut de l'écran du jeu : sans limite, la zone
-        // déborderait sur l'écran situé au-dessus.
+        // Cursor near the top of the game screen: without a bound, the region
+        // would spill onto the monitor above.
         let env = Env { cursor: Point::new(1655, 40), game: None, monitor: None, ui_scale: 4.0 / 3.0, bounds: Rect::new(0, 0, 3440, 1440) };
         let r = env.region(RegionSpec { left: -300, top: -200, width: 1100, height: 400 }).unwrap();
         assert_eq!(r.top, 0);

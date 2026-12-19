@@ -13,10 +13,10 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{GetMessageW, MSG, PM_NOREMOVE, PeekMessageW, PostThreadMessageW, WM_HOTKEY, WM_QUIT};
 
-/// Écoute un ensemble de raccourcis sur un thread dédié.
+/// Listens to a set of shortcuts on a dedicated thread.
 ///
-/// Pour changer les raccourcis (réglages modifiés), on arrête l'écouteur et on
-/// en démarre un nouveau : l'opération prend moins d'une milliseconde.
+/// To change the shortcuts (settings changed), we stop the listener and start
+/// a new one: the operation takes less than a millisecond.
 pub struct HotkeyListener<A> {
     thread_id: u32,
     handle: Option<JoinHandle<()>>,
@@ -24,15 +24,15 @@ pub struct HotkeyListener<A> {
     events: Receiver<HotkeyEvent<A>>,
 }
 
-/// Période de lecture des boutons de souris.
+/// Polling period of the mouse buttons.
 const MOUSE_POLL: Duration = Duration::from_millis(8);
 
-/// Boutons de souris (« Shift+MouseLeft ») : `RegisterHotKey` ne les gère pas.
-/// Plutôt qu'un hook (synchrone : il retarde chaque clic du jeu) ou Raw Input
-/// (un message par mouvement, des milliers par seconde avec une souris
-/// rapide), on lit l'état des boutons ~125 fois par seconde : un clic dure
-/// bien plus de 8 ms, le coût est négligeable et le clic n'est ni retardé ni
-/// consommé (le jeu le reçoit normalement).
+/// Mouse buttons ("Shift+MouseLeft"): `RegisterHotKey` does not handle them.
+/// Rather than a hook (synchronous: it delays every game click) or Raw Input
+/// (one message per movement, thousands per second with a fast mouse), we
+/// read the button state ~125 times per second: a click lasts much longer
+/// than 8 ms, the cost is negligible, and the click is neither delayed nor
+/// consumed (the game receives it normally).
 struct MousePoller {
     stop: Arc<AtomicBool>,
     handle: Option<JoinHandle<()>>,
@@ -45,7 +45,7 @@ impl MousePoller {
         let handle = std::thread::Builder::new()
             .name("ts-mouse".into())
             .spawn(move || {
-                let mut was_down = vec![true; bindings.len()]; // pas de déclenchement au démarrage
+                let mut was_down = vec![true; bindings.len()]; // no trigger at startup
                 while !flag.load(Ordering::Relaxed) {
                     std::thread::sleep(MOUSE_POLL);
                     let mods = current_modifiers();
@@ -74,11 +74,11 @@ impl MousePoller {
 }
 
 fn key_down(vk: u16) -> bool {
-    // Bit de poids fort : touche enfoncée maintenant.
+    // High-order bit: key is down right now.
     unsafe { GetAsyncKeyState(i32::from(vk)) < 0 }
 }
 
-/// Modificateurs enfoncés en ce moment.
+/// Modifiers held down right now.
 fn current_modifiers() -> Modifiers {
     let mut m = Modifiers::NONE;
     for (vk, flag) in [(VK_CONTROL.0, Modifiers::CTRL), (VK_MENU.0, Modifiers::ALT), (VK_SHIFT.0, Modifiers::SHIFT)] {
@@ -93,9 +93,9 @@ fn current_modifiers() -> Modifiers {
 }
 
 impl<A: Clone + Send + 'static> HotkeyListener<A> {
-    /// Enregistre les raccourcis et démarre l'écoute. Les raccourcis qui n'ont
-    /// pas pu être enregistrés (déjà pris par une autre application, bouton de
-    /// souris…) sont renvoyés sans faire échouer les autres.
+    /// Registers the shortcuts and starts listening. Shortcuts that could not
+    /// be registered (already taken by another application, mouse button…)
+    /// are returned without failing the others.
     pub fn start(bindings: Vec<(A, Hotkey)>) -> Result<(Self, Vec<RegistrationFailure>), InputError> {
         let (event_tx, event_rx) = unbounded();
         let (ready_tx, ready_rx) = bounded(1);
@@ -105,8 +105,8 @@ impl<A: Clone + Send + 'static> HotkeyListener<A> {
         let handle = std::thread::Builder::new()
             .name("ts-hotkeys".into())
             .spawn(move || unsafe {
-                // Force la création de la file de messages du thread avant de
-                // communiquer son identifiant (sinon PostThreadMessage échoue).
+                // Force the creation of the thread's message queue before
+                // sharing its id (otherwise PostThreadMessage fails).
                 let mut msg = MSG::default();
                 let _ = PeekMessageW(&mut msg, None, 0, 0, PM_NOREMOVE);
                 let thread_id = GetCurrentThreadId();
@@ -118,9 +118,7 @@ impl<A: Clone + Send + 'static> HotkeyListener<A> {
                     match RegisterHotKey(None, id, to_win32(hk.modifiers) | MOD_NOREPEAT, u32::from(hk.key.vk())) {
                         Ok(()) => registered.push(id),
                         Err(e) => failures
-                            .push(RegistrationFailure {
-                                hotkey: *hk, reason: format!("déjà utilisé par une autre application ? ({e})")
-                            }),
+                            .push(RegistrationFailure { hotkey: *hk, reason: format!("already used by another application? ({e})") }),
                     }
                 }
                 let _ = ready_tx.send((thread_id, failures));
@@ -128,14 +126,14 @@ impl<A: Clone + Send + 'static> HotkeyListener<A> {
                 loop {
                     let r = GetMessageW(&mut msg, None, 0, 0);
                     if r.0 == 0 || r.0 == -1 {
-                        break; // WM_QUIT ou erreur
+                        break; // WM_QUIT or error
                     }
                     if msg.message == WM_HOTKEY {
                         let idx = msg.wParam.0.wrapping_sub(1);
                         if let Some((action, hk)) = bindings.get(idx) {
                             let ev = HotkeyEvent { action: action.clone(), hotkey: *hk, at: Instant::now() };
                             if event_tx.send(ev).is_err() {
-                                break; // plus personne n'écoute
+                                break; // nobody listens any more
                             }
                         }
                     }
@@ -148,7 +146,7 @@ impl<A: Clone + Send + 'static> HotkeyListener<A> {
 
         let (thread_id, failures) = ready_rx.recv().map_err(|_| InputError::ThreadStart)?;
         for f in &failures {
-            tracing::warn!("raccourci {} non enregistré : {}", f.hotkey, f.reason);
+            tracing::warn!("shortcut {} not registered: {}", f.hotkey, f.reason);
         }
         Ok((HotkeyListener { thread_id, handle: Some(handle), mouse, events: event_rx }, failures))
     }
@@ -159,7 +157,7 @@ impl<A> HotkeyListener<A> {
         &self.events
     }
 
-    /// Arrête l'écoute et libère les raccourcis.
+    /// Stops listening and releases the shortcuts.
     pub fn stop(mut self) {
         self.shutdown();
     }
@@ -219,9 +217,9 @@ mod tests {
 
     #[test]
     fn start_and_stop_cleanly() {
-        // Raccourci improbable pour ne pas gêner la machine de développement.
+        // Unlikely shortcut, so it does not disturb the development machine.
         let hk: Hotkey = "Ctrl+Alt+Shift+F23".parse().unwrap();
-        // Bouton de souris : lu par scrutation, jamais simulé ni consommé.
+        // Mouse button: read by polling, never simulated nor consumed.
         let mouse: Hotkey = "Ctrl+Alt+Shift+MouseX2".parse().unwrap();
         let (listener, failures) = HotkeyListener::start(vec![("test", hk), ("mouse", mouse)]).unwrap();
         assert!(failures.is_empty(), "{failures:?}");

@@ -1,8 +1,8 @@
-//! Zones de capture relatives au curseur.
+//! Capture regions relative to the cursor.
 
 use ts_platform::{Point, Rect};
 
-/// Zone relative au curseur, en pixels d'une interface 1080p.
+/// Region relative to the cursor, in pixels of a 1080p interface.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RelRect {
     pub left: i32,
@@ -16,7 +16,7 @@ impl RelRect {
         RelRect { left, top, width, height }
     }
 
-    /// Zone en pixels du bureau pour un curseur et une échelle d'UI donnés.
+    /// Region in desktop pixels for a given cursor and UI scale.
     pub fn around(self, cursor: Point, scale: f32) -> Rect {
         let s = |v: f32| (v * scale).round();
         Rect::from_xywh(
@@ -27,7 +27,7 @@ impl RelRect {
         )
     }
 
-    /// Plus petite zone contenant les deux.
+    /// Smallest region that contains both.
     pub fn union(self, other: RelRect) -> RelRect {
         let left = self.left.min(other.left);
         let top = self.top.min(other.top);
@@ -37,19 +37,19 @@ impl RelRect {
     }
 }
 
-/// Où chercher chaque élément d'interface autour du curseur.
+/// Where to look for each interface element around the cursor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ScanGeometry {
-    /// Infobulle : ancrée à ~(+10, −49) du curseur, jusqu'à ~600 px de large
-    /// pour les noms longs ; le jeu peut la décaler près des bords.
+    /// Tooltip: anchored at ~(+10, −49) from the cursor, up to ~600 px wide
+    /// for long names; the game may shift it near the edges.
     pub tooltip: RelRect,
-    /// Fenêtre d'inspection : le curseur est dans la fenêtre, la barre de
-    /// titre est au-dessus de lui ; les fenêtres d'armes sont larges.
+    /// Inspect window: the cursor is inside the window, the title bar is above
+    /// it; weapon windows are wide.
     pub inspect: RelRect,
-    /// Objet de grille, premier essai : jusqu'à ~2,5 cases autour du curseur
-    /// (capture de quelques ms en 1440p).
+    /// Grid item, first attempt: up to ~2.5 cells around the cursor (a capture
+    /// of a few ms at 1440p).
     pub cell: RelRect,
-    /// Objet de grille, second essai : les plus grands objets (7 cases).
+    /// Grid item, second attempt: the largest items (7 cells).
     pub cell_wide: RelRect,
 }
 
@@ -64,20 +64,20 @@ impl Default for ScanGeometry {
     }
 }
 
-/// État de l'écran au moment d'un scan.
+/// Screen state at the time of a scan.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ScanContext {
-    /// Position du curseur (pixels physiques du bureau virtuel).
+    /// Cursor position (physical pixels of the virtual desktop).
     pub cursor: Point,
-    /// Limite de toute capture : la zone cliente du jeu, sinon l'écran sous
-    /// le curseur. Jamais un autre écran.
+    /// Limit of any capture: the game's client area, else the screen under the
+    /// cursor. Never another screen.
     pub bounds: Rect,
-    /// Échelle de l'UI du jeu par rapport au 1080p.
+    /// Game UI scale relative to 1080p.
     pub ui_scale: f32,
 }
 
 impl ScanContext {
-    /// Zone à capturer, limitée à [`ScanContext::bounds`].
+    /// Region to capture, limited to [`ScanContext::bounds`].
     pub fn region(&self, rel: RelRect) -> Option<Rect> {
         rel.around(self.cursor, self.ui_scale).intersect(&self.bounds)
     }
@@ -91,7 +91,7 @@ mod tests {
     fn scales_and_stays_inside_bounds() {
         let ctx = ScanContext { cursor: Point::new(100, 50), bounds: Rect::new(0, 0, 3440, 1440), ui_scale: 4.0 / 3.0 };
         let r = ctx.region(RelRect::new(-660, -150, 1320, 260)).unwrap();
-        // −660 × 4/3 = −880 → rogné à 0 ; 1320 × 4/3 = 1760 → droite à 980.
+        // −660 × 4/3 = −880 → clipped to 0; 1320 × 4/3 = 1760 → right edge at 980.
         assert_eq!(r, Rect::new(0, 0, 980, 197));
     }
 

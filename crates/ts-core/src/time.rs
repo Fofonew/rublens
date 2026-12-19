@@ -1,20 +1,20 @@
-//! Petites fonctions de temps, sans dépendance externe.
+//! Small time functions, with no external dependency.
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
-/// Heure actuelle en secondes Unix.
+/// Current time in Unix seconds.
 pub fn now_unix() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
 }
 
-/// Heure actuelle en millisecondes Unix.
+/// Current time in Unix milliseconds.
 pub fn now_unix_ms() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
 }
 
-/// Parse un horodatage ISO-8601 UTC tel que renvoyé par l'API
-/// (`2026-12-19T08:28:04.000Z`, `2026-12-19T08:28:04Z`). Les fractions de
-/// seconde sont ignorées. Renvoie `None` si le format n'est pas reconnu.
+/// Parses an ISO-8601 UTC timestamp as returned by the API
+/// (`2026-12-19T08:28:04.000Z`, `2026-12-19T08:28:04Z`). Fractions of a
+/// second are ignored. Returns `None` if the format is not recognized.
 pub fn parse_iso8601_utc(s: &str) -> Option<i64> {
     let b = s.as_bytes();
     if b.len() < 19 || b[4] != b'-' || b[7] != b'-' || (b[10] != b'T' && b[10] != b' ') {
@@ -34,7 +34,7 @@ pub fn parse_iso8601_utc(s: &str) -> Option<i64> {
     Some(days_from_civil(y, mo, d) * 86_400 + h * 3_600 + mi * 60 + se)
 }
 
-/// Algorithme de Howard Hinnant : jours depuis 1970-01-01.
+/// Howard Hinnant's algorithm: days since 1970-01-01.
 fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
     let y = if m <= 2 { y - 1 } else { y };
     let era = if y >= 0 { y } else { y - 399 } / 400;

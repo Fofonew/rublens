@@ -1,6 +1,6 @@
 [package]
 name = "ts-overlay"
-description = "Carte de prix en surimpression (fenêtre layered + Direct2D/DirectWrite) et icône de notification."
+description = "Price card overlay (layered window + Direct2D/DirectWrite) and notification icon."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

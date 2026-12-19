@@ -1,6 +1,6 @@
 [package]
 name = "ts-collector"
-description = "Collecte de captures d'écran en jeu (infobulles, inspection, icônes) avec métadonnées, pour la phase 0."
+description = "In-game screenshot collection (tooltips, inspection windows, icons) with metadata, for phase 0."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

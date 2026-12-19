@@ -1,6 +1,6 @@
 [package]
 name = "ts-input"
-description = "Raccourcis clavier globaux sans hook bloquant (RegisterHotKey), sur un thread dédié."
+description = "Global keyboard shortcuts without a blocking hook (RegisterHotKey), on a dedicated thread."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

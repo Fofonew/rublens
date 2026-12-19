@@ -1,8 +1,8 @@
-//! Couleurs de l'interface du jeu.
+//! Colors of the game interface.
 
 use serde::{Deserialize, Serialize};
 
-/// Plage de couleurs (bornes incluses), composante par composante.
+/// Color range (bounds included), channel by channel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ColorRange {
     pub r: (u8, u8),
@@ -17,21 +17,21 @@ impl ColorRange {
     }
 }
 
-/// Couleurs de l'interface relevées sur Tarkov 1.3.5 (SDR).
+/// Interface colors sampled on Tarkov 1.3.5 (SDR).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct UiTheme {
-    /// Liseré de l'infobulle.
+    /// Tooltip border.
     pub tooltip_border: [u8; 3],
-    /// Fond de l'infobulle : composantes au plus égales à cette valeur.
+    /// Tooltip fill: channels at most equal to this value.
     pub tooltip_fill_max: u8,
-    /// Fond de la barre de titre des fenêtres d'inspection.
+    /// Fill of the inspection window title bar.
     pub title_bar: [u8; 3],
-    /// Bouton de fermeture (rouge sombre) des fenêtres d'inspection.
+    /// Close button (dark red) of the inspection windows.
     pub close_button: ColorRange,
-    /// Liseré des objets dans les grilles (inventaire, coffres, butin).
+    /// Border of items in grids (inventory, containers, loot).
     pub grid_border: ColorRange,
-    /// Écart toléré sur chaque composante pour les couleurs exactes.
+    /// Tolerated difference on each channel for exact colors.
     pub tolerance: u8,
 }
 
@@ -42,7 +42,7 @@ impl Default for UiTheme {
             tooltip_fill_max: 8,
             title_bar: [25, 27, 27],
             close_button: ColorRange { r: (45, 120), g: (0, 26), b: (0, 26) },
-            // Relevé sur des captures 1440p : de (73, 81, 84) à (85, 92, 90).
+            // Sampled on 1440p captures: from (73, 81, 84) to (85, 92, 90).
             grid_border: ColorRange { r: (64, 98), g: (72, 104), b: (74, 106) },
             tolerance: 4,
         }
@@ -70,7 +70,7 @@ impl UiTheme {
         self.near(px, self.title_bar)
     }
 
-    /// Gris-bleu des liserés : vert au-dessus du rouge, vert et bleu proches.
+    /// Blue-grey of the borders: green above red, green and blue close.
     #[inline]
     pub(crate) fn is_grid_border(&self, px: [u8; 3]) -> bool {
         self.grid_border.contains(px) && px[1] >= px[0].saturating_add(3) && px[1].abs_diff(px[2]) <= 9
@@ -78,7 +78,7 @@ impl UiTheme {
 
     #[inline]
     pub(crate) fn is_close_red(&self, px: [u8; 3]) -> bool {
-        // Rouge franc : R nettement au-dessus de G et B.
+        // Clear red: R well above G and B.
         self.close_button.contains(px) && px[0] >= px[1].saturating_mul(3) && px[0] >= px[2].saturating_mul(3)
     }
 }

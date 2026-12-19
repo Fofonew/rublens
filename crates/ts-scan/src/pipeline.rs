@@ -1,4 +1,4 @@
-//! Capture → repérage → lecture du nom.
+//! Capture → locate → read the name.
 
 use crate::region::{RelRect, ScanContext, ScanGeometry};
 use std::time::{Duration, Instant};
@@ -7,33 +7,33 @@ use ts_ocr::{OcrError, Prepare, TextRecognizer, clean_text, prepare};
 use ts_platform::{Point, Rect};
 use ts_vision::{InspectWindow, UiTheme, find_inspect_windows, find_item_cell, find_tooltip};
 
-/// Élément d'interface lu.
+/// Interface element that is read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Target {
-    /// Infobulle de survol : nom complet.
+    /// Hover tooltip: full name.
     Tooltip,
-    /// Barre de titre d'une fenêtre d'inspection : nom complet.
+    /// Title bar of an inspect window: full name.
     Inspect,
-    /// Objet d'une grille : nom court imprimé sur l'icône, lisible tout de
-    /// suite (sans attendre l'infobulle).
+    /// Grid item: short name printed on the icon, readable at once (without
+    /// waiting for the tooltip).
     Cell,
 }
 
-/// Ce que l'utilisateur a demandé.
+/// What the user asked for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScanKind {
-    /// Objet survolé : infobulle si elle est là, sinon nom court de l'icône.
+    /// Hovered item: tooltip if present, else the icon's short name.
     Hover,
-    /// Fenêtre d'inspection ouverte : titre d'abord.
+    /// Open inspect window: title first.
     Inspect,
-    /// Lecture immédiate (clic, scan automatique) : nom court de l'icône,
-    /// infobulle en secours.
+    /// Immediate read (click, automatic scan): the icon's short name, with the
+    /// tooltip as a fallback.
     Quick,
 }
 
 impl ScanKind {
-    /// Ordre d'essai : l'élément demandé, puis les autres. Une seule touche
-    /// suffit donc en pratique, quel que soit l'écran.
+    /// Try order: the requested element, then the others. In practice a single
+    /// key is enough, whatever the screen.
     pub fn order(self) -> &'static [Target] {
         match self {
             ScanKind::Hover => &[Target::Tooltip, Target::Cell, Target::Inspect],
@@ -43,17 +43,24 @@ impl ScanKind {
     }
 }
 
-/// Réglages de la chaîne (valeurs par défaut mesurées sur captures réelles).
+/// Chain settings (defaults measured on real captures).
 #[derive(Debug, Clone, PartialEq)]
 pub struct ScannerConfig {
     pub theme: UiTheme,
     pub geometry: ScanGeometry,
-    /// Infobulle : texte blanc ~20 px de haut en 1440p, lu sans agrandir.
+    /// Tooltip: white text ~20 px high at 1440p, read without upscaling.
     pub tooltip_prepare: Prepare,
-    /// Titre d'inspection : texte plus petit, agrandi ×2.
+    /// Inspect title: smaller text, upscaled ×2.
     pub title_prepare: Prepare,
-    /// Nom court d'une icône : ~10 px de haut en 1440p, agrandi ×3.
+    /// Short name on an icon: ~10 px high at 1440p, upscaled ×3.
     pub cell_prepare: Prepare,
+    /// Stretches the grey levels of short names, for hovered (highlighted)
+    /// cells.
+    pub cell_stretch: bool,
+    /// Second preparation of a short name the engine returned nothing for:
+    /// Windows OCR erratically misses some short thin words ("Alkali") at
+    /// one size and reads them at another.
+    pub cell_retry: Option<Prepare>,
 }
 
 impl Default for ScannerConfig {
@@ -64,49 +71,51 @@ impl Default for ScannerConfig {
             tooltip_prepare: Prepare { upscale: 1, invert: true, padding: 6, min_channel: false },
             title_prepare: Prepare { upscale: 2, invert: true, padding: 6, min_channel: false },
             cell_prepare: Prepare { upscale: 3, invert: true, padding: 8, min_channel: true },
+            cell_stretch: true,
+            cell_retry: Some(Prepare { upscale: 4, invert: true, padding: 8, min_channel: true }),
         }
     }
 }
 
-/// Nom lu à l'écran.
+/// Name read on screen.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Reading {
     pub target: Target,
-    /// Élément repéré (cadre de l'infobulle, barre de titre, objet), en
-    /// pixels du bureau : sert à placer la carte de prix sans le masquer.
+    /// Located element (tooltip frame, title bar, item), in desktop pixels:
+    /// used to place the price card without hiding it.
     pub anchor: Rect,
     pub text_rect: Rect,
-    /// Texte brut du moteur.
+    /// Raw text from the engine.
     pub raw: String,
-    /// Texte nettoyé (zéro barré, espaces).
+    /// Cleaned text (slashed zero, spaces).
     pub text: String,
-    /// Le texte touche le bord de la capture : nom peut-être tronqué.
+    /// The text touches the edge of the capture: the name may be truncated.
     pub clipped: bool,
-    /// Objet de grille : taille en cases (départage les noms courts).
+    /// Grid item: size in cells (breaks ties between short names).
     pub cells: Option<(u32, u32)>,
 }
 
-/// Élément repéré, pas encore lu.
+/// Located element, not read yet.
 #[derive(Debug, Clone)]
 pub struct Located {
     pub target: Target,
     pub frame: Frame,
     pub anchor: Rect,
-    /// Zone du texte ; `None` si l'élément est là mais son nom caché.
+    /// Text region; `None` if the element is there but its name is hidden.
     pub text_rect: Option<Rect>,
     pub clipped: bool,
     pub cells: Option<(u32, u32)>,
 }
 
 impl Located {
-    /// Empreinte du texte : deux lectures de même empreinte donnent le même
-    /// nom (inutile de relancer l'OCR).
+    /// Text fingerprint: two reads with the same fingerprint give the same
+    /// name (no need to run the OCR again).
     pub fn signature(&self) -> u64 {
         self.text_rect.map_or(0, |r| ts_vision::signature(&self.frame, r))
     }
 }
 
-/// Durées de chaque étape d'un scan.
+/// Duration of each step of a scan.
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
 pub struct ScanTimings {
     pub capture: Duration,
@@ -117,15 +126,15 @@ pub struct ScanTimings {
 
 #[derive(Debug, thiserror::Error)]
 pub enum ScanError {
-    #[error("aucun objet, infobulle ni fenêtre d'inspection près du curseur")]
+    #[error("no item, tooltip or inspect window near the cursor")]
     NothingFound,
-    #[error("nom illisible")]
+    #[error("unreadable name")]
     Unreadable,
-    #[error("zone hors de la fenêtre du jeu")]
+    #[error("region outside the game window")]
     OutOfBounds,
-    #[error("capture impossible : {0}")]
+    #[error("capture failed: {0}")]
     Capture(#[from] CaptureError),
-    #[error("OCR : {0}")]
+    #[error("OCR: {0}")]
     Ocr(#[from] OcrError),
 }
 
@@ -147,11 +156,11 @@ impl<R: TextRecognizer> Scanner<R> {
         &self.cfg
     }
 
-    /// Capture autour du curseur et lit le nom de l'objet.
+    /// Captures around the cursor and reads the item name.
     ///
-    /// Les éléments sont essayés dans l'ordre de `kind` ; une image déjà
-    /// capturée est réutilisée quand elle couvre la zone suivante. Un élément
-    /// trouvé mais illisible laisse sa chance au suivant.
+    /// The elements are tried in the order of `kind`. An image already
+    /// captured is reused when it covers the next region. An element found
+    /// but unreadable gives the next one its chance.
     pub fn scan(
         &mut self,
         capturer: &mut dyn ScreenCapturer,
@@ -175,14 +184,14 @@ impl<R: TextRecognizer> Scanner<R> {
                     Ok(r) => return Ok(r),
                     Err(e) => error = e,
                 }
-                break; // trouvé mais illisible : élément suivant
+                break; // found but unreadable: next element
             }
         }
         Err(error)
     }
 
-    /// Repère sans lire (scan automatique) : le premier élément de `targets`
-    /// présent près du curseur.
+    /// Locates without reading (automatic scan): the first element of
+    /// `targets` present near the cursor.
     pub fn locate(
         &mut self,
         capturer: &mut dyn ScreenCapturer,
@@ -203,15 +212,34 @@ impl<R: TextRecognizer> Scanner<R> {
         Ok(None)
     }
 
-    /// Lit le nom d'un élément repéré.
+    /// Reads the name of a located element.
     pub fn read(&mut self, found: &Located, timings: &mut ScanTimings) -> Result<Reading, ScanError> {
         let text_rect = found.text_rect.ok_or(ScanError::Unreadable)?;
-        let opts = match found.target {
-            Target::Tooltip => self.cfg.tooltip_prepare,
-            Target::Inspect => self.cfg.title_prepare,
-            Target::Cell => self.cfg.cell_prepare,
+        let (opts, retry) = match found.target {
+            Target::Tooltip => (self.cfg.tooltip_prepare, None),
+            Target::Inspect => (self.cfg.title_prepare, None),
+            Target::Cell => (self.cfg.cell_prepare, self.cfg.cell_retry),
         };
-        let image = prepare(&found.frame, text_rect, opts).ok_or(ScanError::Unreadable)?;
+        let (raw, text) = match (self.recognize(found, text_rect, opts, timings), retry) {
+            (Err(ScanError::Unreadable), Some(retry)) => self.recognize(found, text_rect, retry, timings)?,
+            (first, _) => first?,
+        };
+        Ok(Reading { target: found.target, anchor: found.anchor, text_rect, raw, text, clipped: found.clipped, cells: found.cells })
+    }
+
+    /// Prepares the text and runs the engine: raw and cleaned text, or
+    /// `Unreadable` when it has fewer than two letters or digits.
+    fn recognize(
+        &mut self,
+        found: &Located,
+        text_rect: Rect,
+        opts: Prepare,
+        timings: &mut ScanTimings,
+    ) -> Result<(String, String), ScanError> {
+        let mut image = prepare(&found.frame, text_rect, opts).ok_or(ScanError::Unreadable)?;
+        if found.target == Target::Cell && self.cfg.cell_stretch {
+            ts_ocr::stretch_levels(&mut image);
+        }
         let t = Instant::now();
         let out = self.ocr.recognize(&image);
         timings.ocr += t.elapsed();
@@ -220,10 +248,10 @@ impl<R: TextRecognizer> Scanner<R> {
         if text.chars().filter(|c| c.is_alphanumeric()).count() < 2 {
             return Err(ScanError::Unreadable);
         }
-        Ok(Reading { target: found.target, anchor: found.anchor, text_rect, raw, text, clipped: found.clipped, cells: found.cells })
+        Ok((raw, text))
     }
 
-    /// Cherche `target` dans une image déjà capturée et lit son texte.
+    /// Looks for `target` in an already captured image and reads its text.
     pub fn read_frame(
         &mut self,
         frame: &Frame,
@@ -252,7 +280,7 @@ impl<R: TextRecognizer> Scanner<R> {
         Some(Located { target, frame: frame.clone(), anchor, text_rect, clipped, cells })
     }
 
-    /// Capture `region`, sauf si l'image précédente la couvre déjà.
+    /// Captures `region`, unless the previous image already covers it.
     fn frame_for<'a>(
         &self,
         frame: &'a mut Option<Frame>,
@@ -266,11 +294,11 @@ impl<R: TextRecognizer> Scanner<R> {
             timings.capture += t.elapsed();
             timings.captures += 1;
         }
-        Ok(frame.as_ref().expect("image capturée ci-dessus"))
+        Ok(frame.as_ref().expect("image captured above"))
     }
 
-    /// Zones à essayer pour `target` : l'objet de grille est d'abord cherché
-    /// près du curseur (capture rapide), puis plus loin (grands objets).
+    /// Regions to try for `target`: the grid item is first searched near the
+    /// cursor (fast capture), then further away (large items).
     fn regions(&self, target: Target) -> Vec<RelRect> {
         let g = &self.cfg.geometry;
         match target {
@@ -285,9 +313,9 @@ fn covers(outer: Rect, inner: Rect) -> bool {
     outer.left <= inner.left && outer.top <= inner.top && outer.right >= inner.right && outer.bottom >= inner.bottom
 }
 
-/// Fenêtre visée : parmi celles dont la barre est au-dessus du curseur et
-/// couvre son abscisse, la plus basse (la plus en avant d'une cascade). À
-/// défaut, la barre la plus proche du curseur.
+/// Target window: among those whose bar is above the cursor and covers its
+/// x coordinate, the lowest one (the front one of a cascade). Otherwise, the
+/// bar nearest to the cursor.
 fn pick_window(windows: &[InspectWindow], cursor: Point, scale: f32) -> Option<&InspectWindow> {
     let tol = (4.0 * scale).round() as i32;
     windows
@@ -306,24 +334,39 @@ fn pick_window(windows: &[InspectWindow], cursor: Point, scale: f32) -> Option<&
         })
 }
 
-/// Le titre peut être tronqué si la barre sort de l'image à gauche, ou à
-/// droite sans que le bouton de fermeture soit visible.
+/// The title may be truncated if the bar leaves the image on the left, or on
+/// the right without the close button being visible.
 fn title_clipped(w: &InspectWindow, frame: Rect) -> bool {
     w.title_bar.left <= frame.left || (w.close_button.is_none() && w.title_bar.right >= frame.right)
 }
 
-/// Moteur OCR choisi pour la langue du jeu.
+/// OCR engine chosen for the game language.
 #[cfg(windows)]
 pub struct OcrChoice {
     pub engine: ts_ocr::WinOcr,
-    /// Avertissement à montrer à l'utilisateur (module de langue manquant).
-    pub warning: Option<String>,
+    /// The engine cannot read the game's script: a language pack is missing.
+    pub warning: Option<OcrMismatch>,
 }
 
-/// Ouvre le moteur Windows OCR le plus adapté à la langue du jeu : celui de
-/// la langue elle-même, sinon celui du profil Windows s'il lit la même
-/// écriture (un moteur français lit très bien l'anglais), sinon le profil
-/// avec un avertissement expliquant quel module installer.
+/// The available OCR engine reads another script than the game's.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OcrMismatch {
+    /// BCP-47 tag of the engine used instead.
+    pub engine: String,
+    /// The game language, whose OCR pack is missing.
+    pub game: ts_core::Locale,
+}
+
+impl std::fmt::Display for OcrMismatch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "the OCR engine {} cannot read the game's script ({}): add its language pack", self.engine, self.game.native_name())
+    }
+}
+
+/// Opens the Windows OCR engine best suited to the game language: the one
+/// for that language, else the one of the Windows profile if it reads the
+/// same script (a French engine reads English very well), else the profile
+/// one with a warning that explains which pack to install.
 #[cfg(windows)]
 pub fn open_ocr(game: ts_core::Locale) -> Result<OcrChoice, OcrError> {
     use ts_core::{Locale, Script};
@@ -348,14 +391,7 @@ pub fn open_ocr(game: ts_core::Locale) -> Result<OcrChoice, OcrError> {
         (Some(l), script) => l.script() == script,
         (None, _) => false,
     };
-    let warning = (!compatible).then(|| {
-        format!(
-            "Le module OCR « {} » ne lit pas l'écriture du jeu ({}). Ajoutez la langue {} dans Paramètres Windows > Heure et langue > Langue et région, avec la reconnaissance optique de caractères.",
-            engine.language(),
-            game.native_name(),
-            game.native_name()
-        )
-    });
+    let warning = (!compatible).then(|| OcrMismatch { engine: engine.language().to_owned(), game });
     Ok(OcrChoice { engine, warning })
 }
 
@@ -376,7 +412,7 @@ mod tests {
         let ws = [window(100, 100, 800), window(154, 153, 854), window(208, 206, 908)];
         let w = pick_window(&ws, Point::new(500, 400), 4.0 / 3.0).unwrap();
         assert_eq!(w.title_bar.top, 206);
-        // Curseur sur une fenêtre plus haute, hors de l'abscisse des autres.
+        // Cursor on a higher window, outside the x range of the others.
         let w = pick_window(&ws, Point::new(120, 140), 4.0 / 3.0).unwrap();
         assert_eq!(w.title_bar.top, 100);
     }

@@ -1,9 +1,9 @@
-//! Petites fonctions système : curseur, langue, bip.
+//! Small system functions: cursor, language, beep.
 
 use crate::geometry::Point;
 use ts_core::Locale;
 
-/// Position du curseur en pixels physiques.
+/// Cursor position in physical pixels.
 pub fn cursor_pos() -> Option<Point> {
     #[cfg(windows)]
     unsafe {
@@ -16,13 +16,13 @@ pub fn cursor_pos() -> Option<Point> {
     None
 }
 
-/// État du curseur système, tel que Windows le rapporte.
+/// State of the system cursor, as Windows reports it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CursorState {
-    /// Indicateur « affiché » de Windows (faux aussi quand Windows masque le
-    /// pointeur pendant la frappe).
+    /// Windows "showing" flag (also false when Windows hides the pointer
+    /// while typing).
     pub showing: bool,
-    /// Image du curseur ; nulle quand l'application l'a retirée.
+    /// Cursor image; null when the application removed it.
     pub has_image: bool,
 }
 
@@ -32,10 +32,10 @@ impl CursorState {
     }
 }
 
-/// État du curseur système ; `None` si l'information est indisponible.
+/// State of the system cursor; `None` if the information is unavailable.
 ///
-/// Indicatif seulement : selon le jeu et les réglages de Windows, il ne suffit
-/// pas à savoir si un menu est ouvert.
+/// A hint only: depending on the game and the Windows settings, it is not
+/// enough to know whether a menu is open.
 pub fn cursor_state() -> Option<CursorState> {
     #[cfg(windows)]
     unsafe {
@@ -49,8 +49,8 @@ pub fn cursor_state() -> Option<CursorState> {
     None
 }
 
-/// Un bouton de la souris (gauche, droit ou milieu) est-il enfoncé ? Simple
-/// lecture d'état, sans hook ni injection.
+/// Is a mouse button (left, right or middle) down? A plain state read, with
+/// no hook and no injection.
 pub fn mouse_button_down() -> bool {
     #[cfg(windows)]
     unsafe {
@@ -61,7 +61,7 @@ pub fn mouse_button_down() -> bool {
     false
 }
 
-/// Étiquette de langue de l'utilisateur Windows (`fr-FR`).
+/// Language tag of the Windows user (`fr-FR`).
 pub fn user_locale_tag() -> Option<String> {
     #[cfg(windows)]
     unsafe {
@@ -74,17 +74,17 @@ pub fn user_locale_tag() -> Option<String> {
     None
 }
 
-/// Langue de l'utilisateur Windows, si elle fait partie des langues supportées.
+/// Language of the Windows user, if it is one of the supported languages.
 pub fn user_locale() -> Option<Locale> {
     user_locale_tag().as_deref().and_then(Locale::from_tag)
 }
 
-/// Langue du jeu détectée : réglage du jeu d'abord, langue du système ensuite.
+/// Detected game language: game setting first, then system language.
 pub fn detect_game_locale() -> Option<Locale> {
     crate::game_settings::read().language.or_else(user_locale)
 }
 
-/// Bip discret de confirmation.
+/// Discreet confirmation beep.
 pub fn beep() {
     #[cfg(windows)]
     unsafe {
@@ -94,13 +94,13 @@ pub fn beep() {
     }
 }
 
-/// Verrou d'instance unique (mutex nommé) : libéré à la destruction.
+/// Single-instance lock (named mutex): released on drop.
 pub struct InstanceGuard {
     #[cfg(windows)]
     handle: windows::Win32::Foundation::HANDLE,
 }
 
-/// Prend le verrou `name` ; `None` si une autre instance le détient déjà.
+/// Takes the `name` lock; `None` if another instance already holds it.
 pub fn single_instance(name: &str) -> Option<InstanceGuard> {
     #[cfg(windows)]
     unsafe {
@@ -129,8 +129,8 @@ impl Drop for InstanceGuard {
     }
 }
 
-/// Boîte de dialogue bloquante (erreur fatale au démarrage d'une application
-/// sans console).
+/// Blocking dialog box (fatal error at startup of an application without a
+/// console).
 pub fn error_dialog(title: &str, text: &str) {
     #[cfg(windows)]
     unsafe {
@@ -139,11 +139,12 @@ pub fn error_dialog(title: &str, text: &str) {
         MessageBoxW(None, &HSTRING::from(text), &HSTRING::from(title), MB_ICONERROR | MB_OK);
     }
     #[cfg(not(windows))]
-    eprintln!("{title} : {text}");
+    eprintln!("{title}: {text}");
 }
 
-/// Rattache le processus à la console du terminal qui l'a lancé, s'il y en a
-/// une (application sans console : `--help`, diagnostics). Sans effet sinon.
+/// Attaches the process to the console of the terminal that started it, if
+/// there is one (application without a console: `--help`, diagnostics). No
+/// effect otherwise.
 pub fn attach_parent_console() {
     #[cfg(windows)]
     unsafe {
@@ -152,8 +153,8 @@ pub fn attach_parent_console() {
     }
 }
 
-/// Met au premier plan la fenêtre de titre `title` (celle d'une autre
-/// instance) ; `false` si elle n'existe pas.
+/// Brings to the foreground the window titled `title` (the one of another
+/// instance); `false` if it does not exist.
 pub fn focus_window(title: &str) -> bool {
     #[cfg(windows)]
     unsafe {
@@ -175,8 +176,8 @@ pub fn focus_window(title: &str) -> bool {
     }
 }
 
-/// Attend la fin du processus `pid` (au plus `timeout`) ; `true` s'il est
-/// terminé ou introuvable.
+/// Waits for process `pid` to end (at most `timeout`); `true` if it ended or
+/// cannot be found.
 pub fn wait_for_process(pid: u32, timeout: std::time::Duration) -> bool {
     #[cfg(windows)]
     unsafe {

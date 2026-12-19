@@ -1,7 +1,7 @@
-//! Cache disque : un fichier JSON compressé (gzip) par ressource.
+//! Disk cache: one compressed (gzip) JSON file per resource.
 //!
-//! Le snapshot embarqué utilise exactement le même format : générer un
-//! snapshot revient à copier des fichiers de cache.
+//! The embedded snapshot uses exactly the same format: generating a
+//! snapshot amounts to copying cache files.
 
 use crate::resource::{CacheEntry, FORMAT_VERSION, ResourceKey};
 use flate2::Compression;
@@ -29,27 +29,27 @@ impl DiskCache {
         self.dir.join(key.file_name())
     }
 
-    /// Lit une ressource ; `None` si absente, illisible ou d'un ancien format.
+    /// Reads a resource; `None` if missing, unreadable or in an old format.
     pub fn read<T: DeserializeOwned>(&self, key: &ResourceKey) -> Option<CacheEntry<T>> {
         let path = self.path_of(key);
         let file = match std::fs::File::open(&path) {
             Ok(f) => f,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
             Err(e) => {
-                tracing::warn!("cache illisible {} : {e}", path.display());
+                tracing::warn!("unreadable cache {}: {e}", path.display());
                 return None;
             }
         };
         match decode(BufReader::new(file)) {
             Ok(entry) => Some(entry),
             Err(e) => {
-                tracing::warn!("cache ignoré {} : {e}", path.display());
+                tracing::warn!("ignored cache {}: {e}", path.display());
                 None
             }
         }
     }
 
-    /// Écrit une ressource de façon atomique (fichier temporaire puis renommage).
+    /// Writes a resource atomically (temporary file, then rename).
     pub fn write<T: Serialize>(&self, key: &ResourceKey, entry: &CacheEntry<T>) -> std::io::Result<()> {
         std::fs::create_dir_all(&self.dir)?;
         let path = self.path_of(key);
@@ -59,16 +59,16 @@ impl DiskCache {
     }
 }
 
-/// Décode une entrée (gzip + JSON) et vérifie la version du format.
+/// Decodes an entry (gzip + JSON) and checks the format version.
 pub fn decode<T: DeserializeOwned>(reader: impl std::io::Read) -> Result<CacheEntry<T>, String> {
     let entry: CacheEntry<T> = serde_json::from_reader(BufReader::new(GzDecoder::new(reader))).map_err(|e| e.to_string())?;
     if entry.format != FORMAT_VERSION {
-        return Err(format!("format {} (attendu {FORMAT_VERSION})", entry.format));
+        return Err(format!("format {} (expected {FORMAT_VERSION})", entry.format));
     }
     Ok(entry)
 }
 
-/// Encode une entrée (JSON + gzip).
+/// Encodes an entry (JSON + gzip).
 pub fn encode<T: Serialize>(entry: &CacheEntry<T>) -> std::io::Result<Vec<u8>> {
     let mut enc = GzEncoder::new(Vec::new(), Compression::best());
     serde_json::to_writer(&mut enc, entry).map_err(std::io::Error::other)?;
@@ -100,7 +100,7 @@ mod tests {
         let back: CacheEntry<NamesPayload> = cache.read(&key).unwrap();
         assert_eq!(back.validators.etag.as_deref(), Some("\"abc\""));
         assert_eq!(back.payload.get("a", "Name"), Some("Fusil"));
-        // Fichier corrompu → ignoré sans panique.
+        // Corrupted file → ignored without a panic.
         std::fs::write(cache.path_of(&key), b"garbage").unwrap();
         assert!(cache.read::<NamesPayload>(&key).is_none());
         let _ = std::fs::remove_dir_all(dir);

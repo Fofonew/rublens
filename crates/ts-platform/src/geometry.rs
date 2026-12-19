@@ -1,4 +1,4 @@
-//! Géométrie écran en pixels physiques (coordonnées du bureau virtuel).
+//! Screen geometry in physical pixels (virtual desktop coordinates).
 
 use serde::{Deserialize, Serialize};
 
@@ -14,7 +14,7 @@ impl Point {
     }
 }
 
-/// Rectangle demi-ouvert : `left <= x < right`, `top <= y < bottom`.
+/// Half-open rectangle: `left <= x < right`, `top <= y < bottom`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub struct Rect {
     pub left: i32,
@@ -53,7 +53,7 @@ impl Rect {
         p.x >= self.left && p.x < self.right && p.y >= self.top && p.y < self.bottom
     }
 
-    /// Intersection ; `None` si elle est vide.
+    /// Intersection; `None` if it is empty.
     pub fn intersect(&self, other: &Rect) -> Option<Rect> {
         let r = Rect {
             left: self.left.max(other.left),

@@ -1,28 +1,28 @@
-//! Placement de la carte autour de l'élément lu, et du panneau fixe.
+//! Placement of the card around the element read, and of the fixed panel.
 
 use ts_platform::{Point, Rect};
 
-/// Côté préféré de la carte par rapport à l'élément lu.
+/// Preferred side of the card relative to the element read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Side {
-    /// Au-dessus : pour une infobulle, la carte ne cache ni l'objet ni le
-    /// curseur, qui sont dessous.
+    /// Above: for a tooltip, the card hides neither the item nor the cursor,
+    /// which are below.
     #[default]
     Above,
     Below,
     Left,
     Right,
-    /// À gauche ou à droite, du côté où il y a le plus de place, aligné en
-    /// haut : collé au coin haut-gauche ou haut-droit d'une fenêtre
-    /// d'inspection, sans la recouvrir.
+    /// Left or right, on the side with the most room, aligned to the top:
+    /// next to the top-left or top-right corner of an inspection window,
+    /// without covering it.
     Beside,
 }
 
-/// Coin haut-gauche de la carte (`size` en pixels).
+/// Top-left corner of the card (`size` in pixels).
 ///
-/// Le côté préféré est essayé d'abord, puis les autres ; la première position
-/// qui tient entièrement dans `bounds` sans recouvrir l'ancre l'emporte. À
-/// défaut, la première est ramenée dans `bounds`.
+/// The preferred side is tried first, then the others; the first position
+/// that fits entirely in `bounds` without covering the anchor wins. Failing
+/// that, the first one is brought back inside `bounds`.
 pub fn place(size: (u32, u32), anchor: Rect, bounds: Rect, gap: i32, side: Side) -> Point {
     let (w, h) = (size.0 as i32, size.1 as i32);
     let clamp_x = |x: i32| x.min(bounds.right - w).max(bounds.left);
@@ -59,9 +59,9 @@ fn order(side: Side, anchor: Rect, bounds: Rect) -> [Side; 4] {
     }
 }
 
-/// Position du panneau fixe. `x` et `y` (de 0 à 1) placent le bord du
-/// panneau le plus proche du bord de `bounds` : un panneau calé à droite
-/// (`x` ≥ 0,5) grandit vers la gauche, un panneau calé en bas vers le haut.
+/// Position of the fixed panel. `x` and `y` (from 0 to 1) place the panel
+/// edge closest to the edge of `bounds`: a panel docked right (`x` ≥ 0.5)
+/// grows to the left, a panel docked at the bottom grows upwards.
 pub fn panel_position(size: (u32, u32), bounds: Rect, x: f32, y: f32) -> Point {
     let (w, h) = (size.0 as i32, size.1 as i32);
     let edge = |frac: f32, start: i32, len: u32, own: i32| {
@@ -72,7 +72,7 @@ pub fn panel_position(size: (u32, u32), bounds: Rect, x: f32, y: f32) -> Point {
     Point::new(edge(x, bounds.left, bounds.width(), w), edge(y, bounds.top, bounds.height(), h))
 }
 
-/// Inverse de [`panel_position`] : fractions qui redonnent `rect`.
+/// Inverse of [`panel_position`]: fractions that give back `rect`.
 pub fn panel_fractions(rect: Rect, bounds: Rect) -> (f32, f32) {
     let c = rect.center();
     let b = bounds.center();
@@ -117,10 +117,10 @@ mod tests {
 
     #[test]
     fn beside_an_inspect_window_takes_the_roomier_side_at_the_top() {
-        // Barre de titre à gauche de l'écran : la carte se colle à droite.
+        // Title bar on the left of the screen: the card sticks to the right.
         let bar = Rect::new(400, 300, 1300, 327);
         assert_eq!(place((300, 150), bar, SCREEN, 6, Side::Beside), Point::new(1306, 300));
-        // Barre à droite : à gauche, en haut.
+        // Bar on the right: on the left, at the top.
         let bar = Rect::new(2400, 300, 3300, 327);
         assert_eq!(place((300, 150), bar, SCREEN, 6, Side::Beside), Point::new(2094, 300));
     }
@@ -128,18 +128,18 @@ mod tests {
     #[test]
     fn panel_round_trip() {
         let b = Rect::new(0, 0, 3440, 1440);
-        // Calé en haut à droite : le bord droit reste en place quelle que
-        // soit la largeur.
+        // Docked top right: the right edge stays in place whatever the
+        // width.
         let p = panel_position((300, 200), b, 0.98, 0.1);
         assert_eq!(p, Point::new(3371 - 300, 144));
         let wide = panel_position((420, 200), b, 0.98, 0.1);
         assert_eq!(wide.x + 420, p.x + 300);
         let (fx, fy) = panel_fractions(Rect::from_xywh(p.x, p.y, 300, 200), b);
         assert_eq!(panel_position((300, 200), b, fx, fy), p);
-        // Calé en bas à gauche.
+        // Docked bottom left.
         let p = panel_position((300, 200), b, 0.02, 0.95);
         assert_eq!(p, Point::new(69, 1368 - 200));
-        // Jamais hors de la zone.
+        // Never outside the area.
         let p = panel_position((300, 200), b, 1.0, 1.0);
         assert_eq!(p, Point::new(3140, 1240));
     }

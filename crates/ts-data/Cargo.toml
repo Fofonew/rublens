@@ -1,6 +1,6 @@
 [package]
 name = "ts-data"
-description = "Données tarkov.dev : client HTTP conditionnel (ETag), cache disque, snapshot embarqué, rafraîchissement en arrière-plan."
+description = "tarkov.dev data: conditional HTTP client (ETag), disk cache, embedded snapshot, background refresh."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

@@ -1,9 +1,9 @@
-//! Boucle principale : raccourcis, scans (à la demande et automatiques),
-//! carte ou panneau, menu de l'icône, réglages.
+//! Main loop: shortcuts, scans (on demand and automatic), card or panel, tray
+//! icon menu, settings.
 //!
-//! Un seul thread fait tout le travail (un scan prend quelques dizaines de
-//! ms) ; les autres (raccourcis, données, affichage) ne font que lui parler
-//! par des canaux. Aucun verrou partagé, aucun état global.
+//! A single thread does all the work (a scan takes a few tens of ms). The
+//! other threads (shortcuts, data, display) only talk to it through channels.
+//! No shared lock, no global state.
 
 use crate::cards::{self, Failure, PriceInput, ReadyInput};
 use crate::labels::{self, Labels};
@@ -14,19 +14,21 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
-use ts_capture::GdiCapturer;
+use ts_capture::{GdiCapturer, ScreenCapturer};
 use ts_config::{AppPaths, ConfigStore, DisplayMode, Hotkey, Settings};
 use ts_core::pricing::summarize;
 use ts_core::{GameMode, Locale};
-use ts_data::{CatalogStore, DataConfig, DataService};
+use ts_data::{CatalogStore, DataConfig, DataService, IconConfig, IconLookup, IconStore};
 use ts_input::{HotkeyEvent, HotkeyListener};
 use ts_ocr::WinOcr;
 use ts_overlay::{Card, Overlay, OverlayEvent, PanelRequest, ShowRequest, Style, TrayEntry, TrayMenu, external};
 use ts_platform::game::{find_game_window, refresh_game_window, ui_scale_for};
+use ts_platform::game_logs::ModeWatcher;
 use ts_platform::{GameWindow, Point, Rect};
 use ts_scan::{
-    AutoTiming, Confidence, Dwell, Identification, Located, MatchPolicy, Reading, ScanContext, ScanError, ScanKind, ScanTimings, Scanner,
-    ScannerConfig, Step, Target, cursor_locked, identify, identify_short,
+    AutoTiming, Confidence, Dwell, IconPolicy, IconSample, Identification, InspectLooks, Located, MatchPolicy, OcrMismatch, Reading,
+    ScanContext, ScanError, ScanKind, ScanTimings, Scanner, ScannerConfig, Step, Target, cursor_locked, icon_candidates, identify,
+    identify_short, resolve_with_icons,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -36,7 +38,7 @@ enum Action {
     ToggleAuto,
 }
 
-/// Identifiants du menu de l'icône.
+/// Tray icon menu identifiers.
 mod menu {
     pub const PVP: u32 = 1;
     pub const PVE: u32 = 2;
@@ -51,8 +53,7 @@ mod menu {
     pub const INSTALL_UPDATE: u32 = 11;
 }
 
-/// Une demande de scan plus ancienne (touche répétée pendant un scan) est
-/// ignorée.
+/// A scan request older than this (key repeated during a scan) is ignored.
 const STALE_SCAN: Duration = Duration::from_millis(800);
 const TICK: Duration = Duration::from_millis(250);
 const GAME_REFRESH: Duration = Duration::from_secs(2);
@@ -60,13 +61,16 @@ const CONFIG_POLL: Duration = Duration::from_secs(2);
 const TRAY_REFRESH: Duration = Duration::from_secs(60);
 const READY_DURATION: Duration = Duration::from_secs(6);
 const PREVIEW_DURATION: Duration = Duration::from_secs(5);
-/// Première recherche de mise à jour, une fois le démarrage passé.
+/// First update check, once startup is over.
 const FIRST_UPDATE_CHECK: Duration = Duration::from_secs(20);
-/// Lectures automatiques gardées en mémoire (empreinte du nom → objet).
+/// Automatic reads kept in memory (name fingerprint → item).
 const AUTO_CACHE: usize = 512;
-/// Le scan automatique ne trouve plus l'objet (infobulle qui recouvre son
-/// nom pendant qu'elle apparaît…) : la carte reste au moins ce temps.
+/// When the auto scan no longer finds the item (a tooltip covering its name
+/// while it appears…), the card stays at least this long.
 const MISS_GRACE: Duration = Duration::from_millis(1200);
+/// How often the title of an inspect window with a card is checked, to hide
+/// the card once the window closes.
+const INSPECT_CHECK: Duration = Duration::from_millis(500);
 
 struct App {
     paths: AppPaths,
@@ -78,51 +82,89 @@ struct App {
     data: DataService,
     catalogs: Arc<CatalogStore>,
     scanner: Scanner<WinOcr>,
-    ocr_warning: Option<String>,
+    ocr_warning: Option<OcrMismatch>,
     capturer: GdiCapturer,
     policy: MatchPolicy,
+    /// Reference icons, to settle doubtful icon-name reads.
+    icons: Option<IconStore>,
     overlay: Overlay,
     hotkeys: Hotkeys,
     auto: Option<AutoScan>,
     panel: PanelView,
     game: Option<GameWindow>,
     game_checked: Option<Instant>,
+    /// Follows the PvP / PvE mode the player picks in the game.
+    mode_watcher: ModeWatcher,
+    game_logs: Option<std::path::PathBuf>,
     config_mtime: Option<SystemTime>,
     config_checked: Instant,
     tray_refreshed: Instant,
     started: Instant,
     updates: UpdateWorker,
     update_checked: Option<Instant>,
-    /// Version plus récente publiée.
+    /// Newer published version.
     update_available: Option<ts_update::Manifest>,
     installing: bool,
     just_updated: bool,
     quit: bool,
 }
 
-/// Scan automatique en cours.
+/// Running auto scan.
 struct AutoScan {
     dwell: Dwell,
     ticker: Receiver<Instant>,
-    /// Objet dont la carte est affichée sous le curseur.
+    /// Item whose card is shown under the cursor.
     shown: Option<Shown>,
-    /// Lectures déjà faites : empreinte du nom → objet (`None` : inconnu).
+    /// Reads already done: name fingerprint → item (`None`: unknown).
     cache: HashMap<u64, Option<Identification>>,
+    /// Doubtful icon-name read: waiting for the tooltip or the reference
+    /// icons, with the loading bar on the item.
+    doubt: Option<Doubtful>,
+    /// Looks for an inspect window after each click.
+    inspect_looks: InspectLooks,
+    /// Inspect window whose card is shown.
+    inspect: Option<InspectShown>,
 }
 
-/// Carte affichée pour l'objet survolé. Tant que c'est le même objet, elle
-/// ne bouge pas, même si une autre lecture le retrouve ailleurs (l'infobulle
-/// qui apparaît après le nom de l'icône, par exemple).
+/// Card shown next to an inspect window, until the window closes.
+#[derive(Debug, Clone, Copy)]
+struct InspectShown {
+    title_bar: Rect,
+    /// Title text: its fingerprint changes when the window closes.
+    text: Rect,
+    signature: u64,
+    item: usize,
+    checked: Instant,
+}
+
+/// An icon-name read too uncertain to show on its own.
+struct Doubtful {
+    signature: u64,
+    /// The item: the doubt ends when the cursor leaves it.
+    cell: Rect,
+    ctx: ScanContext,
+    /// What the icon name gave, if it could be read and matched.
+    ident: Option<Identification>,
+    candidates: Vec<usize>,
+    sample: Option<IconSample>,
+    /// Some reference icons are still downloading.
+    icons_pending: bool,
+    since: Instant,
+}
+
+/// Card shown for the hovered item. As long as it is the same item, the card
+/// does not move, even if another read finds the item elsewhere (for example
+/// the tooltip that appears after the icon name).
 #[derive(Debug, Clone, Copy)]
 struct Shown {
-    /// Empreinte du dernier nom lu (0 : scan à la demande).
+    /// Fingerprint of the last name read (0: on-demand scan).
     signature: u64,
-    /// Zone que le curseur ne doit pas quitter.
+    /// Area the cursor must not leave.
     area: Rect,
     item: usize,
-    /// Carte d'un scan à la demande : le scan automatique ne la masque pas.
+    /// Card from an on-demand scan: the auto scan does not hide it.
     manual: bool,
-    /// Depuis quand le scan automatique ne retrouve plus rien.
+    /// Since when the auto scan has found nothing.
     missing_since: Option<Instant>,
 }
 
@@ -137,16 +179,25 @@ impl AutoScan {
             hold: Duration::from_millis(a.hold_ms),
             ..AutoTiming::default()
         };
-        AutoScan { dwell: Dwell::new(timing), ticker: tick(Duration::from_millis(a.poll_ms)), shown: None, cache: HashMap::new() }
+        AutoScan {
+            dwell: Dwell::new(timing),
+            ticker: tick(Duration::from_millis(a.poll_ms)),
+            shown: None,
+            cache: HashMap::new(),
+            doubt: None,
+            inspect_looks: InspectLooks::default(),
+            inspect: None,
+        }
     }
 }
 
-/// Panneau fixe : contenu courant et visibilité.
+/// Fixed panel: current content and visibility.
 #[derive(Default)]
 struct PanelView {
     visible: bool,
     content: Option<Card>,
-    /// Aperçu demandé depuis les réglages : visible même jeu en arrière-plan.
+    /// Preview requested from the settings: visible even with the game in the
+    /// background.
     preview_until: Option<Instant>,
 }
 
@@ -154,15 +205,13 @@ pub fn run(paths: AppPaths, just_updated: bool) -> Result<()> {
     if let Ok(exe) = std::env::current_exe() {
         ts_update::remove_leftovers(&exe);
     }
-    let (store, _) = ConfigStore::open(&paths.config_file).context("lecture de la configuration")?;
+    let (store, _) = ConfigStore::open(&paths.config_file).context("reading the configuration")?;
     let store = Arc::new(store);
     let settings = store.get();
 
     let game_settings = ts_platform::game_settings::read();
     if game_settings.fullscreen_mode.is_some_and(|m| !m.overlay_compatible()) {
-        tracing::warn!(
-            "le jeu est en plein écran exclusif : la carte ne peut pas s'afficher par-dessus ; passez en « Fenêtré sans bordure »"
-        );
+        tracing::warn!("the game is in exclusive fullscreen: the card cannot be shown on top of it; switch to borderless windowed");
     }
     let detected_game_locale = game_settings.language.or_else(ts_platform::system::user_locale);
     let locale = settings.general.game_language.resolve(detected_game_locale);
@@ -170,13 +219,14 @@ pub fn run(paths: AppPaths, just_updated: bool) -> Result<()> {
 
     let data = DataService::start(data_config(&settings, &paths, locale));
     let catalogs = data.store();
-    let ocr = ts_scan::open_ocr(locale).context("aucun moteur OCR Windows disponible")?;
-    tracing::info!("langue du jeu : {locale} ; OCR : {}", ocr.engine.language());
+    let ocr = ts_scan::open_ocr(locale).context("no Windows OCR engine available")?;
+    tracing::info!("game language: {locale}; OCR: {}", ocr.engine.language());
     if let Some(w) = &ocr.warning {
         tracing::warn!("{w}");
     }
-    let (overlay, overlay_events) = Overlay::start(style(&settings), Some(TrayMenu::default())).context("création de l'affichage")?;
+    let (overlay, overlay_events) = Overlay::start(style(&settings), Some(TrayMenu::default())).context("creating the display")?;
 
+    let icons = icon_store(&settings, &paths);
     let mut app = App {
         hotkeys: Hotkeys::new(bindings(&settings)),
         auto: settings.scan.auto.enabled.then(|| AutoScan::new(&settings)),
@@ -194,9 +244,12 @@ pub fn run(paths: AppPaths, just_updated: bool) -> Result<()> {
         ocr_warning: ocr.warning,
         capturer: GdiCapturer::new(),
         policy: MatchPolicy::default(),
+        icons,
         overlay,
         game: None,
         game_checked: None,
+        mode_watcher: ModeWatcher::new(),
+        game_logs: ts_platform::game_logs::logs_dir(),
         config_checked: Instant::now(),
         tray_refreshed: Instant::now(),
         started: Instant::now(),
@@ -207,6 +260,7 @@ pub fn run(paths: AppPaths, just_updated: bool) -> Result<()> {
         just_updated,
         quit: false,
     };
+    app.overlay.exclude_from_capture(app.settings.overlay.hide_from_captures);
     app.refresh_tray();
     app.show_ready();
 
@@ -221,7 +275,7 @@ pub fn run(paths: AppPaths, just_updated: bool) -> Result<()> {
         select! {
             recv(hotkey_events) -> ev => match ev {
                 Ok(ev) => app.on_hotkey(ev),
-                // Thread des raccourcis arrêté : il sera relancé au prochain tick.
+                // Hotkey thread stopped: it is restarted on the next tick.
                 Err(_) => app.hotkeys.reset(),
             },
             recv(auto_ticks) -> _ => app.on_auto_tick(),
@@ -238,7 +292,7 @@ pub fn run(paths: AppPaths, just_updated: bool) -> Result<()> {
             break;
         }
     }
-    tracing::info!("arrêt demandé");
+    tracing::info!("shutdown requested");
     Ok(())
 }
 
@@ -259,7 +313,7 @@ impl App {
         self.maybe_check_update(now);
     }
 
-    /// Recherche régulière des mises à jour (jamais installées sans demande).
+    /// Periodic update check (updates are never installed without a request).
     fn maybe_check_update(&mut self, now: Instant) {
         let u = &self.settings.update;
         if !u.check || self.installing {
@@ -285,7 +339,7 @@ impl App {
             return;
         }
         self.installing = true;
-        tracing::info!("installation de la version {}", manifest.version);
+        tracing::info!("installing version {}", manifest.version);
         let card = Card::message(format!("{} (v{})", self.labels.update_installing, manifest.version), None, ts_overlay::Tone::Normal);
         self.toast(card, Duration::from_secs(4));
         self.updates.send(update::Request::Install { url: self.settings.update.manifest_url.clone(), manifest });
@@ -297,12 +351,12 @@ impl App {
         match ev {
             update::Event::Available { manifest, manual } => {
                 let new = self.update_available.as_ref().is_none_or(|m| m.version != manifest.version);
-                tracing::info!("mise à jour disponible : {} (installée : {})", manifest.version, update::CURRENT);
-                // En jeu, on ne fait que l'indiquer dans le menu : pas de carte
-                // qui surgit sans avoir été demandée.
+                tracing::info!("update available: {} (installed: {})", manifest.version, update::CURRENT);
+                // In game, it is only shown in the menu: no card pops up
+                // unrequested.
                 if manual || (new && !self.game_foreground()) {
                     let card = Card::message(
-                        format!("{} : v{}", l.update_available, manifest.version),
+                        l.pair(l.update_available, &format!("v{}", manifest.version)),
                         Some(l.update_hint.to_owned()),
                         ts_overlay::Tone::Normal,
                     );
@@ -312,7 +366,7 @@ impl App {
                 self.refresh_tray();
             }
             update::Event::UpToDate { manual } => {
-                tracing::info!("à jour ({})", update::CURRENT);
+                tracing::info!("up to date ({})", update::CURRENT);
                 if manual {
                     let card = Card::message(format!("{} (v{})", l.up_to_date, update::CURRENT), None, ts_overlay::Tone::Normal);
                     self.toast(card, Duration::from_secs(4));
@@ -320,9 +374,9 @@ impl App {
             }
             update::Event::CheckFailed { manual, error, not_found } => {
                 if not_found {
-                    tracing::info!("aucune release publiée ({error})");
+                    tracing::info!("no release published ({error})");
                 } else {
-                    tracing::warn!("recherche de mise à jour impossible : {error}");
+                    tracing::warn!("update check failed: {error}");
                 }
                 if manual {
                     let (title, footer) = if not_found { (l.no_release, None) } else { (l.update_failed, Some(error)) };
@@ -330,12 +384,12 @@ impl App {
                 }
             }
             update::Event::Installed { exe, version } => {
-                tracing::info!("version {version} installée : redémarrage");
+                tracing::info!("version {version} installed: restarting");
                 let pid = std::process::id().to_string();
                 match std::process::Command::new(&exe).args(["--after-update", &pid]).spawn() {
                     Ok(_) => self.quit = true,
                     Err(e) => {
-                        tracing::error!("relance impossible : {e}");
+                        tracing::error!("restart failed: {e}");
                         self.installing = false;
                         let card = Card::message(l.update_failed, Some(e.to_string()), ts_overlay::Tone::Error);
                         self.toast(card, Duration::from_secs(8));
@@ -343,10 +397,10 @@ impl App {
                 }
             }
             update::Event::InstallFailed { error } => {
-                tracing::error!("mise à jour impossible : {error}");
+                tracing::error!("update failed: {error}");
                 self.installing = false;
                 if let Some(page) = self.update_available.as_ref().map(|m| m.page.clone()).filter(|p| p.starts_with("https://")) {
-                    // Téléchargement manuel depuis la page de la release.
+                    // Manual download from the release page.
                     open_with("explorer.exe", Path::new(&page));
                 }
                 self.toast(Card::message(l.update_failed, Some(error), ts_overlay::Tone::Error), Duration::from_secs(8));
@@ -364,14 +418,15 @@ impl App {
             return;
         }
         self.game_checked = Some(now);
+        self.follow_game_mode();
         let refreshed = self.game.as_ref().and_then(|g| refresh_game_window(g.hwnd));
         let game = refreshed.or_else(find_game_window);
         if game.is_some() != self.game.is_some() {
             match &game {
                 Some(g) => {
-                    tracing::info!("jeu détecté : {}x{}, échelle d'UI {:.3}", g.client_rect.width(), g.client_rect.height(), g.ui_scale())
+                    tracing::info!("game detected: {}x{}, UI scale {:.3}", g.client_rect.width(), g.client_rect.height(), g.ui_scale())
                 }
-                None => tracing::info!("jeu fermé"),
+                None => tracing::info!("game closed"),
             }
         }
         self.game = game;
@@ -381,7 +436,7 @@ impl App {
         match ev.action {
             Action::Scan(kind) => {
                 if ev.at.elapsed() > STALE_SCAN {
-                    tracing::debug!("scan ignoré (demande trop ancienne)");
+                    tracing::debug!("scan ignored (request too old)");
                     return;
                 }
                 self.scan(kind);
@@ -424,11 +479,28 @@ impl App {
     }
 
     fn on_catalog(&mut self) {
-        // Mode ou langue changés : les indices d'objets ont pu changer.
+        // Mode or language changed: the item indices may have changed.
         if let Some(a) = self.auto.as_mut() {
             a.cache.clear();
         }
         self.refresh_tray();
+    }
+
+    /// The game reported a mode (main menu choice): the prices follow it.
+    fn follow_game_mode(&mut self) {
+        if !self.settings.general.follow_game_mode {
+            return;
+        }
+        if self.game_logs.is_none() && self.game.is_some() {
+            // Installed or moved since the start.
+            self.game_logs = ts_platform::game_logs::logs_dir();
+        }
+        let Some(logs) = self.game_logs.clone() else { return };
+        let Some(mode) = self.mode_watcher.poll(&logs) else { return };
+        if mode != self.settings.general.game_mode {
+            tracing::info!("game mode from the game logs: {mode:?}");
+            self.set_mode(mode);
+        }
     }
 
     fn set_mode(&mut self, mode: GameMode) {
@@ -437,12 +509,12 @@ impl App {
 
     fn update_settings(&mut self, f: impl FnOnce(&mut Settings)) {
         if let Err(e) = self.store.update(f) {
-            tracing::warn!("réglage non enregistré : {e}");
+            tracing::warn!("setting not saved: {e}");
         }
     }
 
-    /// Zone de scan et échelle : la fenêtre du jeu si le curseur y est, sinon
-    /// l'écran sous le curseur (si les raccourcis hors jeu sont permis).
+    /// Scan area and scale: the game window if the cursor is in it, otherwise
+    /// the screen under the cursor (if shortcuts outside the game are allowed).
     fn scan_context(&self, cursor: Point) -> Result<ScanContext, Option<(Rect, f32)>> {
         let monitor = || ts_platform::display::monitor_at(cursor).map(|m| (m.rect, ui_scale_for(m.rect.width(), m.rect.height())));
         match &self.game {
@@ -454,13 +526,13 @@ impl App {
         }
     }
 
-    /// Scan à la demande : capture → lecture → identification → carte.
+    /// On-demand scan: capture → read → identification → card.
     fn scan(&mut self, kind: ScanKind) {
         let started = Instant::now();
         let Some(cursor) = ts_platform::system::cursor_pos() else { return };
         self.refresh_game(started, true);
-        // Lecture au clic : jamais en raid (Shift+clic y sert à tirer en
-        // courant), jamais hors du jeu, et sans message d'échec.
+        // Read on click: never in raid (Shift+click fires while running
+        // there), never outside the game, and with no failure message.
         let quiet = kind == ScanKind::Quick;
         if quiet && (!self.game_foreground() || self.game.as_ref().is_some_and(|g| cursor_locked(g.client_rect, cursor))) {
             return;
@@ -475,7 +547,7 @@ impl App {
         let reading = match self.scanner.scan(&mut self.capturer, &ctx, kind, &mut t) {
             Ok(r) => r,
             Err(e) => {
-                tracing::info!("scan {kind:?} : {e} ({} ms)", started.elapsed().as_millis());
+                tracing::info!("scan {kind:?}: {e} ({} ms)", started.elapsed().as_millis());
                 if !quiet {
                     let failure = match e {
                         ScanError::NothingFound => Failure::NothingFound,
@@ -494,23 +566,23 @@ impl App {
             return self.show_failure(&Failure::DataLoading, cursor, ctx.bounds, ctx.ui_scale);
         }
         let Some(ident) = self.identify(&reading) else {
-            tracing::info!("scan {kind:?} : « {} » inconnu", reading.text);
+            tracing::info!("scan {kind:?}: \"{}\" unknown", reading.text);
             return self.show_failure(&Failure::Unknown(reading.text), cursor, ctx.bounds, ctx.ui_scale);
         };
         let keep_inside = (reading.target == Target::Cell).then_some(reading.anchor);
         let name = self.present(&ident, reading.target, reading.anchor, keep_inside, &ctx, false);
-        // Le scan automatique ne redessinera pas cet objet ailleurs.
-        let area = self.hover_area(reading.target, reading.anchor, cursor, ctx.ui_scale);
+        // The auto scan will not draw this item elsewhere.
+        let area = self.hover_area(reading.target, reading.anchor, cursor, ctx.ui_scale, false);
         if let Some(a) = self.auto.as_mut() {
             a.shown = Some(Shown { signature: 0, area, item: ident.item_index, manual: true, missing_since: None });
         }
         tracing::info!(
-            "scan {kind:?} : {:?} « {} » → {} ({:.0} %{}) | capture {:.0} ms ×{}, détection {:.1} ms, OCR {:.1} ms, total {} ms",
+            "scan {kind:?}: {:?} \"{}\" → {} ({:.0} %{}) | capture {:.0} ms ×{}, detection {:.1} ms, OCR {:.1} ms, total {} ms",
             reading.target,
             reading.text,
             name.unwrap_or_default(),
             ident.score * 100.0,
-            ident.doubt.map(|d| format!(", doute : {d:?}")).unwrap_or_default(),
+            ident.doubt.map(|d| format!(", doubt: {d:?}")).unwrap_or_default(),
             t.capture.as_secs_f64() * 1000.0,
             t.captures,
             t.detect.as_secs_f64() * 1000.0,
@@ -527,11 +599,11 @@ impl App {
         }
     }
 
-    /// Scan automatique : relevé du curseur, lecture quand il s'arrête.
+    /// Auto scan: tracks the cursor and reads when it stops.
     fn on_auto_tick(&mut self) {
         let Some(mut auto) = self.auto.take() else { return };
         self.auto_step(&mut auto);
-        // Le scan automatique a pu être coupé entre-temps (réglages).
+        // The auto scan may have been turned off meanwhile (settings).
         if self.settings.scan.auto.enabled && self.auto.is_none() {
             self.auto = Some(auto);
         }
@@ -550,39 +622,52 @@ impl App {
         let card_mode = self.settings.overlay.display == DisplayMode::Card;
         let Some(game) = game else {
             auto.dwell.away();
+            self.end_doubt(auto);
             if auto.shown.take().is_some() && card_mode {
                 self.overlay.hide();
             }
             return;
         };
-        // Bouton enfoncé (clic, glisser-déposer) : pas de lecture. La carte
-        // reste : elle disparaît d'elle-même si le curseur quitte l'objet.
-        if ts_platform::system::mouse_button_down() {
+        let ctx = ScanContext { cursor, bounds: game.client_rect, ui_scale: game.ui_scale() };
+        let button_down = ts_platform::system::mouse_button_down();
+        if auto.inspect_looks.observe(now, button_down) && self.settings.scan.auto.inspect {
+            self.look_for_inspect(auto, &ctx, now);
+        }
+        self.check_inspect(auto, now);
+        // Button held down (click, drag and drop): no read. The card stays: it
+        // goes away by itself if the cursor leaves the item.
+        if button_down {
             auto.dwell.away();
+            self.end_doubt(auto);
             return;
         }
-        // Le curseur a quitté l'objet affiché : la carte disparaît (l'affichage
-        // le fait de son côté).
+        // The cursor left the shown item: the card goes away (the display
+        // handles that on its side).
         if auto.shown.is_some_and(|s| !s.area.contains(cursor)) {
             auto.shown = None;
         }
+        let search = auto.dwell.timing().search;
+        if auto.doubt.as_ref().is_some_and(|d| !d.cell.contains(cursor) || now.duration_since(d.since) >= search) {
+            self.end_doubt(auto);
+        }
+        self.settle_doubt_with_icons(auto, cursor);
         if auto.dwell.observe(now, cursor) != Step::Probe {
             return;
         }
 
-        let ctx = ScanContext { cursor, bounds: game.client_rect, ui_scale: game.ui_scale() };
         let mut t = ScanTimings::default();
-        let found = match self.scanner.locate(&mut self.capturer, &ctx, ScanKind::Quick.order(), &mut t) {
+        let order = self.auto_order(auto.doubt.is_some());
+        let found = match self.scanner.locate(&mut self.capturer, &ctx, &order, &mut t) {
             Ok(f) => f.filter(|f| f.text_rect.is_some()),
             Err(e) => {
-                tracing::debug!("scan auto : {e}");
+                tracing::debug!("auto scan: {e}");
                 None
             }
         };
         let Some(found) = found else {
             auto.dwell.probed(now, false);
-            // Plus rien sous le curseur immobile : la carte reste un moment
-            // (infobulle en train d'apparaître), puis disparaît.
+            // Nothing left under the still cursor: the card stays for a
+            // moment (a tooltip may be appearing), then goes away.
             if let Some(shown) = auto.shown.as_mut().filter(|s| !s.manual) {
                 let since = *shown.missing_since.get_or_insert(now);
                 if now.duration_since(since) >= MISS_GRACE {
@@ -594,12 +679,17 @@ impl App {
             }
             return;
         };
-        auto.dwell.probed(now, true);
         let signature = found.signature();
+        if auto.doubt.as_ref().is_some_and(|d| d.signature == signature) {
+            // Same doubtful name: keep looking for the tooltip.
+            auto.dwell.probed(now, false);
+            return;
+        }
+        auto.dwell.probed(now, true);
         if let Some(shown) = auto.shown.as_mut() {
             shown.missing_since = None;
             if shown.signature == signature {
-                return; // déjà affiché
+                return; // already shown
             }
         }
         let ident = match auto.cache.get(&signature) {
@@ -613,20 +703,28 @@ impl App {
                 ident
             }
         };
-        // En automatique, seulement les lectures sûres : jamais de carte
-        // douteuse qui surgit sans avoir été demandée.
-        let Some(ident) = ident.filter(|i| i.confidence == Confidence::High) else { return };
-        // Même objet, retrouvé autrement (infobulle après le nom de l'icône) :
-        // la carte ne bouge pas.
-        if let Some(shown) = auto.shown.as_mut().filter(|s| s.item == ident.item_index) {
-            shown.signature = signature;
-            return;
-        }
-        let area = self.hover_area(found.target, found.anchor, cursor, ctx.ui_scale);
-        self.present(&ident, found.target, found.anchor, Some(area), &ctx, true);
-        auto.shown = Some(Shown { signature, area, item: ident.item_index, manual: false, missing_since: None });
+        // In auto mode, only sure reads: a doubtful card never pops up
+        // unrequested. A doubtful icon name is settled by the icons or the
+        // tooltip; an unreadable or unknown one by the tooltip.
+        let ident = match (auto_read(found.target, ident.as_ref()), ident) {
+            (AutoRead::Show, Some(ident)) => ident,
+            (AutoRead::Doubt, ident) => {
+                let doubt = self.doubt_for(&found, signature, ctx, ident, now);
+                match self.icon_decision(&doubt) {
+                    (Some(settled), _) => settled,
+                    (None, pending) => {
+                        self.start_doubt(auto, Doubtful { icons_pending: pending, ..doubt });
+                        // Probe again soon: the tooltip shows up in about half a second.
+                        auto.dwell.probed(now, false);
+                        return;
+                    }
+                }
+            }
+            _ => return,
+        };
+        self.show_auto(auto, &ident, &found, signature, &ctx);
         tracing::debug!(
-            "scan auto : {:?} → {:.0} % | capture {:.0} ms ×{}, OCR {:.1} ms",
+            "auto scan: {:?} → {:.0} % | capture {:.0} ms ×{}, OCR {:.1} ms",
             found.target,
             ident.score * 100.0,
             t.capture.as_secs_f64() * 1000.0,
@@ -635,35 +733,205 @@ impl App {
         );
     }
 
-    /// Zone de l'objet survolé : sa case, ou un disque autour du curseur pour
-    /// une infobulle.
-    fn hover_area(&self, target: Target, anchor: Rect, cursor: Point, ui_scale: f32) -> Rect {
-        match target {
-            Target::Cell => anchor,
-            Target::Tooltip | Target::Inspect => {
-                let r = (self.settings.overlay.hide_on_move_px.max(40) as f32 * ui_scale) as i32;
-                Rect::new(cursor.x - r, cursor.y - r, cursor.x + r, cursor.y + r)
+    /// What the automatic scan looks for, in order. While an icon name is
+    /// doubtful, the tooltip comes first: the icon name would be found again.
+    fn auto_order(&self, doubtful: bool) -> Vec<Target> {
+        let a = &self.settings.scan.auto;
+        let mut order = Vec::with_capacity(2);
+        if a.tooltip && doubtful {
+            order.push(Target::Tooltip);
+        }
+        if a.icon_name {
+            order.push(Target::Cell);
+        }
+        if a.tooltip && !doubtful {
+            order.push(Target::Tooltip);
+        }
+        order
+    }
+
+    /// Card for a sure automatic read, unless that item is already shown.
+    fn show_auto(&mut self, auto: &mut AutoScan, ident: &Identification, found: &Located, signature: u64, ctx: &ScanContext) {
+        // A tooltip that settles a doubtful icon: the item's frame is known.
+        let cell = auto.doubt.as_ref().map(|d| d.cell).filter(|c| c.contains(ctx.cursor));
+        self.end_doubt(auto);
+        // Same item, found another way (tooltip after the icon name): the card
+        // does not move.
+        if let Some(shown) = auto.shown.as_mut().filter(|s| s.item == ident.item_index) {
+            shown.signature = signature;
+            return;
+        }
+        // The item of the open inspect window: its card stays there.
+        if auto.inspect.is_some_and(|i| i.item == ident.item_index) {
+            return;
+        }
+        auto.inspect = None;
+        let area = cell.unwrap_or_else(|| self.hover_area(found.target, found.anchor, ctx.cursor, ctx.ui_scale, true));
+        self.present(ident, found.target, found.anchor, Some(area), ctx, true);
+        auto.shown = Some(Shown { signature, area, item: ident.item_index, manual: false, missing_since: None });
+    }
+
+    /// A click may have opened an inspect window: if one is there, its card
+    /// shows next to it.
+    fn look_for_inspect(&mut self, auto: &mut AutoScan, ctx: &ScanContext, now: Instant) {
+        let mut t = ScanTimings::default();
+        let found = match self.scanner.locate(&mut self.capturer, ctx, &[Target::Inspect], &mut t) {
+            Ok(Some(found)) => found,
+            Ok(None) => return,
+            Err(e) => {
+                tracing::debug!("inspect look: {e}");
+                return;
+            }
+        };
+        let Some(text) = found.text_rect else { return };
+        let signature = found.signature();
+        // Same window at the same place: its card is already there.
+        if auto.inspect.is_some_and(|i| i.signature == signature && i.title_bar == found.anchor) {
+            auto.inspect_looks.done();
+            return;
+        }
+        let Some(ident) = self.read_and_identify(&found, &mut t).filter(|i| i.confidence == Confidence::High) else { return };
+        auto.inspect_looks.done();
+        self.end_doubt(auto);
+        self.present(&ident, Target::Inspect, found.anchor, None, ctx, true);
+        // The card under the cursor, if any, was replaced.
+        auto.shown = None;
+        auto.inspect = Some(InspectShown { title_bar: found.anchor, text, signature, item: ident.item_index, checked: now });
+        tracing::debug!(
+            "auto inspect: capture {:.0} ms ×{}, OCR {:.1} ms",
+            t.capture.as_secs_f64() * 1000.0,
+            t.captures,
+            t.ocr.as_secs_f64() * 1000.0
+        );
+    }
+
+    /// The inspect window with a card closed (cross, Escape): its card goes.
+    fn check_inspect(&mut self, auto: &mut AutoScan, now: Instant) {
+        let Some(shown) = auto.inspect.as_mut() else { return };
+        if now.duration_since(shown.checked) < INSPECT_CHECK {
+            return;
+        }
+        shown.checked = now;
+        let still_open = self.capturer.capture(shown.text).is_ok_and(|f| ts_scan::text_signature(&f, shown.text) == shown.signature);
+        if !still_open {
+            auto.inspect = None;
+            if self.settings.overlay.display == DisplayMode::Card {
+                self.overlay.hide();
             }
         }
+    }
+
+    fn doubt_for(&self, found: &Located, signature: u64, ctx: ScanContext, ident: Option<Identification>, now: Instant) -> Doubtful {
+        let catalog = self.catalogs.catalog();
+        // Without a read name there are no candidates to compare.
+        let enabled = self.icons.is_some() && ident.is_some();
+        let candidates = match &ident {
+            Some(ident) if enabled => icon_candidates(&catalog, ident, found.cells, &self.icon_policy()),
+            _ => Vec::new(),
+        };
+        let sample = found.cells.filter(|_| enabled).and_then(|cells| IconSample::from_frame(&found.frame, found.anchor, cells));
+        Doubtful { signature, cell: found.anchor, ctx, ident, candidates, sample, icons_pending: false, since: now }
+    }
+
+    /// Compares the captured icon with the candidates' reference icons:
+    /// the settled item, and whether some icons are still downloading.
+    fn icon_decision(&self, doubt: &Doubtful) -> (Option<Identification>, bool) {
+        let (Some(store), Some(sample), Some(ident)) = (self.icons.as_ref(), doubt.sample.as_ref(), doubt.ident.as_ref()) else {
+            return (None, false);
+        };
+        let catalog = self.catalogs.catalog();
+        let mut pending = false;
+        let scores: Vec<(usize, Option<f32>)> = doubt
+            .candidates
+            .iter()
+            .map(|&i| {
+                let score = match catalog.item(i).map(|it| store.get(&it.id)) {
+                    Some(IconLookup::Ready(img)) => sample.similarity(&img),
+                    Some(IconLookup::Pending) => {
+                        pending = true;
+                        None
+                    }
+                    Some(IconLookup::Missing) | None => None,
+                };
+                (i, score)
+            })
+            .collect();
+        let settled = resolve_with_icons(ident, &scores, &self.icon_policy());
+        if let Some(s) = &settled {
+            let name = catalog.item(s.item_index).map(|it| it.display_name()).unwrap_or_default();
+            tracing::info!("auto scan: icon → {name} ({} candidates)", scores.len());
+        }
+        (settled, pending)
+    }
+
+    fn icon_policy(&self) -> IconPolicy {
+        let i = &self.settings.scan.icons;
+        IconPolicy { min_similarity: i.min_similarity, min_margin: i.min_margin, ..IconPolicy::default() }
+    }
+
+    /// Reference icons arrived for a doubtful read: try again.
+    fn settle_doubt_with_icons(&mut self, auto: &mut AutoScan, cursor: Point) {
+        let Some(store) = self.icons.as_ref() else { return };
+        let arrived = store.events().try_iter().count() > 0;
+        if !arrived || !auto.doubt.as_ref().is_some_and(|d| d.icons_pending) {
+            return;
+        }
+        let Some(mut doubt) = auto.doubt.take() else { return };
+        let (settled, pending) = self.icon_decision(&doubt);
+        doubt.icons_pending = pending;
+        let Some(ident) = settled else {
+            // Nothing left to wait for without the tooltip: no more bar.
+            let waiting = pending || self.settings.scan.auto.tooltip;
+            auto.doubt = Some(doubt);
+            if !waiting {
+                self.end_doubt(auto);
+            }
+            return;
+        };
+        let ctx = ScanContext { cursor, ..doubt.ctx };
+        let area = doubt.cell;
+        self.present(&ident, Target::Cell, doubt.cell, Some(area), &ctx, true);
+        auto.shown = Some(Shown { signature: doubt.signature, area, item: ident.item_index, manual: false, missing_since: None });
+        self.overlay.progress_hide();
+    }
+
+    fn start_doubt(&mut self, auto: &mut AutoScan, doubt: Doubtful) {
+        let waiting = doubt.icons_pending || self.settings.scan.auto.tooltip;
+        if self.settings.scan.auto.progress && waiting {
+            self.overlay.progress(doubt.cell, doubt.ctx.ui_scale);
+        }
+        auto.doubt = Some(doubt);
+    }
+
+    fn end_doubt(&mut self, auto: &mut AutoScan) {
+        if auto.doubt.take().is_some() {
+            self.overlay.progress_hide();
+        }
+    }
+
+    /// Area of the hovered item: its cell, or a disc around the cursor for a
+    /// tooltip.
+    fn hover_area(&self, target: Target, anchor: Rect, cursor: Point, ui_scale: f32, auto: bool) -> Rect {
+        hover_area(&self.settings, target, anchor, cursor, ui_scale, auto)
     }
 
     fn read_and_identify(&mut self, found: &Located, t: &mut ScanTimings) -> Option<Identification> {
         let reading = self.scanner.read(found, t).ok()?;
         let ident = self.identify(&reading);
         tracing::info!(
-            "scan auto : {:?} « {} » → {}",
+            "auto scan: {:?} \"{}\" → {}",
             reading.target,
             reading.text,
             ident
                 .as_ref()
                 .and_then(|i| self.catalogs.catalog().item(i.item_index).map(|it| it.display_name()))
-                .unwrap_or_else(|| "inconnu".into())
+                .unwrap_or_else(|| "unknown".into())
         );
         ident
     }
 
-    /// Affiche les prix de l'objet identifié (carte ou panneau) ; renvoie son
-    /// nom.
+    /// Shows the prices of the identified item (card or panel) and returns its
+    /// name.
     fn present(
         &mut self,
         ident: &Identification,
@@ -682,7 +950,7 @@ impl App {
             summary: &summary,
             ident,
             catalog: &catalog,
-            fields: self.settings.overlay.fields,
+            fields: self.settings.effective_fields(),
             rules: &rules,
             labels: self.labels,
             now: ts_core::time::now_unix(),
@@ -692,11 +960,15 @@ impl App {
             DisplayMode::Card => {
                 let o = &self.settings.overlay;
                 let side = if target == Target::Inspect { o.inspect_side } else { o.tooltip_side };
-                // En automatique, la carte reste tant que le curseur est sur l'objet.
+                // In auto mode, the card stays while the cursor is on the item.
                 let duration = if auto { Duration::from_secs(600) } else { Duration::from_millis(o.duration_ms) };
                 let mut req = self.request(anchor, ctx.cursor, ctx.bounds, ctx.ui_scale, duration, side);
                 if let Some(r) = keep_inside {
                     req.keep_inside = Some(inflate(r, (4.0 * ctx.ui_scale) as i32));
+                    req.hide_on_move = None;
+                }
+                // An automatic inspect card stays until the window closes.
+                if auto && target == Target::Inspect {
                     req.hide_on_move = None;
                 }
                 self.overlay.show(card, req);
@@ -735,7 +1007,7 @@ impl App {
         self.overlay.show(card, req);
     }
 
-    /// Carte de démarrage (ou premier contenu du panneau).
+    /// Startup card (or first content of the panel).
     fn show_ready(&mut self) {
         self.refresh_game(Instant::now(), true);
         let card = self.ready_card();
@@ -747,6 +1019,7 @@ impl App {
 
     fn ready_card(&self) -> Card {
         let s = &self.settings.scan;
+        let ocr_note = self.ocr_warning.as_ref().map(|w| self.labels.ocr_missing(&w.engine, w.game.native_name()));
         cards::ready_card(&ReadyInput {
             labels: self.labels,
             scan_key: self.labels.key(&s.hover.hotkey),
@@ -755,14 +1028,14 @@ impl App {
             mode: self.settings.general.game_mode,
             game_language: self.locale,
             status: &self.catalogs.status(),
-            warning: self.ocr_warning.as_deref(),
+            warning: ocr_note.as_deref(),
             now: ts_core::time::now_unix(),
             version: update::CURRENT,
             just_updated: self.just_updated,
         })
     }
 
-    /// Zone du jeu (ou de l'écran sous le curseur) et son échelle d'UI.
+    /// Game area (or the screen under the cursor) and its UI scale.
     fn screen(&self) -> Option<(Rect, f32)> {
         match &self.game {
             Some(g) if !g.minimized => Some((g.client_rect, g.ui_scale())),
@@ -773,7 +1046,7 @@ impl App {
         }
     }
 
-    /// Notification brève, en bas à droite du jeu (ou dans le panneau).
+    /// Short notification, at the bottom right of the game (or in the panel).
     fn toast(&mut self, card: Card, duration: Duration) {
         if self.settings.overlay.display == DisplayMode::Panel && self.panel.visible {
             if let Some(req) = self.panel_request() {
@@ -791,14 +1064,14 @@ impl App {
         );
     }
 
-    /// Aperçu demandé depuis la fenêtre de réglages.
+    /// Preview requested from the settings window.
     fn show_preview(&mut self) {
         let card =
-            cards::sample_card(self.settings.overlay.fields, &self.settings.sell_rules(), self.labels, self.settings.general.game_mode);
+            cards::sample_card(self.settings.effective_fields(), &self.settings.sell_rules(), self.labels, self.settings.general.game_mode);
         let Some((bounds, ui_scale)) = self.screen() else { return };
         match self.settings.overlay.display {
             DisplayMode::Card => {
-                // Objet fictif de 2×1 cases au centre de l'écran du jeu.
+                // Dummy 2×1 item at the center of the game screen.
                 let c = bounds.center();
                 let (w, h) = ((126.0 * ui_scale) as u32, (63.0 * ui_scale) as u32);
                 let anchor = Rect::from_xywh(c.x - w as i32 / 2, c.y - h as i32 / 2, w, h);
@@ -822,7 +1095,7 @@ impl App {
         Some(PanelRequest { bounds, scale: ui_scale * o.scale, x: o.panel.x, y: o.panel.y, locked: o.panel.locked })
     }
 
-    /// Déverrouillé, le panneau rappelle comment le déplacer et le verrouiller.
+    /// When unlocked, the panel recalls how to move and lock it.
     fn with_panel_hint(&self, mut card: Card) -> Card {
         if !self.settings.overlay.panel.locked {
             let hint = self.labels.panel_hint;
@@ -848,8 +1121,8 @@ impl App {
         self.panel.visible = true;
     }
 
-    /// Le panneau n'est visible que par-dessus le jeu au premier plan (ou
-    /// déverrouillé, pour le placer, ou pendant un aperçu).
+    /// The panel is visible only on top of the game in the foreground (or when
+    /// unlocked, to place it, or during a preview).
     fn update_panel(&mut self, now: Instant, in_game: bool) {
         let preview = self.panel.preview_until.is_some_and(|t| now < t);
         if !preview {
@@ -869,12 +1142,12 @@ impl App {
     fn open_settings(&self) {
         let spawned = std::env::current_exe().and_then(|exe| std::process::Command::new(exe).arg("--settings").spawn());
         if let Err(e) = spawned {
-            tracing::warn!("fenêtre de réglages impossible ({e}) : ouverture du fichier");
+            tracing::warn!("settings window unavailable ({e}): opening the file");
             open_with("notepad.exe", &self.paths.config_file);
         }
     }
 
-    /// Applique de nouveaux réglages sans redémarrer.
+    /// Applies new settings without restarting.
     fn apply(&mut self, new: Arc<Settings>) {
         let old = std::mem::replace(&mut self.settings, new.clone());
         if *old == *new {
@@ -888,11 +1161,11 @@ impl App {
         if locale != self.locale {
             match ts_scan::open_ocr(locale) {
                 Ok(ocr) => {
-                    tracing::info!("langue du jeu : {locale} ; OCR : {}", ocr.engine.language());
+                    tracing::info!("game language: {locale}; OCR: {}", ocr.engine.language());
                     self.scanner = Scanner::new(ocr.engine, ScannerConfig::default());
                     self.ocr_warning = ocr.warning;
                 }
-                Err(e) => tracing::warn!("OCR inchangé : {e}"),
+                Err(e) => tracing::warn!("OCR unchanged: {e}"),
             }
             self.locale = locale;
         }
@@ -903,20 +1176,30 @@ impl App {
             self.data.set_refresh_interval(Duration::from_secs(new.data.refresh_interval_secs));
         }
         if new.data.base_url != old.data.base_url || new.data.request_timeout_secs != old.data.request_timeout_secs {
-            tracing::info!("source de données modifiée : prise en compte au prochain démarrage");
+            tracing::info!("data source changed: applied at the next start");
         }
         self.hotkeys.rebind(bindings(&new));
 
-        // Scan automatique.
+        if new.scan.icons.enabled != old.scan.icons.enabled || new.data.icons_url != old.data.icons_url {
+            self.icons = icon_store(&new, &self.paths);
+        }
+
+        // Auto scan.
         let auto_changed = new.scan.auto != old.scan.auto;
         if auto_changed {
-            if self.auto.take().is_some_and(|a| a.shown.is_some()) && new.overlay.display == DisplayMode::Card {
-                self.overlay.hide();
+            if let Some(mut a) = self.auto.take() {
+                self.end_doubt(&mut a);
+                if a.shown.is_some() && new.overlay.display == DisplayMode::Card {
+                    self.overlay.hide();
+                }
             }
             self.auto = new.scan.auto.enabled.then(|| AutoScan::new(&new));
         }
 
-        // Apparence et affichage.
+        // Appearance and display.
+        if new.overlay.hide_from_captures != old.overlay.hide_from_captures {
+            self.overlay.exclude_from_capture(new.overlay.hide_from_captures);
+        }
         if style(&new) != style(&old) {
             self.overlay.set_style(style(&new));
         }
@@ -934,14 +1217,14 @@ impl App {
         self.refresh_tray();
 
         if mode_changed {
-            tracing::info!("mode : {}", new.general.game_mode);
-            let card = Card::message(format!("{} : {}", self.labels.mode, new.general.game_mode.label()), None, ts_overlay::Tone::Normal);
+            tracing::info!("mode: {}", new.general.game_mode);
+            let card = Card::message(self.labels.pair(self.labels.mode, new.general.game_mode.label()), None, ts_overlay::Tone::Normal);
             self.toast(card, Duration::from_millis(1500));
         }
         if new.scan.auto.enabled != old.scan.auto.enabled {
-            tracing::info!("scan automatique : {}", self.labels.on_off(new.scan.auto.enabled));
+            tracing::info!("auto scan: {}", self.labels.on_off(new.scan.auto.enabled));
             let card = Card::message(
-                format!("{} : {}", self.labels.auto_scan, self.labels.on_off(new.scan.auto.enabled)),
+                self.labels.pair(self.labels.auto_scan, self.labels.on_off(new.scan.auto.enabled)),
                 None,
                 ts_overlay::Tone::Normal,
             );
@@ -949,14 +1232,14 @@ impl App {
         }
     }
 
-    /// Relit `config.toml` s'il a été modifié (à la main ou par les réglages).
+    /// Reloads `config.toml` if it changed (by hand or from the settings).
     fn poll_config_file(&mut self) {
         let m = mtime(&self.paths.config_file);
         if m.is_some() && m != self.config_mtime {
             self.config_mtime = m;
             match self.store.reload() {
-                Ok(_) => tracing::info!("configuration rechargée"),
-                Err(e) => tracing::warn!("rechargement de la configuration impossible : {e}"),
+                Ok(_) => tracing::info!("configuration reloaded"),
+                Err(e) => tracing::warn!("configuration reload failed: {e}"),
             }
         }
     }
@@ -1008,8 +1291,8 @@ impl App {
     }
 }
 
-/// Raccourcis, enregistrés seulement quand c'est utile (jeu au premier plan
-/// par défaut) pour ne pas confisquer F4 aux autres applications.
+/// Shortcuts, registered only when useful (game in the foreground by default)
+/// so that F4 is not taken away from other applications.
 struct Hotkeys {
     bindings: Vec<(Action, Hotkey)>,
     listener: Option<HotkeyListener<Action>>,
@@ -1024,7 +1307,7 @@ impl Hotkeys {
         match (active, self.listener.is_some()) {
             (true, false) => match HotkeyListener::start(self.bindings.clone()) {
                 Ok((listener, _)) => self.listener = Some(listener),
-                Err(e) => tracing::warn!("raccourcis indisponibles : {e}"),
+                Err(e) => tracing::warn!("shortcuts unavailable: {e}"),
             },
             (false, true) => {
                 if let Some(l) = self.listener.take() {
@@ -1065,7 +1348,7 @@ fn bindings(s: &Settings) -> Vec<(Action, Hotkey)> {
     if scan.inspect.enabled {
         b.push((Action::Scan(ScanKind::Inspect), scan.inspect.hotkey));
     }
-    // scan.icon : phase 2 (reconnaissance d'icônes), pas encore lié.
+    // scan.icon: phase 2 (icon recognition), not bound yet.
     if let Some(h) = scan.toggle_game_mode {
         b.push((Action::ToggleMode, h));
     }
@@ -1073,6 +1356,54 @@ fn bindings(s: &Settings) -> Vec<(Action, Hotkey)> {
         b.push((Action::ToggleAuto, h));
     }
     b
+}
+
+/// What the automatic scan does with a read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AutoRead {
+    /// Sure: the card shows.
+    Show,
+    /// An icon name that is doubtful, unreadable or unknown: settle it with
+    /// the icons or wait for the tooltip, with the loading bar.
+    Doubt,
+    /// Nothing to show.
+    Ignore,
+}
+
+fn auto_read(target: Target, ident: Option<&Identification>) -> AutoRead {
+    match ident {
+        Some(i) if i.confidence == Confidence::High => AutoRead::Show,
+        _ if target == Target::Cell => AutoRead::Doubt,
+        _ => AutoRead::Ignore,
+    }
+}
+
+/// Area the cursor must stay in for the card of the item it points at: the
+/// item's frame, or a square around the cursor when only a tooltip was read.
+/// The automatic card must go as soon as the cursor reaches the next item, so
+/// its square is tight; a requested card may stay longer.
+fn hover_area(s: &Settings, target: Target, anchor: Rect, cursor: Point, ui_scale: f32, auto: bool) -> Rect {
+    match target {
+        Target::Cell => anchor,
+        Target::Tooltip | Target::Inspect => {
+            let px = if auto { s.scan.auto.leave_px } else { s.overlay.hide_on_move_px.max(40) };
+            let r = (px as f32 * ui_scale) as i32;
+            Rect::new(cursor.x - r, cursor.y - r, cursor.x + r, cursor.y + r)
+        }
+    }
+}
+
+/// Reference icons, when icon comparison is on.
+fn icon_store(s: &Settings, paths: &AppPaths) -> Option<IconStore> {
+    s.scan.icons.enabled.then(|| {
+        let config = IconConfig {
+            base_url: s.data.icons_url.clone(),
+            dir: paths.cache_dir.join("icons"),
+            user_agent: ts_data::default_user_agent(),
+            timeout: Duration::from_secs(s.data.request_timeout_secs),
+        };
+        IconStore::start(&config, |bytes| ts_platform::image::decode(bytes).ok())
+    })
 }
 
 fn data_config(s: &Settings, paths: &AppPaths, locale: Locale) -> DataConfig {
@@ -1120,62 +1451,61 @@ fn mtime(path: &Path) -> Option<SystemTime> {
 
 pub fn open_with(program: &str, path: &Path) {
     if let Err(e) = std::process::Command::new(program).arg(path).spawn() {
-        tracing::warn!("ouverture de {} impossible : {e}", path.display());
+        tracing::warn!("cannot open {}: {e}", path.display());
     }
 }
 
-/// Diagnostic sans affichage : configuration, jeu, données, OCR.
+/// Diagnostic without display: configuration, game, data, OCR.
 pub fn check(paths: &AppPaths) -> Result<()> {
-    let (store, warnings) = ConfigStore::open(&paths.config_file).context("lecture de la configuration")?;
+    let (store, warnings) = ConfigStore::open(&paths.config_file).context("reading the configuration")?;
     let settings = store.get();
-    println!("Configuration : {}", paths.config_file.display());
+    println!("Configuration: {}", paths.config_file.display());
     for w in &warnings {
         println!("  ⚠ {w}");
     }
     let gs = ts_platform::game_settings::read();
-    println!("Jeu : langue {:?}, affichage {:?}, résolution {:?}", gs.language.map(|l| l.code()), gs.fullscreen_mode, gs.resolution);
+    println!("Game: language {:?}, display {:?}, resolution {:?}", gs.language.map(|l| l.code()), gs.fullscreen_mode, gs.resolution);
     match find_game_window() {
-        Some(g) => println!("  fenêtre : {}x{}, échelle d'UI {:.3}", g.client_rect.width(), g.client_rect.height(), g.ui_scale()),
-        None => println!("  fenêtre : jeu non lancé"),
+        Some(g) => println!("  window: {}x{}, UI scale {:.3}", g.client_rect.width(), g.client_rect.height(), g.ui_scale()),
+        None => println!("  window: game not running"),
     }
     let locale = settings.general.game_language.resolve(gs.language.or_else(ts_platform::system::user_locale));
-    println!("Langue retenue : {locale} ; mode : {}", settings.general.game_mode);
-    println!("OCR Windows installé pour : {:?}", WinOcr::available_languages());
-    let ocr = ts_scan::open_ocr(locale).context("aucun moteur OCR Windows disponible")?;
-    println!("  moteur retenu : {}", ocr.engine.language());
+    println!("Selected language: {locale}; mode: {}", settings.general.game_mode);
+    println!("Windows OCR installed for: {:?}", WinOcr::available_languages());
+    let ocr = ts_scan::open_ocr(locale).context("no Windows OCR engine available")?;
+    println!("  selected engine: {}", ocr.engine.language());
     if let Some(w) = &ocr.warning {
         println!("  ⚠ {w}");
     }
     let data = DataService::start(data_config(&settings, paths, locale));
     let status = data.store().status();
-    println!("Données locales : {} objets ({:?})", status.items, status.origin);
+    println!("Local data: {} items ({:?})", status.items, status.origin);
     let s = &settings.scan;
-    let opt = |h: Option<Hotkey>| h.map_or_else(|| "aucun".into(), |h| h.to_string());
+    let opt = |h: Option<Hotkey>| h.map_or_else(|| "none".into(), |h| h.to_string());
     println!(
-        "Raccourcis : scan {} ; lecture rapide {} ; inspection {} ; PvP/PvE {} ; scan auto {} ; seulement en jeu : {}",
+        "Shortcuts: scan {}; quick read {}; inspect {}; PvP/PvE {}; auto scan {}; only in game: {}",
         s.hover.hotkey,
-        if s.quick.enabled { s.quick.hotkey.to_string() } else { "désactivée".into() },
+        if s.quick.enabled { s.quick.hotkey.to_string() } else { "disabled".into() },
         s.inspect.hotkey,
         opt(s.toggle_game_mode),
         opt(s.auto.toggle),
         s.hotkeys_only_in_game
     );
-    println!("Scan automatique : {} ; affichage : {:?}", if s.auto.enabled { "activé" } else { "désactivé" }, settings.overlay.display);
+    println!("Auto scan: {}; display: {:?}", if s.auto.enabled { "enabled" } else { "disabled" }, settings.overlay.display);
     Ok(())
 }
 
-/// Aperçu hors écran de la carte d'un objet, avec les données locales.
+/// Off-screen preview of an item's card, with the local data.
 pub fn preview(paths: &AppPaths, query: &str, out: &Path) -> Result<()> {
-    let (store, _) = ConfigStore::open(&paths.config_file).context("lecture de la configuration")?;
+    let (store, _) = ConfigStore::open(&paths.config_file).context("reading the configuration")?;
     let settings = store.get();
     let gs = ts_platform::game_settings::read();
     let locale = settings.general.game_language.resolve(gs.language.or_else(ts_platform::system::user_locale));
     let labels = labels::for_locale(settings.general.ui_language.resolve(ts_platform::system::user_locale()));
     let data = DataService::start(data_config(&settings, paths, locale));
     let catalog = data.store().catalog();
-    let ident =
-        identify(&catalog, query, false, &MatchPolicy::default()).with_context(|| format!("aucun objet ne ressemble à « {query} »"))?;
-    let item = catalog.item(ident.item_index).context("objet introuvable")?;
+    let ident = identify(&catalog, query, false, &MatchPolicy::default()).with_context(|| format!("no item looks like \"{query}\""))?;
+    let item = catalog.item(ident.item_index).context("item not found")?;
     let rules = settings.sell_rules();
     let summary = summarize(item, &catalog, &rules);
     let card = cards::price_card(&PriceInput {
@@ -1183,41 +1513,43 @@ pub fn preview(paths: &AppPaths, query: &str, out: &Path) -> Result<()> {
         summary: &summary,
         ident: &ident,
         catalog: &catalog,
-        fields: settings.overlay.fields,
+        fields: settings.effective_fields(),
         rules: &rules,
         labels,
         now: ts_core::time::now_unix(),
     });
     let scale = gs.resolution.map_or(1.0, |(w, h)| ui_scale_for(w, h)) * settings.overlay.scale;
     let (w, h, bgra) = ts_overlay::render_preview(&card, &style(&settings), scale)?;
-    // Composé sur un fond sombre proche de l'inventaire du jeu.
+    // Composited on a dark background close to the game's inventory.
     let px = ts_overlay::flatten(&bgra, [28, 28, 28]);
     ts_capture::Frame { width: w, height: h, origin: Point::new(0, 0), bgra: px }.save_png(out)?;
     println!("{} → {} ({w}x{h})", item.display_name(), out.display());
     Ok(())
 }
 
-/// Images de la documentation : cartes de vrais objets (prix locaux, textes
-/// français, fond transparent) à l'échelle d'un écran 1440p.
+/// Documentation images: cards of real items (local prices, French texts,
+/// transparent background) at the scale of a 1440p screen.
 pub fn readme_cards(paths: &AppPaths, dir: &Path, items: &[(&str, &str)]) -> Result<()> {
-    let (store, _) = ConfigStore::open(&paths.config_file).context("lecture de la configuration")?;
+    let (store, _) = ConfigStore::open(&paths.config_file).context("reading the configuration")?;
     let mut settings = (*store.get()).clone();
     settings.sell = ts_config::SellSettings::default();
     settings.overlay.fields = ts_config::OverlayFields::default();
-    let labels = labels::for_locale(Locale::Fr);
+    // The documentation shows the advice row.
+    settings.fees.intel_center_level.get_or_insert(0);
+    let labels = labels::for_locale(Locale::En);
     let data = DataService::start(data_config(&settings, paths, Locale::En));
     let catalog = data.store().catalog();
     let rules = settings.sell_rules();
     for (query, file) in items {
-        let ident = identify(&catalog, query, false, &MatchPolicy::default()).with_context(|| format!("« {query} » introuvable"))?;
-        let item = catalog.item(ident.item_index).context("objet introuvable")?;
+        let ident = identify(&catalog, query, false, &MatchPolicy::default()).with_context(|| format!("\"{query}\" not found"))?;
+        let item = catalog.item(ident.item_index).context("item not found")?;
         let summary = summarize(item, &catalog, &rules);
         let card = cards::price_card(&PriceInput {
             item,
             summary: &summary,
             ident: &ident,
             catalog: &catalog,
-            fields: settings.overlay.fields,
+            fields: settings.effective_fields(),
             rules: &rules,
             labels,
             now: ts_core::time::now_unix(),
@@ -1228,7 +1560,7 @@ pub fn readme_cards(paths: &AppPaths, dir: &Path, items: &[(&str, &str)]) -> Res
     Ok(())
 }
 
-/// Carte en PNG avec transparence (alpha non prémultiplié).
+/// Card as a PNG with transparency (non-premultiplied alpha).
 pub fn save_card(card: &Card, style: &Style, path: &Path) -> Result<()> {
     let (w, h, bgra) = ts_overlay::render_preview(card, style, 4.0 / 3.0)?;
     let px = bgra
@@ -1243,4 +1575,36 @@ pub fn save_card(card: &Card, style: &Style, path: &Path) -> Result<()> {
         .collect();
     ts_capture::Frame { width: w, height: h, origin: Point::new(0, 0), bgra: px }.save_png(path)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_unreadable_icon_name_waits_for_the_tooltip() {
+        // A hovered cell's name the OCR could not read (light highlight).
+        assert_eq!(auto_read(Target::Cell, None), AutoRead::Doubt);
+        let low = Identification { item_index: 0, score: 0.6, confidence: Confidence::Low, doubt: None, alternatives: vec![] };
+        assert_eq!(auto_read(Target::Cell, Some(&low)), AutoRead::Doubt);
+        assert_eq!(auto_read(Target::Tooltip, Some(&low)), AutoRead::Ignore);
+        assert_eq!(auto_read(Target::Tooltip, None), AutoRead::Ignore);
+        let sure = Identification { confidence: Confidence::High, ..low };
+        assert_eq!(auto_read(Target::Cell, Some(&sure)), AutoRead::Show);
+    }
+
+    #[test]
+    fn a_tooltip_card_goes_when_the_cursor_reaches_the_next_slot() {
+        // 1440p (UI scale 1.33): cursor on the key case slot, then on the
+        // headset slot right above it, 125 px higher.
+        let s = Settings::default();
+        let tooltip = Rect::from_xywh(212, 330, 110, 30);
+        let on_key_case = Point::new(205, 370);
+        let on_headset = Point::new(205, 245);
+        let area = hover_area(&s, Target::Tooltip, tooltip, on_key_case, 1.333, true);
+        assert!(area.contains(Point::new(215, 380)), "small moves on the same item keep the card");
+        assert!(!area.contains(on_headset), "the card must not stay over the next item");
+        // A requested card keeps its wider area.
+        assert!(hover_area(&s, Target::Tooltip, tooltip, on_key_case, 1.333, false).contains(on_headset));
+    }
 }
