@@ -35,7 +35,7 @@ From memory, Blitz.gg offered a **hover + key** price check in its app, without 
 | Idle RAM | < 50 MB (< 100 MB with the icon model loaded) |
 | Key → overlay latency, text mode | < 100 ms |
 | Key → overlay latency, icon mode | < 150 ms |
-| Distribution | 1 portable exe, ~10-20 MB without the model, **nothing to install** |
+| Distribution | installer without administrator rights, one exe of ~10-20 MB, nothing else to install |
 | Startup | < 1 s, works offline with the last known prices |
 
 ---
@@ -169,7 +169,7 @@ Cumulative order of magnitude: **~150-400 ms**, and much more at the first scan.
 7. **Instrumentation**: each step is timed (`tracing`) and visible in a debug overlay that can be turned on. We measure the latency instead of guessing it.
 
 ### 4.9 Distribution
-Single portable exe, automatic update through GitHub releases, icon in the notification area. Code signing to plan (otherwise SmartScreen warns).
+Installer for the current user (see "Installed application"), update through GitHub releases, icon in the notification area. Code signing to plan (otherwise SmartScreen warns).
 
 ---
 
@@ -250,7 +250,7 @@ Done: the foundation (steps 1 to 4), phase 0 (real captures, OCR) and the phase 
 | Crate / tool | Content |
 |---|---|
 | `ts-core` | model, languages (16), normalization (accents, Cyrillic homoglyphs), trigram index + Levenshtein, flea fee (exact port of tarkov-api), price summary |
-| `ts-config` | validated `config.toml`, quarantine of a corrupted file, hot reload, hotkeys, portable mode |
+| `ts-config` | validated `config.toml`, quarantine of a corrupted file, hot reload, hotkeys, file locations |
 | `ts-platform` | Per-Monitor V2 DPI, monitors + HDR, game window, **reading of `Game.ini` / `Graphics.ini`** (language, display mode and resolution detected without asking anything) |
 | `ts-capture` | `ScreenCapturer` trait + GDI (DXGI will come later) |
 | `ts-input` | `RegisterHotKey` on a dedicated thread, no hook |
@@ -360,8 +360,7 @@ On real prices, the fee sometimes reverses the decision. Example: the LEDX, 563,
 **Updates (`ts-update`).** The application reads `latest.json` (version, URL, size, SHA-256, page) from the latest release of the public showcase repository, at startup then every 12 h. The install happens on a click in the icon menu:
 1. download over HTTPS (64 MiB at most);
 2. check of the size, the SHA-256 hash (Windows CNG, no embedded library) and the `MZ` header;
-3. swap of the executable by renaming, with rollback on failure;
-4. restart with `--after-update <PID>`, which waits for the old process to exit.
+3. since 0.3.0, silent run of the installer (see "Installed application"). Before, the executable was swapped by renaming.
 
 A pre-release is offered only to users who already run one. If the folder is not writable, the release page opens.
 
@@ -446,6 +445,31 @@ A shortcut opens the damage / penetration chart of the rounds over the game, lik
 **Default key.** F5: next to F4, and no function key is bound in the game settings that were checked.
 
 Checked on a separate Windows desktop that is never displayed, so that nothing shows during a game: window topmost, centered, excluded from captures, closed by `WM_CLOSE`.
+
+## Installed application (2026-12-21)
+
+Up to 0.2.0, Rublens was one exe to keep somewhere, with no shortcut and no entry in the installed apps. It is now installed like any other program.
+
+| Option | Pros | Cons | Verdict |
+|---|---|---|---|
+| MSIX | Clean install and removal by Windows | Refused without a trusted signature | ❌ |
+| MSI (WiX) | Standard in companies | Made for all-user installs, heavy to write for one file | ❌ |
+| Velopack | Install and updates in one tool, small update downloads | One more library in the app, and it replaces an updater that works | ❌ |
+| **Inno Setup, per user** | Usual wizard in English and French, uninstaller, silent mode, already on the GitHub images | Not signed: SmartScreen warns, as before | ✅ |
+
+**Per user.** `%LOCALAPPDATA%\Programs\Rublens`, no administrator rights: an update never opens a UAC prompt over the game.
+
+**Updates.** The release holds a single file, `Rublens-Setup.exe`, for both the first install and the updates. The application downloads and checks it, then runs it with `/VERYSILENT /UPDATE=1`. The installer closes the application with `rublens --quit` (message to the running instance, wait for its end), copies the files and starts it again. Until then the application keeps running, so a failure of the installer is seen and reported.
+
+**From 0.2.0.** The old updater replaces its own exe with the downloaded file, then runs it: the installer opens in place of the application. The old `rublens.exe` is then the installer, and can be deleted. The settings were already in `%APPDATA%\Rublens`: nothing to move.
+
+**Second start.** Started again from the Start menu, the application opens its settings instead of an error.
+
+**Portable mode.** `portable.flag` is gone. `TS_PORTABLE=1` stays for the development tools.
+
+**Checks.** `installer/test.ps1` installs, updates a running copy and uninstalls. The update from 0.2.0 was run through the wizard on a Windows desktop that is never displayed.
+
+**Icon.** `ts-bench icon` writes the `.ico` file and the installer pictures with the drawing of the notification icon.
 
 ---
 

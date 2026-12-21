@@ -177,7 +177,8 @@ impl Renderer {
             let text = measure(&self.dwrite, "₽", &format, s * 4.0, false)?;
             brush.SetColor(&color(style.palette.background));
             target.DrawTextLayout(
-                Vector2::new((s - text.width) / 2.0, (s - text.height) / 2.0),
+                // The line box is centered, the glyph sits low in it.
+                Vector2::new((s - text.width) / 2.0, (s - text.height) / 2.0 - s * 0.05),
                 &text.layout,
                 &brush,
                 D2D1_DRAW_TEXT_OPTIONS_NONE,

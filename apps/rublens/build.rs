@@ -1,9 +1,28 @@
-//! Builds in every interface language found in `locales/`: adding a
-//! language is adding a file there.
+//! - Builds in every interface language found in `locales/`: adding a
+//!   language is adding a file there.
+//! - Gives the executable its icon and its description (Start menu, Task
+//!   Manager, file properties). The icon comes from `ts-bench icon`.
 
 use std::fmt::Write;
 
+const ICON: &str = "assets/rublens.ico";
+
 fn main() {
+    locales();
+    if std::env::var("CARGO_CFG_WINDOWS").is_ok() {
+        println!("cargo:rerun-if-changed={ICON}");
+        winresource::WindowsResource::new()
+            .set_icon(ICON)
+            .set("ProductName", "Rublens")
+            .set("FileDescription", "Rublens")
+            .set("OriginalFilename", "rublens.exe")
+            .set("LegalCopyright", "MIT license")
+            .compile()
+            .expect("executable resources");
+    }
+}
+
+fn locales() {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("locales");
     println!("cargo:rerun-if-changed={}", dir.display());
     let mut files: Vec<_> = std::fs::read_dir(&dir)

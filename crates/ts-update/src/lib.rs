@@ -1,10 +1,9 @@
 //! Application updates.
 //!
-//! Each release publishes the executable and a `latest.json` manifest
+//! Each release publishes the installer and a `latest.json` manifest
 //! (version, address, size, SHA-256 hash). The application reads the
 //! manifest of the latest release, offers the update, then, only on request,
-//! downloads the executable, checks its size and hash, and replaces the
-//! running one (Windows allows renaming a running executable).
+//! downloads the installer, checks its size and hash, and runs it silently.
 //!
 //! Everything goes over HTTPS (Windows TLS). The hash is computed by the
 //! Windows cryptography API (CNG), with no embedded library.
@@ -13,10 +12,11 @@ use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::process::{Child, Command};
 use std::str::FromStr;
 use std::time::Duration;
 
-/// Maximum accepted size for the downloaded executable.
+/// Maximum accepted size for the downloaded installer.
 pub const MAX_DOWNLOAD: u64 = 64 * 1024 * 1024;
 /// Maximum manifest size.
 const MAX_MANIFEST: u64 = 64 * 1024;
@@ -104,10 +104,10 @@ pub struct Manifest {
     pub notes: String,
     #[serde(default)]
     pub pub_date: String,
-    /// Windows x64 executable.
+    /// Windows x64 installer.
     pub url: String,
     pub size: u64,
-    /// SHA-256 hash of the executable, in hexadecimal.
+    /// SHA-256 hash of the installer, in hexadecimal.
     pub sha256: String,
     /// Release page (notes, manual download).
     #[serde(default)]
@@ -139,7 +139,7 @@ impl Manifest {
         Ok(())
     }
 
-    /// Checks a downloaded executable: size, hash, PE header.
+    /// Checks a downloaded installer: size, hash, PE header.
     pub fn verify(&self, data: &[u8]) -> Result<(), UpdateError> {
         if data.len() as u64 != self.size {
             return Err(UpdateError::Integrity(format!("{} bytes received, {} expected", data.len(), self.size)));
@@ -218,10 +218,13 @@ impl Updater {
         Ok(is_newer(current, m.parsed_version()?).then_some(m))
     }
 
-    /// Downloads and checks the executable, then writes it to `dest`.
+    /// Downloads and checks the installer, then writes it to `dest`.
     pub fn download(&self, m: &Manifest, dest: &Path) -> Result<(), UpdateError> {
         let data = self.get(&m.url, m.size + 1)?;
         m.verify(&data)?;
+        if let Some(dir) = dest.parent() {
+            std::fs::create_dir_all(dir).map_err(io_err(dir))?;
+        }
         let part = dest.with_extension("part");
         std::fs::write(&part, &data).map_err(io_err(&part))?;
         std::fs::rename(&part, dest).map_err(io_err(dest))?;
@@ -229,36 +232,30 @@ impl Updater {
     }
 }
 
-/// Old executable set aside by [`replace_executable`].
-pub fn old_path(current: &Path) -> PathBuf {
-    current.with_extension("exe.old")
+/// Where the installer of the new version is downloaded, inside `dir`.
+pub fn installer_path(dir: &Path) -> PathBuf {
+    dir.join("Rublens-Setup.exe")
 }
 
-/// File to download the new version to, next to the executable.
-pub fn staging_path(current: &Path) -> PathBuf {
-    current.with_extension("exe.new")
+/// Arguments of the installer for an update: no window (the game may be in the
+/// foreground), and `/UPDATE=1` makes it restart the application at the end
+/// (see `installer/rublens.iss`).
+pub const INSTALLER_ARGS: [&str; 5] = ["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/SP-", "/UPDATE=1"];
+
+/// Starts the downloaded installer. It closes the application itself once it
+/// is ready to copy the files.
+pub fn start_installer(installer: &Path) -> Result<Child, UpdateError> {
+    Command::new(installer).args(INSTALLER_ARGS).spawn().map_err(io_err(installer))
 }
 
-/// Replaces the `current` executable (even while it runs) with `new`: the old
-/// one is renamed, the new one takes its place. On failure, the old one is
-/// put back.
-pub fn replace_executable(current: &Path, new: &Path) -> Result<(), UpdateError> {
-    let old = old_path(current);
-    let _ = std::fs::remove_file(&old);
-    std::fs::rename(current, &old).map_err(io_err(current))?;
-    if let Err(e) = std::fs::rename(new, current) {
-        let _ = std::fs::rename(&old, current);
-        return Err(UpdateError::Io { path: current.to_owned(), source: e });
-    }
-    Ok(())
-}
-
-/// Removes the leftovers of a previous update (at startup).
-pub fn remove_leftovers(current: &Path) {
-    for p in [old_path(current), staging_path(current), staging_path(current).with_extension("part")] {
+/// Removes the installer of a previous update. It may still be running just
+/// after the update: a failure is not an error, the next call will do it.
+pub fn remove_leftovers(dir: &Path) {
+    let installer = installer_path(dir);
+    for p in [installer.with_extension("part"), installer] {
         if p.exists() {
             match std::fs::remove_file(&p) {
-                Ok(()) => tracing::info!("old version removed: {}", p.display()),
+                Ok(()) => tracing::info!("installer removed: {}", p.display()),
                 Err(e) => tracing::debug!("{} not removed: {e}", p.display()),
             }
         }
@@ -324,7 +321,7 @@ mod tests {
             version: "0.2.0".into(),
             notes: String::new(),
             pub_date: String::new(),
-            url: "https://github.com/o/r/releases/download/v0.2.0/rublens.exe".into(),
+            url: "https://github.com/o/r/releases/download/v0.2.0/Rublens-Setup.exe".into(),
             size: data.len() as u64,
             sha256: sha256_hex(data).unwrap(),
             page: String::new(),
@@ -363,23 +360,24 @@ mod tests {
     }
 
     #[test]
-    fn executable_replacement_and_cleanup() {
+    fn leftovers_are_removed() {
         let dir = std::env::temp_dir().join(format!("ts-update-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
+        // Nothing downloaded yet, not even the folder: no error.
+        remove_leftovers(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let current = dir.join("rublens.exe");
-        let new = staging_path(&current);
-        std::fs::write(&current, b"old").unwrap();
-        std::fs::write(&new, b"new").unwrap();
-        replace_executable(&current, &new).unwrap();
-        assert_eq!(std::fs::read(&current).unwrap(), b"new");
-        assert_eq!(std::fs::read(old_path(&current)).unwrap(), b"old");
-        assert!(!new.exists());
-        // New file missing: the old one is put back.
-        assert!(replace_executable(&current, &dir.join("absent.exe")).is_err());
-        assert_eq!(std::fs::read(&current).unwrap(), b"new");
-        remove_leftovers(&current);
-        assert!(!old_path(&current).exists());
+        let installer = installer_path(&dir);
+        std::fs::write(&installer, b"MZ").unwrap();
+        std::fs::write(installer.with_extension("part"), b"MZ").unwrap();
+        std::fs::write(dir.join("other"), b"kept").unwrap();
+        remove_leftovers(&dir);
+        assert!(!installer.exists() && !installer.with_extension("part").exists());
+        assert!(dir.join("other").exists());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_missing_installer_is_an_error() {
+        assert!(matches!(start_installer(Path::new("absent/Rublens-Setup.exe")), Err(UpdateError::Io { .. })));
     }
 }

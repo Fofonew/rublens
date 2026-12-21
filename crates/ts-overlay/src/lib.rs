@@ -17,7 +17,7 @@ pub use card::{Accent, Card, Row, Tone};
 pub use place::{Side, panel_fractions, panel_position, place};
 pub use style::{Color, Density, Palette, Style};
 #[cfg(windows)]
-pub use win::{Overlay, notify_running, render_preview};
+pub use win::{Overlay, app_icon, notify_running, render_preview, running_pid};
 
 use std::time::Duration;
 use ts_platform::{Point, Rect};
@@ -66,6 +66,8 @@ pub mod external {
     pub const PREVIEW: u32 = 2;
     /// Check for an update now.
     pub const CHECK_UPDATE: u32 = 3;
+    /// Exit (the installer is about to replace or remove the files).
+    pub const QUIT: u32 = 4;
 }
 
 /// Entry of the notification icon menu.

@@ -3,9 +3,4 @@
 # Captures d'écran du jeu (peuvent montrer le pseudo, le stash…) : jamais dans le dépôt.
 /captures
 /data
-portable.flag
-# Restes d'une mise à jour
-*.exe.new
-*.exe.old
-*.exe.part
 /dist

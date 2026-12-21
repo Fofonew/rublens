@@ -2,9 +2,9 @@
 //!
 //! - **Installed mode** (default): configuration in `%APPDATA%\Rublens`,
 //!   cache and logs in `%LOCALAPPDATA%\Rublens`.
-//! - **Portable mode**: if a `portable.flag` file sits next to the
-//!   executable, or if the `TS_PORTABLE=1` environment variable is set,
-//!   everything goes into a `data` folder next to the executable.
+//! - **Next to the executable**, in a `data` folder, if the `TS_PORTABLE=1`
+//!   environment variable is set: for the development tools and the tests,
+//!   which must not touch the user's files.
 //!
 //! The application used to be called "Tarkov Scanner": [`migrate_legacy`]
 //! takes over its old folders on first launch.
@@ -14,7 +14,6 @@ use std::path::{Path, PathBuf};
 const APP_DIR_NAME: &str = "Rublens";
 /// Folder name before the application was renamed.
 const LEGACY_DIR_NAME: &str = "TarkovScanner";
-const PORTABLE_FLAG: &str = "portable.flag";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AppPaths {
@@ -66,6 +65,12 @@ impl AppPaths {
         }
     }
 
+    /// Name of a single-instance lock. A development copy has its own, so that
+    /// it runs next to the installed application.
+    pub fn lock_name(&self, base: &str) -> String {
+        if self.portable { format!("{base}-dev") } else { base.to_owned() }
+    }
+
     /// Creates the needed folders.
     pub fn ensure_dirs(&self) -> std::io::Result<()> {
         if let Some(parent) = self.config_file.parent() {
@@ -78,9 +83,11 @@ impl AppPaths {
 }
 
 fn portable_root() -> Option<PathBuf> {
-    let exe_dir = std::env::current_exe().ok()?.parent()?.to_path_buf();
     let forced = std::env::var("TS_PORTABLE").is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
-    (forced || exe_dir.join(PORTABLE_FLAG).is_file()).then_some(exe_dir)
+    if !forced {
+        return None;
+    }
+    Some(std::env::current_exe().ok()?.parent()?.to_path_buf())
 }
 
 /// Outcome of taking over an old folder.
@@ -175,6 +182,9 @@ mod tests {
     fn under_root_layout() {
         let p = AppPaths::under(Path::new("C:/x"), true);
         assert!(p.portable);
+        assert_eq!(p.lock_name("Rublens"), "Rublens-dev");
+        // The installer waits for this exact name (installer/rublens.iss).
+        assert_eq!(AppPaths::under(Path::new("C:/x"), false).lock_name("Rublens"), "Rublens");
         assert_eq!(p.config_file, Path::new("C:/x").join("config.toml"));
         assert_eq!(p.cache_dir, Path::new("C:/x").join("cache"));
     }

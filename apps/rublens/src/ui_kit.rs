@@ -6,6 +6,18 @@ use ts_config::Hotkey;
 
 pub const GOLD: Color32 = Color32::from_rgb(0xE2, 0xBC, 0x62);
 
+/// Icon of the windows (title bar, taskbar): the one of the notification area.
+pub fn window_icon() -> egui::IconData {
+    const SIZE: u32 = 64;
+    match ts_overlay::app_icon(SIZE, &ts_overlay::Style::default()) {
+        Ok(rgba) => egui::IconData { rgba, width: SIZE, height: SIZE },
+        Err(e) => {
+            tracing::warn!("window icon unavailable: {e}");
+            egui::IconData::default()
+        }
+    }
+}
+
 /// System fonts added to egui's own:
 /// - Segoe UI first (the card's font), for the ruble sign (₽);
 /// - Segoe UI Symbol as the last fallback, for the arrows and pictograms

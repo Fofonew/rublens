@@ -1,11 +1,11 @@
-//! Background updates: check (periodic or on request) and installation,
-//! always at the user's request.
+//! Background updates: check (periodic or on request) and download of the
+//! installer, always at the user's request.
 //!
 //! Network access and file writes run on a separate thread. The main loop only
 //! sends requests and receives events.
 
 use crossbeam_channel::{Receiver, Sender, unbounded};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 use ts_update::{Manifest, Updater, Version};
 
@@ -15,7 +15,7 @@ const TIMEOUT: Duration = Duration::from_secs(20);
 
 pub enum Request {
     Check { url: String, manual: bool },
-    Install { url: String, manifest: Manifest },
+    Download { url: String, manifest: Manifest },
 }
 
 pub enum Event {
@@ -32,12 +32,12 @@ pub enum Event {
         error: String,
         not_found: bool,
     },
-    /// New version in place: it still has to be started.
-    Installed {
-        exe: PathBuf,
+    /// Installer downloaded and checked: it still has to be started.
+    Downloaded {
+        installer: PathBuf,
         version: String,
     },
-    InstallFailed {
+    DownloadFailed {
         error: String,
     },
 }
@@ -48,14 +48,18 @@ pub struct UpdateWorker {
 }
 
 impl UpdateWorker {
-    pub fn start() -> Self {
+    /// `dir`: folder of the downloaded installer.
+    pub fn start(dir: PathBuf) -> Self {
         let (requests, rx) = unbounded::<Request>();
         let (tx, events) = unbounded();
         let spawned = std::thread::Builder::new().name("ts-update".into()).spawn(move || {
             for req in rx {
+                // Not at startup: right after an update, its installer is still
+                // running.
+                ts_update::remove_leftovers(&dir);
                 let ev = match req {
                     Request::Check { url, manual } => check(&url, manual),
-                    Request::Install { url, manifest } => install(&url, &manifest),
+                    Request::Download { url, manifest } => download(&url, &manifest, &dir),
                 };
                 if tx.send(ev).is_err() {
                     break;
@@ -90,19 +94,10 @@ fn check(url: &str, manual: bool) -> Event {
     }
 }
 
-fn install(url: &str, manifest: &Manifest) -> Event {
-    let run = || -> Result<PathBuf, String> {
-        let exe = std::env::current_exe().map_err(|e| format!("executable not found: {e}"))?;
-        let staging = ts_update::staging_path(&exe);
-        updater(url).and_then(|u| u.download(manifest, &staging)).map_err(|e| e.to_string())?;
-        ts_update::replace_executable(&exe, &staging).map_err(|e| {
-            let _ = std::fs::remove_file(&staging);
-            e.to_string()
-        })?;
-        Ok(exe)
-    };
-    match run() {
-        Ok(exe) => Event::Installed { exe, version: manifest.version.clone() },
-        Err(error) => Event::InstallFailed { error },
+fn download(url: &str, manifest: &Manifest, dir: &Path) -> Event {
+    let installer = ts_update::installer_path(dir);
+    match updater(url).and_then(|u| u.download(manifest, &installer)) {
+        Ok(()) => Event::Downloaded { installer, version: manifest.version.clone() },
+        Err(e) => Event::DownloadFailed { error: e.to_string() },
     }
 }

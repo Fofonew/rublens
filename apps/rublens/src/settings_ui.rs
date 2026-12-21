@@ -27,8 +27,19 @@ fn title(locale: Locale) -> &'static str {
 const SAVE_DELAY: Duration = Duration::from_millis(250);
 const FILE_POLL: Duration = Duration::from_secs(1);
 
+/// Closes the open settings window, if there is one, and waits for its process
+/// to end: it runs from the same executable, which an update replaces.
+pub fn close_open(timeout: Duration) {
+    for locale in crate::i18n::available() {
+        if let Some(pid) = ts_platform::system::window_process(title(locale)) {
+            ts_platform::system::close_windows_of(pid);
+            ts_platform::system::wait_for_process(pid, timeout);
+        }
+    }
+}
+
 pub fn run(paths: AppPaths) -> Result<()> {
-    let Some(_instance) = ts_platform::system::single_instance("RublensSettings") else {
+    let Some(_instance) = ts_platform::system::single_instance(&paths.lock_name("RublensSettings")) else {
         // The open window may use another language than the saved one.
         for locale in crate::i18n::available() {
             if ts_platform::system::focus_window(title(locale)) {
@@ -43,6 +54,7 @@ pub fn run(paths: AppPaths) -> Result<()> {
         renderer: eframe::Renderer::Glow,
         viewport: egui::ViewportBuilder::default()
             .with_title(title(locale))
+            .with_icon(crate::ui_kit::window_icon())
             .with_inner_size([1060.0, 720.0])
             .with_min_inner_size([900.0, 560.0]),
         ..Default::default()

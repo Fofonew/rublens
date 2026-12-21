@@ -7,8 +7,11 @@
 //! ts-bench price "M4A1"             full prices of the matched item
 //! ts-bench match-bench              search robustness against OCR noise (synthetic)
 //! ts-bench snapshot                 generates the snapshot embedded in the executable
+//! ts-bench icon                     draws the application icon files
 //! ```
 //! Common options: `--mode regular|pve`, `--lang fr` (otherwise: settings, then detection).
+
+mod icon;
 
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
@@ -126,6 +129,12 @@ enum Cmd {
         #[arg(long, default_value = "en")]
         langs: String,
     },
+    /// Draws the application icon: `rublens.ico` for the executable and the
+    /// installer, and the pictures of the installer.
+    Icon {
+        #[arg(long, default_value = "apps/rublens/assets")]
+        out: PathBuf,
+    },
 }
 
 struct Ctx {
@@ -165,6 +174,7 @@ fn main() -> Result<()> {
         Cmd::Price { query } => price(&ctx, &query),
         Cmd::MatchBench { samples, noise, seed } => match_bench(&ctx, samples, noise, seed),
         Cmd::Snapshot { out, langs } => snapshot(&ctx, &out, &langs),
+        Cmd::Icon { out } => icon::write(&out),
         Cmd::Detect { dir } => detect(&dir),
         Cmd::Scan { dir } => scan_replay(&ctx, &dir),
         Cmd::Cells { png, points, scale, dump, icons, prep } => cells(&ctx, &png, &points, scale, dump.as_deref(), icons, &prep),

@@ -23,6 +23,7 @@ mod update;
 
 use clap::Parser;
 use std::process::ExitCode;
+use std::time::Duration;
 use ts_config::AppPaths;
 
 #[derive(Parser)]
@@ -46,10 +47,13 @@ struct Cli {
     /// running.
     #[arg(long)]
     ammo: bool,
-    /// Internal use: relaunched by an update, waits for the old version (PID)
-    /// to exit before starting.
-    #[arg(long, value_name = "PID", hide = true)]
-    after_update: Option<u32>,
+    /// Closes the running application and waits for it to exit (used by the
+    /// installer).
+    #[arg(long)]
+    quit: bool,
+    /// Internal use: started by the installer at the end of an update.
+    #[arg(long, hide = true)]
+    updated: bool,
     /// Internal use: generates the README images into FOLDER, without showing
     /// anything.
     #[arg(long, value_name = "FOLDER", hide = true)]
@@ -59,6 +63,9 @@ struct Cli {
 fn main() -> ExitCode {
     ts_platform::system::attach_parent_console();
     let cli = Cli::parse();
+    if cli.quit {
+        return quit_running();
+    }
     ts_platform::dpi::init_per_monitor_v2();
 
     let paths = match AppPaths::resolve_migrating().and_then(|p| p.ensure_dirs().map(|_| p)) {
@@ -138,25 +145,34 @@ fn main() -> ExitCode {
         };
     }
 
-    if let Some(pid) = cli.after_update {
-        tracing::info!("update installed: waiting for the old version to exit ({pid})");
-        if !ts_platform::system::wait_for_process(pid, std::time::Duration::from_secs(15)) {
-            tracing::warn!("the old version is still running");
-        }
-    }
-    let Some(_instance) = ts_platform::system::single_instance("Rublens") else {
-        tracing::warn!("already running");
-        ts_platform::system::error_dialog("Rublens", system_texts().get("app.already_running"));
-        return ExitCode::SUCCESS;
+    let Some(_instance) = ts_platform::system::single_instance(&paths.lock_name("Rublens")) else {
+        // Started again from the Start menu: the application has no main
+        // window, the settings are what there is to open.
+        tracing::info!("already running: opening the settings");
+        return match settings_ui::run(paths) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => fatal(&format!("{e:#}")),
+        };
     };
-    match app::run(paths, cli.after_update.is_some()) {
+    match app::run(paths, cli.updated) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => fatal(&format!("{e:#}")),
     }
 }
 
-/// Texts in the system language: these dialogs may come before the settings
-/// are read.
+/// Asks the running application to exit, then closes a settings window left
+/// open. Reads and writes no file: the installer runs it from a temporary copy.
+fn quit_running() -> ExitCode {
+    const TIMEOUT: Duration = Duration::from_secs(10);
+    let pid = ts_overlay::running_pid();
+    let ended =
+        pid.is_none_or(|pid| ts_overlay::notify_running(ts_overlay::external::QUIT) && ts_platform::system::wait_for_process(pid, TIMEOUT));
+    settings_ui::close_open(TIMEOUT);
+    if ended { ExitCode::SUCCESS } else { ExitCode::FAILURE }
+}
+
+/// Texts in the system language: this dialog may come before the settings are
+/// read.
 fn system_texts() -> &'static i18n::Texts {
     i18n::texts(ts_platform::system::user_locale().unwrap_or(ts_core::Locale::En))
 }

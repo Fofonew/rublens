@@ -108,10 +108,10 @@ pub(crate) fn popup(hwnd: HWND, menu: &TrayMenu) -> Option<u32> {
     }
 }
 
-/// Icon drawn on the fly (no resource to embed).
-fn make_icon(renderer: &mut Renderer, style: &Style, size: u32) -> Result<HICON> {
+/// Pixels of the icon: BGRA with straight (non-premultiplied) alpha, as icons
+/// expect.
+pub(super) fn icon_pixels(renderer: &mut Renderer, style: &Style, size: u32) -> Result<Vec<u8>> {
     let surface = renderer.render_icon(size, style)?;
-    // Icons expect non-premultiplied alpha.
     let mut pixels = surface.pixels_mut().to_vec();
     for px in pixels.as_chunks_mut::<4>().0 {
         let a = u32::from(px[3]);
@@ -121,6 +121,12 @@ fn make_icon(renderer: &mut Renderer, style: &Style, size: u32) -> Result<HICON>
             }
         }
     }
+    Ok(pixels)
+}
+
+/// Icon drawn on the fly, at the exact size asked by the taskbar.
+fn make_icon(renderer: &mut Renderer, style: &Style, size: u32) -> Result<HICON> {
+    let pixels = icon_pixels(renderer, style, size)?;
     unsafe {
         let color = dib(size, &pixels)?;
         let mask = CreateBitmap(size as i32, size as i32, 1, 1, None);

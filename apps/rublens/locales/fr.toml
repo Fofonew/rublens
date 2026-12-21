@@ -3,7 +3,6 @@
 # Missing keys fall back to English.
 
 [app]
-already_running = "Rublens est déjà lancé (icône dans la zone de notification, près de l'horloge)."
 cannot_start = "Rublens ne peut pas démarrer :\n\n{}"
 
 [card]

@@ -176,6 +176,23 @@ pub fn focus_window(title: &str) -> bool {
     }
 }
 
+/// Process of the window titled `title`.
+pub fn window_process(title: &str) -> Option<u32> {
+    #[cfg(windows)]
+    unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, GetWindowThreadProcessId};
+        let hwnd = FindWindowW(None, &windows::core::HSTRING::from(title)).ok().filter(|h| !h.is_invalid())?;
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        (pid != 0).then_some(pid)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = title;
+        None
+    }
+}
+
 /// Places the window titled `title` of **this** process: physical rectangle,
 /// always on top. `hide_from_captures` leaves it out of screen captures (the
 /// scan then reads the game under it). `false` if the window is not found.

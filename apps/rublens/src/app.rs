@@ -12,6 +12,7 @@ use anyhow::{Context, Result};
 use crossbeam_channel::{Receiver, never, select, tick};
 use std::collections::HashMap;
 use std::path::Path;
+use std::process::Child;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 use ts_capture::{GdiCapturer, ScreenCapturer};
@@ -61,6 +62,8 @@ const TICK: Duration = Duration::from_millis(250);
 const GAME_REFRESH: Duration = Duration::from_secs(2);
 const CONFIG_POLL: Duration = Duration::from_secs(2);
 const TRAY_REFRESH: Duration = Duration::from_secs(60);
+/// Time given to our other windows to close when the application exits.
+const CLOSE_TIMEOUT: Duration = Duration::from_secs(3);
 const READY_DURATION: Duration = Duration::from_secs(6);
 const PREVIEW_DURATION: Duration = Duration::from_secs(5);
 /// First update check, once startup is over.
@@ -94,7 +97,7 @@ struct App {
     auto: Option<AutoScan>,
     panel: PanelView,
     /// Ammo chart opened by the application.
-    ammo: Option<std::process::Child>,
+    ammo: Option<Child>,
     game: Option<GameWindow>,
     game_checked: Option<Instant>,
     /// Follows the PvP / PvE mode the player picks in the game.
@@ -109,6 +112,8 @@ struct App {
     /// Newer published version.
     update_available: Option<ts_update::Manifest>,
     installing: bool,
+    /// Installer of the update, while it runs. It asks us to quit when ready.
+    installer: Option<Child>,
     just_updated: bool,
     quit: bool,
 }
@@ -206,9 +211,6 @@ struct PanelView {
 }
 
 pub fn run(paths: AppPaths, just_updated: bool) -> Result<()> {
-    if let Ok(exe) = std::env::current_exe() {
-        ts_update::remove_leftovers(&exe);
-    }
     let (store, _) = ConfigStore::open(&paths.config_file).context("reading the configuration")?;
     let store = Arc::new(store);
     let settings = store.get();
@@ -231,6 +233,7 @@ pub fn run(paths: AppPaths, just_updated: bool) -> Result<()> {
     let (overlay, overlay_events) = Overlay::start(style(&settings), Some(TrayMenu::default())).context("creating the display")?;
 
     let icons = icon_store(&settings, &paths);
+    let update_dir = paths.cache_dir.join("update");
     let mut app = App {
         hotkeys: Hotkeys::new(bindings(&settings)),
         auto: settings.scan.auto.enabled.then(|| AutoScan::new(&settings)),
@@ -258,10 +261,11 @@ pub fn run(paths: AppPaths, just_updated: bool) -> Result<()> {
         config_checked: Instant::now(),
         tray_refreshed: Instant::now(),
         started: Instant::now(),
-        updates: UpdateWorker::start(),
+        updates: UpdateWorker::start(update_dir),
         update_checked: None,
         update_available: None,
         installing: false,
+        installer: None,
         just_updated,
         quit: false,
     };
@@ -300,7 +304,9 @@ pub fn run(paths: AppPaths, just_updated: bool) -> Result<()> {
     tracing::info!("shutdown requested");
     if let Some(pid) = app.ammo_process() {
         ts_platform::system::close_windows_of(pid);
+        ts_platform::system::wait_for_process(pid, CLOSE_TIMEOUT);
     }
+    crate::settings_ui::close_open(CLOSE_TIMEOUT);
     Ok(())
 }
 
@@ -319,6 +325,7 @@ impl App {
             self.refresh_tray();
         }
         self.maybe_check_update(now);
+        self.watch_installer();
     }
 
     /// Periodic update check (updates are never installed without a request).
@@ -337,6 +344,10 @@ impl App {
     }
 
     fn check_update(&mut self, manual: bool) {
+        // A check clears the download folder.
+        if self.installing {
+            return;
+        }
         self.update_checked = Some(Instant::now());
         self.updates.send(update::Request::Check { url: self.settings.update.manifest_url.clone(), manual });
     }
@@ -350,7 +361,7 @@ impl App {
         tracing::info!("installing version {}", manifest.version);
         let card = Card::message(format!("{} (v{})", self.labels.update_installing, manifest.version), None, ts_overlay::Tone::Normal);
         self.toast(card, Duration::from_secs(4));
-        self.updates.send(update::Request::Install { url: self.settings.update.manifest_url.clone(), manifest });
+        self.updates.send(update::Request::Download { url: self.settings.update.manifest_url.clone(), manifest });
         self.refresh_tray();
     }
 
@@ -391,30 +402,37 @@ impl App {
                     self.toast(Card::message(title, footer, ts_overlay::Tone::Error), Duration::from_secs(6));
                 }
             }
-            update::Event::Installed { exe, version } => {
-                tracing::info!("version {version} installed: restarting");
-                let pid = std::process::id().to_string();
-                match std::process::Command::new(&exe).args(["--after-update", &pid]).spawn() {
-                    Ok(_) => self.quit = true,
-                    Err(e) => {
-                        tracing::error!("restart failed: {e}");
-                        self.installing = false;
-                        let card = Card::message(l.update_failed, Some(e.to_string()), ts_overlay::Tone::Error);
-                        self.toast(card, Duration::from_secs(8));
-                    }
+            update::Event::Downloaded { installer, version } => match ts_update::start_installer(&installer) {
+                Ok(child) => {
+                    tracing::info!("installer of version {version} started");
+                    self.installer = Some(child);
                 }
-            }
-            update::Event::InstallFailed { error } => {
-                tracing::error!("update failed: {error}");
-                self.installing = false;
-                if let Some(page) = self.update_available.as_ref().map(|m| m.page.clone()).filter(|p| p.starts_with("https://")) {
-                    // Manual download from the release page.
-                    open_with("explorer.exe", Path::new(&page));
-                }
-                self.toast(Card::message(l.update_failed, Some(error), ts_overlay::Tone::Error), Duration::from_secs(8));
-                self.refresh_tray();
-            }
+                Err(e) => self.update_failed(e.to_string()),
+            },
+            update::Event::DownloadFailed { error } => self.update_failed(error),
         }
+    }
+
+    /// The installer closes us before it copies the files: if it ends while we
+    /// are still here, the update did not happen.
+    fn watch_installer(&mut self) {
+        let ended = self.installer.as_mut().and_then(|c| c.try_wait().transpose());
+        if let Some(result) = ended {
+            self.installer = None;
+            let error = result.map_or_else(|e| e.to_string(), |status| format!("installer: {status}"));
+            self.update_failed(error);
+        }
+    }
+
+    fn update_failed(&mut self, error: String) {
+        tracing::error!("update failed: {error}");
+        self.installing = false;
+        if let Some(page) = self.update_available.as_ref().map(|m| m.page.clone()).filter(|p| p.starts_with("https://")) {
+            // Manual download from the release page.
+            open_with("explorer.exe", Path::new(&page));
+        }
+        self.toast(Card::message(self.labels.update_failed, Some(error), ts_overlay::Tone::Error), Duration::from_secs(8));
+        self.refresh_tray();
     }
 
     fn game_foreground(&self) -> bool {
@@ -484,6 +502,7 @@ impl App {
             }
             OverlayEvent::External(external::PREVIEW) => self.show_preview(),
             OverlayEvent::External(external::CHECK_UPDATE) => self.check_update(true),
+            OverlayEvent::External(external::QUIT) => self.quit = true,
             OverlayEvent::External(_) => {}
         }
     }

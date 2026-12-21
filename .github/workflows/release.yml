@@ -2,9 +2,9 @@ name: Release
 
 # Rublens build for Windows.
 # - Tag `v*` (e.g. `git tag v0.2.0 && git push --tags`, same version as Cargo.toml): tests, build,
-#   then a GitHub release with `rublens.exe` and `latest.json`, which the application reads to offer
-#   the update (size and SHA-256 hash checked before installing it).
-# - Manual run (Actions tab): build only, binaries as workflow artifacts.
+#   then a GitHub release with `Rublens-Setup.exe` and `latest.json`, which the application reads to
+#   offer the update (size and SHA-256 hash checked before running it).
+# - Manual run (Actions tab): build only, installer as a workflow artifact.
 #
 # The release is published in this (public) repository: the application reads latest.json there.
 # GitHub runner, free for a public repository.
@@ -54,22 +54,29 @@ jobs:
 
       - run: cargo build --release -p rublens
 
-      - name: Executable and manifest
+      # Inno Setup is part of the GitHub Windows images.
+      - name: Installer
         shell: powershell
         run: |
           $ErrorActionPreference = 'Stop'
-          $tag = $env:GITHUB_REF_NAME
           $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
-          New-Item -ItemType Directory -Force dist | Out-Null
-          Copy-Item target/release/rublens.exe dist/rublens.exe
-          $file = Get-Item dist/rublens.exe
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /Qp "/DAppVersion=$version" installer\rublens.iss
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          installer\test.ps1
+
+      - name: Manifest
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
+          $file = Get-Item dist/Rublens-Setup.exe
           $hash = (Get-FileHash $file.FullName -Algorithm SHA256).Hash.ToLower()
           $base = "https://github.com/$env:RELEASE_REPO/releases"
           $manifest = [ordered]@{
             version  = $version
             notes    = "Rublens v$version"
             pub_date = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
-            url      = "$base/download/v$version/rublens.exe"
+            url      = "$base/download/v$version/Rublens-Setup.exe"
             size     = $file.Length
             sha256   = $hash
             page     = "$base/tag/v$version"
@@ -95,7 +102,7 @@ jobs:
           name: Rublens ${{ github.ref_name }}
           files: dist/*
           body: |
-            `rublens.exe`: a single file, nothing to install. Set the game to "Borderless windowed".
+            Download and run `Rublens-Setup.exe`. Set the game to "Borderless windowed".
 
-            The executable is not signed: SmartScreen → "More info" → "Run anyway".
+            The installer is not signed: SmartScreen → "More info" → "Run anyway".
             Installed copies offer the update from the ₽ icon menu.

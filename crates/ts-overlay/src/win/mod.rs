@@ -20,12 +20,12 @@ use windows::Win32::Graphics::Gdi::{AC_SRC_ALPHA, AC_SRC_OVER, BLENDFUNCTION};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, FindWindowW, GWL_EXSTYLE, GetCursorPos, GetMessageW,
-    GetWindowLongPtrW, GetWindowRect, HTCAPTION, HTTRANSPARENT, HWND_TOPMOST, IDC_SIZEALL, KillTimer, LoadCursorW, MA_NOACTIVATE, MSG,
-    PostMessageW, PostQuitMessage, RegisterClassExW, RegisterWindowMessageW, SW_HIDE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-    SWP_SHOWWINDOW, SetCursor, SetTimer, SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage,
-    ULW_ALPHA, UpdateLayeredWindow, WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WM_APP, WM_ENTERSIZEMOVE, WM_EXITSIZEMOVE, WM_MOUSEACTIVATE,
-    WM_NCHITTEST, WM_SETCURSOR, WM_TIMER, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
-    WS_POPUP,
+    GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, HTCAPTION, HTTRANSPARENT, HWND_TOPMOST, IDC_SIZEALL, KillTimer,
+    LoadCursorW, MA_NOACTIVATE, MSG, PostMessageW, PostQuitMessage, RegisterClassExW, RegisterWindowMessageW, SW_HIDE, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SetCursor, SetTimer, SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowPos, ShowWindow,
+    TranslateMessage, ULW_ALPHA, UpdateLayeredWindow, WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WM_APP, WM_ENTERSIZEMOVE, WM_EXITSIZEMOVE,
+    WM_MOUSEACTIVATE, WM_NCHITTEST, WM_SETCURSOR, WM_TIMER, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_EX_TRANSPARENT, WS_POPUP,
 };
 use windows::core::w;
 
@@ -69,6 +69,27 @@ pub fn notify_running(code: u32) -> bool {
             _ => false,
         }
     }
+}
+
+/// Process of the running application, if there is one.
+pub fn running_pid() -> Option<u32> {
+    unsafe {
+        let hwnd = FindWindowW(HOST_CLASS, None).ok().filter(|h| !h.is_invalid())?;
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        (pid != 0).then_some(pid)
+    }
+}
+
+/// Application icon, `size` × `size`, RGBA with straight alpha: the drawing of
+/// the notification icon, for the windows and the `.ico` file.
+pub fn app_icon(size: u32, style: &Style) -> Result<Vec<u8>, OverlayError> {
+    let mut pixels =
+        Renderer::new().and_then(|mut r| tray::icon_pixels(&mut r, style, size)).map_err(|e| OverlayError::System(e.to_string()))?;
+    for px in pixels.as_chunks_mut::<4>().0 {
+        px.swap(0, 2);
+    }
+    Ok(pixels)
 }
 
 /// Display thread. Closing it (drop) removes the icon and destroys the windows.

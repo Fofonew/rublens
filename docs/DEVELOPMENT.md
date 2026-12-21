@@ -27,10 +27,29 @@ If `rublens.exe` is running, Windows refuses to overwrite it ("Access denied"). 
 | `ts-input` | hotkeys and mouse reading, without hooks |
 | `ts-overlay` | card and panel (Win32, Direct2D, DirectWrite) |
 | `ts-scan` | scan pipeline and automatic scan timer |
-| `ts-update` | manifest, verified download, executable replacement |
+| `ts-update` | manifest, verified download, start of the installer |
 | `apps/rublens` | the application; settings window (egui) with `--settings` |
-| `apps/ts-bench` | measurements and diagnostics |
+| `apps/ts-bench` | measurements, diagnostics, icon files |
 | `apps/ts-collector` | collection of reference captures |
+| `installer` | Inno Setup script and its test |
+
+With `TS_PORTABLE=1`, the programs keep their files in a `data` folder next to the executable, and Rublens uses its own single-instance lock: a development copy runs next to the installed one, without touching its settings.
+
+## Installer
+
+```sh
+cargo build --release -p rublens
+ISCC.exe /DAppVersion=0.3.0 installer\rublens.iss    # dist\Rublens-Setup.exe
+```
+
+`ISCC.exe` is the [Inno Setup](https://jrsoftware.org/isinfo.php) compiler, 6.6 or later. The GitHub Windows images include it.
+
+`installer/test.ps1` installs, updates a running copy, then uninstalls, all silently, and checks each step. The CI runs it. On your machine, test a separate copy, with Rublens closed (`--quit` would close it):
+
+```powershell
+ISCC.exe /DAppVersion=0.3.0 "/DAppName=Rublens Test" "/DLock=Local\Rublens-dev" installer\rublens.iss
+$env:TS_PORTABLE = 1; installer\test.ps1 -Name "Rublens Test"
+```
 
 ## Check a rendering without a window
 
@@ -50,6 +69,7 @@ ts-bench price "Graphics card"        # flea price, 24 h average, fee, best trad
 ts-bench search "Salewa flrst ald"    # fuzzy search (simulates an imperfect OCR read)
 ts-bench match-bench --noise 0.08     # search robustness against OCR noise
 ts-bench snapshot                     # regenerates the embedded data (crates/ts-data/snapshot)
+ts-bench icon                         # redraws the application icon and the installer pictures (apps/rublens/assets)
 ts-bench detect captures/session_…    # replays the detectors on a capture folder
 ts-bench ocr captures/session_…       # compares OCR settings on the detected tooltips and titles
 ts-bench scan captures/session_…      # replays the application pipeline with the real cursor position
@@ -81,12 +101,12 @@ They are stored in `captures/session_<timestamp>/`, with a `manifest.jsonl`. Thi
 
 ## Releases and CI
 
-- `.github/workflows/ci.yml`: on each push to `main` and on each pull request, checks the formatting, runs clippy (`-D warnings`) and the tests, on Windows.
-- `.github/workflows/release.yml`: on a `vX.Y.Z` tag equal to the version in `Cargo.toml`, it refreshes the price snapshot, tests and builds, then publishes `rublens.exe` and `latest.json` in the repository releases.
+- `.github/workflows/ci.yml`: on each push to `main` and on each pull request, checks the formatting, runs clippy (`-D warnings`), the tests and the installer test, on Windows.
+- `.github/workflows/release.yml`: on a `vX.Y.Z` tag equal to the version in `Cargo.toml`, it refreshes the price snapshot, tests, builds and tests the installer, then publishes `Rublens-Setup.exe` and `latest.json` in the repository releases.
 
 ```sh
 # Version in Cargo.toml ([workspace.package]), then:
-git tag v0.2.0 && git push origin v0.2.0
+git tag v0.3.0 && git push origin v0.3.0
 ```
 
 The application reads `latest.json` from the latest release of the repository to offer updates. The jobs run on the GitHub Windows runners, free for a public repository. No self-hosted runner: a pull request from a fork would run its code on the runner machine.

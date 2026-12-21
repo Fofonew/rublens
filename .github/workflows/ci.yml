@@ -34,3 +34,12 @@ jobs:
       - run: cargo clippy --workspace --all-targets -- -D warnings
       # OCR tests are skipped when no Windows OCR language pack is installed on the machine.
       - run: cargo test --workspace
+      - name: Installer (installation, update, uninstallation)
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cargo build -p rublens
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /Qp /DAppVersion=0.0.1 "/DAppExe=..\target\debug\rublens.exe" installer\rublens.iss
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          installer\test.ps1

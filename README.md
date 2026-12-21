@@ -6,7 +6,7 @@ Escape from Tarkov item prices in an overlay, for Windows (game version 1.3.5).
 
 Hover an item: a card shows its recent flea price, its 24 h average, the best trader and where to sell it. The card shows up next to the item and never takes the focus from the game.
 
-**[Download rublens.exe](https://github.com/Fofonew/rublens/releases/latest)**: one file, nothing to install, Windows 10 or 11.
+**[Download the installer](https://github.com/Fofonew/rublens/releases/latest/download/Rublens-Setup.exe)** for Windows 10 or 11.
 
 ## Features
 
@@ -87,14 +87,16 @@ The game language, the resolution and the interface scale are detected automatic
 
 ## Installation
 
-1. Download `rublens.exe` from the [Releases](https://github.com/Fofonew/rublens/releases/latest) page.
+1. Download `Rublens-Setup.exe` from the [Releases](https://github.com/Fofonew/rublens/releases/latest) page.
 2. Set the game to **Borderless windowed**.
-3. Run `rublens.exe`. A "ready" card shows up, then the app goes to the notification area, under the ₽ icon.
+3. Start Rublens from the Start menu. A "ready" card shows up, then the app goes to the notification area, under the ₽ icon.
 4. In the settings, set your Intelligence Center level to get the flea or trader advice.
 
-The executable is not signed yet: on first launch, SmartScreen asks for "More info", then "Run anyway".
+The installer is not signed yet: SmartScreen asks for "More info", then "Run anyway".
 
-Nothing needs to be installed. For a portable copy, put a `portable.flag` file next to the executable: settings and cache then go to a `data\` folder next to it.
+Rublens is installed for your Windows account, in `%LOCALAPPDATA%\Programs\Rublens`, without administrator rights. To remove it, use Windows Settings > Apps > Installed apps. The uninstaller asks whether to delete your settings too.
+
+Version 0.2.0 and earlier were a single file. Their update opens the installer. Your settings are kept, and you can then delete the old `rublens.exe`.
 
 Requirements: Windows 10 (version 2004 or later) or Windows 11, 64-bit. Text recognition uses the Windows OCR of the game's language, installed with that language in Windows.
 
@@ -108,7 +110,7 @@ Requirements: Windows 10 (version 2004 or later) or Windows 11, 64-bit. Text rec
 | Inspect window | Shift+F4 |
 | Switch PvP / PvE | Ctrl+Alt+P |
 | Open or close the ammo chart | F5 |
-| Open the settings | double-click on the ₽ icon |
+| Open the settings | double-click on the ₽ icon, or start Rublens again |
 
 Shortcuts only work while the game is in the foreground. A right click on the ₽ icon gives the mode, the automatic scan, the panel, the ammo chart, the settings, the price refresh and the logs.
 
@@ -119,11 +121,11 @@ Shortcuts only work while the game is in the foreground. A right click on the �
 | No card at all | Set the game to Borderless windowed: Windows cannot draw over exclusive fullscreen. |
 | The ready card warns about OCR | Add the game's language in Windows Settings > Time & language > Language & region, with optical character recognition. |
 | Wrong prices (PvP instead of PvE) | Pick the mode in the game's main menu, or press Ctrl+Alt+P. |
-| Something else | Run `rublens --check` and look at the log (see Files below). |
+| Something else | Run `%LOCALAPPDATA%\Programs\Rublens\rublens.exe --check` in a terminal and look at the log (see Files below). |
 
 ## Updates
 
-The app looks for a new version at start, then every 12 h. An available update shows at the top of the ₽ icon menu. Nothing is installed without your click. The downloaded file is checked (size, SHA-256) before it replaces the old one, then the app restarts.
+The app looks for a new version at start, then every 12 h. An available update shows at the top of the ₽ icon menu. Nothing is installed without your click. The downloaded file is checked (size, SHA-256), then the installer runs without a window: the app closes, is replaced and starts again.
 
 ## Data and privacy
 
@@ -136,7 +138,7 @@ The app looks for a new version at start, then every 12 h. An available update s
 
 | | |
 |---|---|
-| Executable | one file of about 9 MB |
+| Executable | one file of about 10 MB |
 | Memory in game | about 45 MB of private memory |
 | Reading an item | about 20 ms, capture included |
 
@@ -146,12 +148,14 @@ The overlay is drawn natively (Direct2D), without an embedded browser. The setti
 
 - Settings: `%APPDATA%\Rublens\config\config.toml`. The file is read again as soon as you save it.
 - Log: `%LOCALAPPDATA%\Rublens\data\logs\rublens.log`.
+- Application: `%LOCALAPPDATA%\Programs\Rublens`. From a terminal in this folder:
 
 ```sh
 rublens --check      # diagnostics without any window: game, language, data, shortcuts
 rublens --settings   # settings window
 rublens --ammo       # ammo chart
 rublens --console    # log in the console too
+rublens --quit       # closes the running application
 ```
 
 ## Development
