@@ -53,8 +53,6 @@ labels!(
     menu_install_update,
     menu_check_update,
     threshold,
-    flea_banned_short,
-    no_flea_price,
     no_trader_short,
     updated_ago,
     offline_data,

@@ -1538,6 +1538,16 @@ pub fn readme_cards(paths: &AppPaths, dir: &Path, items: &[(&str, &str)]) -> Res
     settings.fees.intel_center_level.get_or_insert(0);
     let labels = labels::for_locale(Locale::En);
     let data = DataService::start(data_config(&settings, paths, Locale::En));
+    // Fresh prices for the documentation: wait for the next download (the
+    // cache comes first), or use the cache after 20 s.
+    let updates = data.store().subscribe();
+    data.refresh_now();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while let Ok(c) = updates.recv_deadline(deadline) {
+        if c.origin() == ts_core::DataOrigin::Network && c.fetched_at() + 120 > ts_core::time::now_unix() {
+            break;
+        }
+    }
     let catalog = data.store().catalog();
     let rules = settings.sell_rules();
     for (query, file) in items {

@@ -419,6 +419,13 @@ No sure read changed item. Most unreadable points are empty slots and cells cove
 
 **Translations.** Interface texts live in `apps/rublens/locales/<code>.toml` (English and French, 196 keys), embedded at build time by `build.rs`; a missing key falls back to English. Punctuation (`label: value` against `label : value`), quotation marks and the day unit are locale texts too. Adding a language is one file. Code comments, logs and documents are in English.
 
+**Interface review (2026-12-19).** Every card kind and settings tab was rendered off screen in English and French (`cargo test -p rublens review_ -- --ignored` with `RUBLENS_SHOTS`) and reviewed:
+- uncertain cards now have a blue stripe: the orange was too close to the gold of sure reads;
+- a flea ban or a missing flea price is said once, on the flea row, not also in the advice detail;
+- the hide distance of tooltip cards and the capture exclusion moved to the Display tab, next to the other hide distance; the Scan tab fits without scrolling;
+- the font is picked from one list (other fonts in `config.toml`);
+- the README cards wait up to 20 s for fresh prices before rendering.
+
 ---
 
 Sources: [RatScanner](https://github.com/RatScanner/RatScanner) · [RatEye](https://github.com/RatScanner/RatEye) · [tarkov.dev schema](https://github.com/the-hideout/tarkov-api) · [Patch 1.3.5.0, GameLeap](https://www.gameleap.com/articles/escape-from-tarkov-1-3-5-0-patch-notes-all-changes) · [Patch 1.3.5.0, patched.gg](https://patched.gg/games/escape-from-tarkov/patch-1350) · [Tauri v2 for an overlay (DEV)](https://dev.to/manasightgg/why-i-chose-tauri-v2-for-a-desktop-overlay-in-2026-597h) · [Tarkov Bazaar](https://www.overwolf.com/app/chaisoft-tarkov_bazaar)

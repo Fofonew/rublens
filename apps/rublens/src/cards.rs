@@ -134,25 +134,32 @@ fn advice_row(s: &PriceSummary, rules: &SellRules, l: &Labels) -> Option<Row> {
     let gain = a.flea_gain.unwrap_or(0);
     let pct = a.flea_gain_percent.unwrap_or(0.0);
     let signed_rub = |v: i64| format!("{}{}", if v < 0 { "−" } else { "+" }, rub(v.unsigned_abs()));
-    let (value, detail, accent) = match a.reason {
-        AdviceReason::FleaWorthIt => {
-            (l.flea.to_owned(), format!("{} {} · {}", signed_rub(gain), l.net, percent(pct, true, l)), Accent::Best)
-        }
-        AdviceReason::NoTrader => (l.flea.to_owned(), l.no_trader_short.to_owned(), Accent::Best),
+    let (value, detail) = match a.reason {
+        AdviceReason::FleaWorthIt => (l.flea.to_owned(), Some(format!("{} {} · {}", signed_rub(gain), l.net, percent(pct, true, l)))),
+        AdviceReason::NoTrader => (l.flea.to_owned(), Some(l.no_trader_short.to_owned())),
         AdviceReason::BelowPercent => (
             trader?,
-            format!("{} {} ({} {})", l.flea.to_lowercase(), percent(pct, true, l), l.threshold, percent(rules.min_gain_percent, false, l)),
-            Accent::Best,
+            Some(format!(
+                "{} {} ({} {})",
+                l.flea.to_lowercase(),
+                percent(pct, true, l),
+                l.threshold,
+                percent(rules.min_gain_percent, false, l)
+            )),
         ),
         AdviceReason::BelowAmount => {
-            (trader?, format!("{} {} ({} {})", l.flea.to_lowercase(), signed_rub(gain), l.threshold, rub(rules.min_gain_rub)), Accent::Best)
+            (trader?, Some(format!("{} {} ({} {})", l.flea.to_lowercase(), signed_rub(gain), l.threshold, rub(rules.min_gain_rub))))
         }
-        AdviceReason::TraderPaysMore => (trader?, format!("{} {} {}", l.flea.to_lowercase(), signed_rub(gain), l.net), Accent::Best),
-        AdviceReason::FleaBanned => (trader?, l.flea_banned_short.to_owned(), Accent::Best),
-        AdviceReason::NoFleaPrice => (trader?, l.no_flea_price.to_owned(), Accent::Best),
+        AdviceReason::TraderPaysMore => (trader?, Some(format!("{} {} {}", l.flea.to_lowercase(), signed_rub(gain), l.net))),
+        // The flea row right below already says why.
+        AdviceReason::FleaBanned | AdviceReason::NoFleaPrice => (trader?, None),
         AdviceReason::NoPrice => return None,
     };
-    Some(Row::new(l.sell, value).accent(accent).detail(detail))
+    let row = Row::new(l.sell, value).accent(Accent::Best);
+    Some(match detail {
+        Some(d) => row.detail(d),
+        None => row,
+    })
 }
 
 /// "+38 %" (or "10 %" without a sign), with a decimal only below 10 %.
@@ -421,7 +428,8 @@ mod tests {
             now: 1_000,
         });
         assert_eq!(card.rows[0].value, "Therapist");
-        assert_eq!(card.rows[0].detail.as_deref(), Some("interdit au flea"));
+        // Said once, on the flea row.
+        assert_eq!(card.rows[0].detail, None);
         assert_eq!(card.rows[1].value, "Interdit");
         assert_eq!(card.rows[1].accent, Accent::Bad);
         assert_eq!(card.rows[2].accent, Accent::Best);
@@ -472,5 +480,88 @@ mod tests {
         let card = failure_card(&Failure::Unknown("Sa1ewa".into()), for_locale(Locale::Fr));
         assert_eq!(card.tone, Tone::Error);
         assert_eq!(card.footer.as_deref(), Some("« Sa1ewa »"));
+    }
+
+    /// Every kind of card, in both languages, for a manual review.
+    #[test]
+    #[ignore = "writes images for a manual review"]
+    fn review_cards() {
+        let dir = std::path::PathBuf::from(std::env::var("RUBLENS_SHOTS").expect("RUBLENS_SHOTS"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let settings = ts_config::Settings::default();
+        let mut compact = settings.clone();
+        compact.overlay.density = ts_config::Density::Compact;
+        let save = |card: &Card, s: &ts_config::Settings, name: &str| {
+            crate::app::save_card(card, &crate::app::style(s), &dir.join(format!("{name}.png"))).unwrap();
+        };
+        let mut other = item();
+        other.id = "grizzly".into();
+        other.name = "Grizzly medical kit".into();
+        let mut banned = item();
+        banned.id = "banned".into();
+        banned.flags.insert(ItemFlags::NO_FLEA);
+        let c = catalog(vec![item(), other, banned]);
+        for locale in [Locale::En, Locale::Fr] {
+            let l = for_locale(locale);
+            let code = locale.code();
+            let price = |index: usize, id: &Identification| {
+                let it = c.item(index).unwrap();
+                let summary = ts_core::pricing::summarize(it, &c, &SellRules::default());
+                price_card(&PriceInput {
+                    item: it,
+                    summary: &summary,
+                    ident: id,
+                    catalog: &c,
+                    fields: OverlayFields::default(),
+                    rules: &SellRules::default(),
+                    labels: l,
+                    now: 1_000 + 360,
+                })
+            };
+            save(&price(0, &ident(Confidence::High, vec![])), &settings, &format!("{code}-price"));
+            save(&price(0, &ident(Confidence::High, vec![])), &compact, &format!("{code}-price-compact"));
+            let doubt = ident(Confidence::Low, vec![Match { item_index: 1, field: NameField::Name, score: 0.68 }]);
+            save(&price(0, &doubt), &settings, &format!("{code}-uncertain"));
+            let mut banned_id = ident(Confidence::High, vec![]);
+            banned_id.item_index = 2;
+            save(&price(2, &banned_id), &settings, &format!("{code}-banned"));
+            save(&sample_card(OverlayFields::default(), &SellRules::default(), l, GameMode::Pve), &settings, &format!("{code}-sample"));
+            for (f, name) in [
+                (Failure::NothingFound, "nothing"),
+                (Failure::Unreadable, "unreadable"),
+                (Failure::Unknown("Sa1ewa".into()), "unknown"),
+                (Failure::DataLoading, "loading"),
+            ] {
+                save(&failure_card(&f, l), &settings, &format!("{code}-fail-{name}"));
+            }
+            let status = DataStatus {
+                mode: GameMode::Regular,
+                locale: Locale::En,
+                origin: DataOrigin::Network,
+                items: 5_462,
+                fetched_at: Some(1_000),
+                last_attempt: None,
+                last_error: None,
+                consecutive_failures: 0,
+            };
+            let ready = |warning| {
+                ready_card(&ReadyInput {
+                    labels: l,
+                    scan_key: "F4".into(),
+                    quick_key: Some("Shift+click".into()),
+                    auto: true,
+                    mode: GameMode::Regular,
+                    game_language: Locale::En,
+                    status: &status,
+                    warning,
+                    now: 1_000 + 180,
+                    version: "0.1.0",
+                    just_updated: false,
+                })
+            };
+            save(&ready(None), &settings, &format!("{code}-ready"));
+            save(&ready(Some(&l.ocr_missing("fr-FR", "English"))), &settings, &format!("{code}-ready-warning"));
+            save(&Card::message(l.pair(l.mode, GameMode::Pve.label()), None, Tone::Normal), &settings, &format!("{code}-toast"));
+        }
     }
 }

@@ -46,7 +46,8 @@ impl Default for Palette {
             best: Color::hex(0xE2BC62),
             good: Color::hex(0x86C98A),
             bad: Color::hex(0xE27C6C),
-            uncertain: Color::hex(0xE6A04A),
+            // Blue, far from the gold of sure reads and the red of errors.
+            uncertain: Color::hex(0x72A7E6),
         }
     }
 }

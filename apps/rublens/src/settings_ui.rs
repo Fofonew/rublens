@@ -334,14 +334,6 @@ impl SettingsApp {
             let label = self.t("inspect_on_open");
             ui.checkbox(&mut self.edit.scan.auto.inspect, label).on_hover_text(self.t("inspect_on_open_hint"));
             ui.end_row();
-            ui.label(self.t("tooltip_card_hide_at"));
-            ui.add(egui::Slider::new(&mut self.edit.scan.auto.leave_px, 16..=400).suffix(" px"))
-                .on_hover_text(self.t("cursor_distance_in_1080p_pixels_the"));
-            ui.end_row();
-            ui.label(self.t("screenshots"));
-            let label = self.t("hide_the_card_from_captures");
-            ui.checkbox(&mut self.edit.overlay.hide_from_captures, label).on_hover_text(self.t("keeps_reads_from_seeing_the_card"));
-            ui.end_row();
             ui.label(self.t("toggle"));
             ui.horizontal(|ui| {
                 let hk = self.edit.scan.auto.toggle;
@@ -419,6 +411,10 @@ impl SettingsApp {
                 ui.add(egui::Slider::new(&mut self.edit.overlay.hide_on_move_px, 0..=600).suffix(" px"))
                     .on_hover_text(self.t("1080p_pixels_0_never"));
                 ui.end_row();
+                ui.label(self.t("tooltip_card_hide_at"));
+                ui.add(egui::Slider::new(&mut self.edit.scan.auto.leave_px, 16..=400).suffix(" px"))
+                    .on_hover_text(self.t("cursor_distance_in_1080p_pixels_the"));
+                ui.end_row();
             });
         } else {
             section(ui, self.t("panel"));
@@ -456,6 +452,10 @@ impl SettingsApp {
             if ui.add(egui::Slider::new(&mut secs, 0.3..=10.0).suffix(" s").fixed_decimals(1)).changed() {
                 self.edit.overlay.error_duration_ms = (secs * 1000.0).round() as u64;
             }
+            ui.end_row();
+            ui.label(self.t("screenshots"));
+            let label = self.t("hide_the_card_from_captures");
+            ui.checkbox(&mut self.edit.overlay.hide_from_captures, label).on_hover_text(self.t("keeps_reads_from_seeing_the_card"));
             ui.end_row();
         });
     }
@@ -501,13 +501,11 @@ impl SettingsApp {
             });
             ui.end_row();
             ui.label(self.t("font"));
-            ui.horizontal(|ui| {
-                egui::ComboBox::from_id_salt("font").selected_text(self.edit.overlay.font_family.clone()).show_ui(ui, |ui| {
-                    for f in ["Segoe UI", "Segoe UI Semibold", "Bahnschrift", "Arial", "Verdana", "Tahoma", "Consolas"] {
-                        ui.selectable_value(&mut self.edit.overlay.font_family, f.to_owned(), f);
-                    }
-                });
-                ui.add(egui::TextEdit::singleline(&mut self.edit.overlay.font_family).desired_width(150.0));
+            // Other installed fonts can be set in config.toml.
+            egui::ComboBox::from_id_salt("font").width(200.0).selected_text(self.edit.overlay.font_family.clone()).show_ui(ui, |ui| {
+                for f in ["Segoe UI", "Segoe UI Semibold", "Bahnschrift", "Arial", "Verdana", "Tahoma", "Consolas"] {
+                    ui.selectable_value(&mut self.edit.overlay.font_family, f.to_owned(), f);
+                }
             });
             ui.end_row();
         });
@@ -951,6 +949,26 @@ pub fn readme_shots(dir: &std::path::Path) -> Result<()> {
 
 /// Renders the scan, display and content tabs into `dir`, offscreen.
 fn shots(dir: &std::path::Path, intel_center_level: Option<u8>, ui: Locale, prefix: &str) -> Result<()> {
+    shots_of(
+        dir,
+        intel_center_level,
+        ui,
+        prefix,
+        &[
+            (Tab::Scan, DisplayMode::Card, "settings-scan.png"),
+            (Tab::Display, DisplayMode::Panel, "settings-display.png"),
+            (Tab::Content, DisplayMode::Card, "settings-content.png"),
+        ],
+    )
+}
+
+fn shots_of(
+    dir: &std::path::Path,
+    intel_center_level: Option<u8>,
+    ui: Locale,
+    prefix: &str,
+    shots: &[(Tab, DisplayMode, &str)],
+) -> Result<()> {
     let tmp = std::env::temp_dir().join(format!("ts-readme-{}", std::process::id()));
     let paths = AppPaths::under(&tmp, true);
     paths.ensure_dirs()?;
@@ -966,12 +984,7 @@ fn shots(dir: &std::path::Path, intel_center_level: Option<u8>, ui: Locale, pref
     ctx.set_visuals(visuals());
     ctx.set_fonts(fonts());
     let mut snap = crate::snapshot::Snapshot::new(ctx);
-    let shots = [
-        (Tab::Scan, DisplayMode::Card, "settings-scan.png"),
-        (Tab::Display, DisplayMode::Panel, "settings-display.png"),
-        (Tab::Content, DisplayMode::Card, "settings-content.png"),
-    ];
-    for (tab, display, file) in shots {
+    for &(tab, display, file) in shots {
         app.tab = tab;
         app.edit.overlay.display = display;
         // Demo settings treated as saved: nothing is written and the status
@@ -1014,8 +1027,16 @@ mod tests {
     fn review_shots() {
         let dir = std::path::PathBuf::from(std::env::var("RUBLENS_SHOTS").expect("RUBLENS_SHOTS"));
         std::fs::create_dir_all(&dir).unwrap();
-        shots(&dir, None, Locale::Fr, "fr-").unwrap();
-        shots(&dir, None, Locale::En, "en-").unwrap();
+        let all = [
+            (Tab::Scan, DisplayMode::Card, "scan.png"),
+            (Tab::Display, DisplayMode::Card, "display-card.png"),
+            (Tab::Display, DisplayMode::Panel, "display-panel.png"),
+            (Tab::Look, DisplayMode::Card, "look.png"),
+            (Tab::Content, DisplayMode::Card, "content.png"),
+            (Tab::General, DisplayMode::Card, "general.png"),
+        ];
+        shots_of(&dir, None, Locale::Fr, "fr-", &all).unwrap();
+        shots_of(&dir, Some(2), Locale::En, "en-", &all).unwrap();
     }
 
     /// Temporary folder owned by the test, removed at the end.

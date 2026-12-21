@@ -6,12 +6,14 @@ Escape from Tarkov item prices in an overlay, for Windows (game version 1.3.5).
 
 Hover an item: a card shows its recent flea price, its 24 h average, the best trader and where to sell it. The card shows up next to the item and never takes the focus from the game.
 
+**[Download rublens.exe](https://github.com/Fofonew/rublens/releases/latest)**: one file, nothing to install, Windows 10 or 11.
+
 ## Features
 
-### Three ways to read an item
+### Reading an item
 
 - **Automatic scan.** The cursor rests on an item and the card appears. It goes away when the cursor leaves. Only sure reads are shown.
-- **Shift+click.** Reads the short name printed on the icon, without waiting for the tooltip. The click still reaches the game.
+- **Shift+click.** Reads the short name printed on the icon, without waiting for the tooltip. The click still reaches the game, which moves the item in some screens: the shortcut can be changed.
 - **F4 / Shift+F4.** Reads the tooltip or the open inspect window. On an inspect window, the card sticks to the top, on the side with room left.
 - **Inspect windows.** When an inspect window opens, its card shows next to it by itself, and stays until the window closes.
 
@@ -20,6 +22,8 @@ Once shown, the card stays still while you stay on the item, even when the game'
 ### Doubtful names
 
 Some short names are shared by several items ("Bandage", "M62", "Docs"), and the text recognition sometimes misreads a letter. Rublens then compares the item's icon with the reference icons of the candidates and keeps the one that clearly matches. On 38 stash screenshots, the icons settled 59 of these reads. When the icons do not settle it, or when the name cannot be read at all, the card waits for the game's tooltip. A thin bar along the bottom of the item shows that the read is in progress.
+
+A card that may be wrong has a blue stripe instead of a gold one, and lists the other candidates.
 
 Reference icons come from tarkov.dev, only for the candidates of a doubtful read, a few kilobytes each. They are kept on disk.
 
@@ -38,7 +42,7 @@ The first row of the card says where to sell. The flea fee is deducted, with the
 
 The advice stays off until you set your Intelligence Center level, since the fee depends on it. A banner at the top of the settings leads to that setting.
 
-Example: LEDX sells for 563,333 ₽ on the flea. The 85,220 ₽ fee leaves 478,113 ₽, less than the 494,700 ₽ paid by Therapist. The card advises Therapist.
+On expensive items the fee can reverse the decision. In the right-hand card above, the LEDX lists higher on the flea than Therapist pays, but brings less once the fee is paid, so the card advises Therapist.
 
 ### Card or fixed panel
 
@@ -61,7 +65,7 @@ Every change applies at once, without a restart. The preview shows the card at i
 | Tab | Content |
 |---|---|
 | Scan | quick read, automatic scan (sources, delay, icons, loading bar, inspect windows), shortcuts |
-| Display | card or panel, side, gap, duration, panel position |
+| Display | card or panel, side, gap, duration, when the card goes, panel position, screenshots |
 | Look | size, opacity, font, spacing |
 | Content | rows shown, flea or trader threshold, flea fee |
 | General | PvP or PvE, languages, price refresh, updates |
@@ -73,8 +77,13 @@ The game language, the resolution and the interface scale are detected automatic
 1. Download `rublens.exe` from the [Releases](https://github.com/Fofonew/rublens/releases/latest) page.
 2. Set the game to **Borderless windowed**.
 3. Run `rublens.exe`. A "ready" card shows up, then the app goes to the notification area, under the ₽ icon.
+4. In the settings, set your Intelligence Center level to get the flea or trader advice.
+
+The executable is not signed yet: on first launch, SmartScreen asks for "More info", then "Run anyway".
 
 Nothing needs to be installed. For a portable copy, put a `portable.flag` file next to the executable: settings and cache then go to a `data\` folder next to it.
+
+Requirements: Windows 10 (version 2004 or later) or Windows 11, 64-bit. Text recognition uses the Windows OCR of the game's language, installed with that language in Windows.
 
 ## Usage
 
@@ -88,6 +97,15 @@ Nothing needs to be installed. For a portable copy, put a `portable.flag` file n
 | Open the settings | double-click on the ₽ icon |
 
 Shortcuts only work while the game is in the foreground. A right click on the ₽ icon gives the mode, the automatic scan, the panel, the settings, the price refresh and the logs.
+
+## Troubleshooting
+
+| Problem | Fix |
+|---|---|
+| No card at all | Set the game to Borderless windowed: Windows cannot draw over exclusive fullscreen. |
+| The ready card warns about OCR | Add the game's language in Windows Settings > Time & language > Language & region, with optical character recognition. |
+| Wrong prices (PvP instead of PvE) | Pick the mode in the game's main menu, or press Ctrl+Alt+P. |
+| Something else | Run `rublens --check` and look at the log (see Files below). |
 
 ## Updates
 
