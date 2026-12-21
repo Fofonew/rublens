@@ -8,7 +8,7 @@
 //! - the fuzzy search index used to match OCR output to an item ([`matcher`]);
 //! - price, flea fee and best sale calculation ([`pricing`]);
 //! - ammunition statistics ([`ammo`]);
-//! - rounding of a price ([`amount`]).
+//! - price just below another offer ([`amount`]).
 
 pub mod ammo;
 pub mod amount;

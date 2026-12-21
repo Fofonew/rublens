@@ -885,7 +885,7 @@ fn amount(png: &std::path::Path, points: &[(i32, i32)], scale: Option<f32>) -> R
     }
     let ms = t.elapsed().as_secs_f64() * 1000.0 / tried.len() as f64;
     for ((x, y, v), r) in &found {
-        println!("({x:4},{y:4}) {v:>9} → {:>9}  {}×{}", ts_core::amount::round_down(*v, 100), r.width(), r.height());
+        println!("({x:4},{y:4}) {v:>9} → {:>9}  {}×{}", ts_core::amount::undercut(*v, 100), r.width(), r.height());
     }
     println!("{} amounts, {ms:.2} ms per point", found.len());
     Ok(())

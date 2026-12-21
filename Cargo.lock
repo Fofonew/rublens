@@ -1849,7 +1849,7 @@ dependencies = [
 
 [[package]]
 name = "rublens"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -2330,7 +2330,7 @@ dependencies = [
 
 [[package]]
 name = "ts-bench"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -2351,7 +2351,7 @@ dependencies = [
 
 [[package]]
 name = "ts-capture"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "png",
  "thiserror 2.0.21",
@@ -2361,7 +2361,7 @@ dependencies = [
 
 [[package]]
 name = "ts-collector"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -2380,7 +2380,7 @@ dependencies = [
 
 [[package]]
 name = "ts-config"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "arc-swap",
  "crossbeam-channel",
@@ -2394,7 +2394,7 @@ dependencies = [
 
 [[package]]
 name = "ts-core"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "serde",
  "unicode-normalization",
@@ -2402,7 +2402,7 @@ dependencies = [
 
 [[package]]
 name = "ts-data"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "arc-swap",
  "crossbeam-channel",
@@ -2417,7 +2417,7 @@ dependencies = [
 
 [[package]]
 name = "ts-input"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "crossbeam-channel",
  "thiserror 2.0.21",
@@ -2428,7 +2428,7 @@ dependencies = [
 
 [[package]]
 name = "ts-ocr"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "thiserror 2.0.21",
  "ts-capture",
@@ -2438,7 +2438,7 @@ dependencies = [
 
 [[package]]
 name = "ts-overlay"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "crossbeam-channel",
  "thiserror 2.0.21",
@@ -2451,7 +2451,7 @@ dependencies = [
 
 [[package]]
 name = "ts-platform"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "directories",
  "serde",
@@ -2463,7 +2463,7 @@ dependencies = [
 
 [[package]]
 name = "ts-scan"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "thiserror 2.0.21",
  "tracing",
@@ -2476,7 +2476,7 @@ dependencies = [
 
 [[package]]
 name = "ts-update"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -2488,7 +2488,7 @@ dependencies = [
 
 [[package]]
 name = "ts-vision"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "serde",
  "ts-capture",

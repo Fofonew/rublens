@@ -18,7 +18,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 use ts_capture::{GdiCapturer, ScreenCapturer};
 use ts_config::{AppPaths, ConfigStore, DisplayMode, Hotkey, Settings};
-use ts_core::amount::round_down;
+use ts_core::amount::undercut;
 use ts_core::pricing::summarize;
 use ts_core::{Catalog, GameMode, Locale, SellRules};
 use ts_data::{CatalogStore, DataConfig, DataService, IconConfig, IconStore};
@@ -1189,7 +1189,7 @@ impl App {
         }
     }
 
-    /// Puts the price under the cursor on the clipboard, rounded down. Nothing
+    /// Puts a price just below the one under the cursor on the clipboard. Nothing
     /// is sent to the game: the player pastes it. Silent when there is no price
     /// there, since the same keys copy text elsewhere in the game.
     fn copy_price(&mut self) {
@@ -1211,7 +1211,7 @@ impl App {
         let Some((read, anchor)) = ts_vision::read_amount(&frame, cursor, ui_scale) else {
             return tracing::info!("price copy: no price under the cursor");
         };
-        let copied = round_down(read, self.settings.price_copy.step);
+        let copied = undercut(read, self.settings.price_copy.step);
         if let Err(e) = ts_platform::clipboard::set_text(&copied.to_string()) {
             return tracing::warn!("price copy: {e}");
         }

@@ -57,9 +57,9 @@ F6 shows on every item of the stash, a container or a backpack where to sell it 
 
 ### Price of an offer
 
-In the offer window or the flea list, point at a price and press Ctrl+C. Rublens puts it on the clipboard, rounded down (49 233 → 49 200), and a card confirms it. Paste it in your offer with Ctrl+V.
+In the offer window or the flea list, point at a price and press Ctrl+C. Rublens puts a price just below it on the clipboard (49 233 → 49 200, 36 000 → 35 900), and a card confirms it. Paste it in your offer with Ctrl+V.
 
-- The rounding is a setting. 1 keeps the exact price.
+- The copied price is a multiple of 100. This is a setting, and 0 keeps the exact price.
 - If the price cannot be read for certain, nothing is copied and no card shows.
 - Rublens types and clicks nothing in the game. Ctrl+C keeps working as usual elsewhere.
 
@@ -130,7 +130,7 @@ Requirements: Windows 10 (version 2004 or later) or Windows 11, 64-bit. Text rec
 | Switch PvP / PvE | Ctrl+Alt+P |
 | Open or close the ammo chart | F5 |
 | Show or hide the prices on the items | F6 |
-| Copy the pointed price, rounded down | Ctrl+C |
+| Copy a price just below the pointed one | Ctrl+C |
 | Open the settings | double-click on the ₽ icon, or start Rublens again |
 
 Shortcuts only work while the game is in the foreground. A right click on the ₽ icon gives the mode, the automatic scan, the panel, the ammo chart, the settings, the price refresh and the logs.

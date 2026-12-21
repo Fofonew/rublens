@@ -513,12 +513,12 @@ Measured on 3440×1440 captures: 70 items in about 190 ms the first time, 60 ms 
 
 ## Copy of a price for an offer (2026-12-21)
 
-Wanted: put the lowest price of the offer window, rounded down, in the amount field.
+Wanted: put a price just below the lowest one of the offer window in the amount field, to sell first. A round price goes one step lower too (36 000 → 35 900).
 
 | Option | Pros | Cons | Verdict |
 |---|---|---|---|
 | Type the price and click "Place offer" for the player | No key to press | Input sent to a game protected by BattlEye: possible bans, for every user of a public app | ❌ |
-| **Put the rounded price on the clipboard, the player pastes it** | Rublens only reads the screen, as before | Ctrl+C, then Ctrl+V | ✅ |
+| **Put the price on the clipboard, the player pastes it** | Rublens only reads the screen, as before | Ctrl+C, then Ctrl+V | ✅ |
 
 **Shortcut.** Ctrl+C is read by polling, like Shift+click: registered with `RegisterHotKey`, it would no longer reach the game nor the other applications. It only acts over the game, with the cursor free.
 

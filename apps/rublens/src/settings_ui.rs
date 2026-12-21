@@ -355,8 +355,8 @@ impl SettingsApp {
                 if hk.is_some() && ui.small_button("×").on_hover_text(self.t("no_shortcut")).clicked() {
                     self.edit.price_copy.hotkey = None;
                 }
-                ui.label(self.t("price_copy_step"));
-                ui.add(egui::DragValue::new(&mut self.edit.price_copy.step).range(1..=100_000).speed(10.0).suffix(" ₽"));
+                ui.label(self.t("price_copy_step")).on_hover_text(self.t("price_copy_step_hint"));
+                ui.add(egui::DragValue::new(&mut self.edit.price_copy.step).range(0..=100_000).speed(10.0).suffix(" ₽"));
             });
             ui.end_row();
         });
