@@ -60,6 +60,37 @@ pub struct Identification {
     pub alternatives: Vec<Match>,
 }
 
+/// Identifies the item whose full name was read, on one or several lines.
+///
+/// The game adds lines under the name (price, "The trader cannot buy this
+/// item.") and wraps long names. So the whole text is tried first, then
+/// without its last lines, and a shorter one wins only when it is clearly
+/// better. A plate in its slot is announced as "FR. PLATE: name - 132/55": the
+/// name alone is tried too.
+pub fn identify_lines(catalog: &Catalog, lines: &[String], clipped: bool, policy: &MatchPolicy) -> Option<Identification> {
+    let mut best: Option<Identification> = None;
+    for n in (1..=lines.len()).rev() {
+        let whole = lines[..n].join(" ");
+        for text in std::iter::once(whole.as_str()).chain(slot_item(&whole)) {
+            let Some(found) = identify(catalog, text, clipped, policy) else { continue };
+            if best.as_ref().is_none_or(|b| found.score > b.score + policy.min_margin) {
+                best = Some(found);
+            }
+        }
+    }
+    best
+}
+
+/// The name in "FR. PLATE: name - 132/55" (slot, name, durability).
+fn slot_item(text: &str) -> Option<&str> {
+    let (_, rest) = text.split_once(": ")?;
+    let is_durability = |s: &str| s.contains('/') && s.chars().all(|c| c.is_ascii_digit() || matches!(c, '/' | '.' | ',' | ' '));
+    Some(match rest.rsplit_once(" - ") {
+        Some((name, end)) if is_durability(end) => name,
+        _ => rest,
+    })
+}
+
 /// Identifies the item whose full name was read.
 pub fn identify(catalog: &Catalog, text: &str, clipped: bool, policy: &MatchPolicy) -> Option<Identification> {
     if text.trim().is_empty() {
@@ -71,8 +102,19 @@ pub fn identify(catalog: &Catalog, text: &str, clipped: bool, policy: &MatchPoli
         min_score: policy.min_score,
         ..SearchOptions::default()
     };
-    let mut found = catalog.search(text, &opts).into_iter();
-    let best = found.next()?;
+    let found = catalog.search(text, &opts);
+    let first = found.first().map(|_| decide(catalog, text, clipped, policy, found.clone()));
+    if first.as_ref().is_some_and(|i| i.confidence == Confidence::High) {
+        return first;
+    }
+    // In doubt: compare again without what the OCR confuses in the game font.
+    closest_name(catalog, text, clipped, policy).or_else(|| shortened_name(catalog, text, clipped)).or(first)
+}
+
+/// Decision on the results of a search, best first (at least one).
+fn decide(catalog: &Catalog, text: &str, clipped: bool, policy: &MatchPolicy, found: Vec<Match>) -> Identification {
+    let mut found = found.into_iter();
+    let best = found.next().expect("at least one result");
     let best_name = normalized_name(catalog, best.item_index);
 
     // Exact homonyms (same displayed name) are not a reading ambiguity: only
@@ -82,7 +124,8 @@ pub fn identify(catalog: &Catalog, text: &str, clipped: bool, policy: &MatchPoli
 
     let doubt = if best.score < policy.confident_score {
         Some(Doubt::LowScore)
-    } else if alternatives.first().is_some_and(|m| best.score - m.score < policy.min_margin) {
+    } else if best.score < 1.0 && alternatives.first().is_some_and(|m| best.score - m.score < policy.min_margin) {
+        // A perfect read is never ambiguous, however close the next name is.
         Some(Doubt::Ambiguous)
     } else if clipped && (best.score < policy.confident_score + 0.1 || is_fragment(text, &best_name)) {
         // Title at the edge of the image: doubtful only if the read is
@@ -92,7 +135,82 @@ pub fn identify(catalog: &Catalog, text: &str, clipped: bool, policy: &MatchPoli
         None
     };
     let confidence = if doubt.is_none() { Confidence::High } else { Confidence::Low };
-    Some(Identification { item_index: best.item_index, score: best.score, confidence, doubt, alternatives })
+    Identification { item_index: best.item_index, score: best.score, confidence, doubt, alternatives }
+}
+
+/// Most characters a sure read may have wrong, as a share of the name.
+const MAX_WRONG: f32 = 0.12;
+
+/// The item whose name is the closest to the read text once look-alike
+/// characters are merged ("KMZ IP59" → "KMZ 1P59", "762x51" → "7.62x51"), when
+/// no other name is nearly as close.
+///
+/// Names are counted in wrong characters, not in score: in a long name, the
+/// digit that tells two magazines apart weighs almost nothing in a score.
+/// About 5,500 names are compared, so this only runs on doubtful reads.
+fn closest_name(catalog: &Catalog, text: &str, clipped: bool, policy: &MatchPolicy) -> Option<Identification> {
+    let read: Vec<char> = folded(text).chars().collect();
+    if read.is_empty() || clipped {
+        return None;
+    }
+    let limit = (read.len() as f32 * MAX_WRONG) as usize;
+    // Another name counts as nearly as close up to one more wrong character.
+    let near = |wrong: usize| if wrong == 0 { 0 } else { wrong + 1 };
+    let mut names: Vec<(usize, usize)> = Vec::new();
+    for (i, item) in catalog.items().iter().enumerate() {
+        let name: Vec<char> = folded(&item.name).chars().collect();
+        if name.len().abs_diff(read.len()) <= limit + 1 {
+            let wrong = edit_distance(&read, &name);
+            if wrong <= limit + 1 {
+                names.push((wrong, i));
+            }
+        }
+    }
+    names.sort_unstable();
+    let &(wrong, best) = names.first().filter(|n| n.0 <= limit)?;
+    let best_name = normalized_name(catalog, best);
+    let score = |wrong: usize| FOLDED_WEIGHT * (1.0 - wrong as f32 / read.len() as f32);
+    let others: Vec<(usize, usize)> = names[1..].iter().copied().filter(|&(_, i)| normalized_name(catalog, i) != best_name).collect();
+    if others.first().is_some_and(|o| o.0 <= near(wrong)) {
+        return None;
+    }
+    let alternatives = others
+        .iter()
+        .take(policy.alternatives)
+        .map(|&(w, i)| Match { item_index: i, field: ts_core::matcher::NameField::Name, score: score(w) })
+        .collect();
+    Some(Identification { item_index: best, score: score(wrong), confidence: Confidence::High, doubt: None, alternatives })
+}
+
+/// Fewest words of a shortened name: two common words ("Weapon parts") say
+/// too little.
+const SHORTENED_WORDS: usize = 4;
+
+/// The only item whose name has all the words read, in the same order: the
+/// game sometimes writes a shorter name than the data ("RPD 7.62x39 Buben box"
+/// for "RPD 7.62x39 Buben 100-round box").
+fn shortened_name(catalog: &Catalog, text: &str, clipped: bool) -> Option<Identification> {
+    let words = |s: &str| -> Vec<String> { s.split_whitespace().map(folded).filter(|w| !w.is_empty()).collect() };
+    let read = words(text);
+    if clipped || read.len() < SHORTENED_WORDS {
+        return None;
+    }
+    let length = |words: &[String]| words.iter().map(|w| w.chars().count()).sum::<usize>() as f32;
+    let mut found: Option<(usize, f32)> = None;
+    for (i, item) in catalog.items().iter().enumerate() {
+        let name = words(&item.name);
+        let mut rest = name.iter();
+        if !read.iter().all(|w| rest.any(|n| n == w)) {
+            continue;
+        }
+        match found {
+            Some((other, _)) if normalized_name(catalog, other) != normalized_name(catalog, i) => return None,
+            Some(_) => {}
+            None => found = Some((i, length(&read) / length(&name))),
+        }
+    }
+    let (item_index, share) = found?;
+    Some(Identification { item_index, score: FOLDED_WEIGHT * share, confidence: Confidence::High, doubt: None, alternatives: Vec::new() })
 }
 
 /// Ranking bonus for a candidate whose size matches the item seen.
@@ -122,12 +240,12 @@ pub fn identify_short(catalog: &Catalog, text: &str, cells: Option<(u32, u32)>, 
     // as "O" or "a", "1" read as "I"…): "DVL-IO" → "DVL-10".
     // Only if the raw read is not already sure (~2 ms over 5,500 items).
     let sure = found.first().is_some_and(|m| m.score >= policy.confident_score);
-    let folded = fold_digits(&normalize(text));
+    let read = folded(text);
     for (i, item) in catalog.items().iter().enumerate() {
         if sure || item.short_name.is_empty() {
             continue;
         }
-        let score = similarity(&folded, &fold_digits(&normalize(&item.short_name))) * FOLDED_WEIGHT;
+        let score = similarity(&read, &folded(&item.short_name)) * FOLDED_WEIGHT;
         if score < policy.min_score {
             continue;
         }
@@ -158,13 +276,20 @@ pub fn identify_short(catalog: &Catalog, text: &str, cells: Option<(u32, u32)>, 
 /// below an exact read.
 const FOLDED_WEIGHT: f32 = 0.96;
 
+/// Normalized text with look-alike characters merged. A stroke read as a
+/// punctuation mark is an "l" or an "i" ("T-P\\ug" → "T-Plug"): it is put back
+/// before the normalization drops it.
+fn folded(s: &str) -> String {
+    fold_digits(&normalize(&s.replace(['|', '!', '\\'], "l")))
+}
+
 /// Maps the characters that the OCR confuses in the game font to a single
 /// representative (applied to both sides of the comparison).
 fn fold_digits(s: &str) -> String {
     s.chars()
         .map(|c| match c {
-            'o' | 'q' | 'a' | 'ø' => '0',
-            'i' | 'l' | '|' | '!' => '1',
+            'o' | 'q' | 'a' | 'd' | 'ø' => '0',
+            'i' | 'l' => '1',
             's' => '5',
             ' ' => ' ',
             c => c,
@@ -177,9 +302,11 @@ fn fold_digits(s: &str) -> String {
 fn similarity(a: &str, b: &str) -> f32 {
     let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
     let n = a.len().max(b.len());
-    if n == 0 {
-        return 0.0;
-    }
+    if n == 0 { 0.0 } else { 1.0 - edit_distance(&a, &b) as f32 / n as f32 }
+}
+
+/// Number of characters to change, add or remove to go from `a` to `b`.
+fn edit_distance(a: &[char], b: &[char]) -> usize {
     let mut prev: Vec<usize> = (0..=b.len()).collect();
     let mut cur = vec![0; b.len() + 1];
     for (i, ca) in a.iter().enumerate() {
@@ -189,7 +316,7 @@ fn similarity(a: &str, b: &str) -> f32 {
         }
         std::mem::swap(&mut prev, &mut cur);
     }
-    1.0 - prev[b.len()] as f32 / n as f32
+    prev[b.len()]
 }
 
 /// The read text covers only part of the name (less than 85% of the characters).
@@ -269,6 +396,72 @@ mod tests {
         assert!(!id.alternatives.is_empty());
     }
 
+    fn named(names: &[&str]) -> Catalog {
+        let items = names.iter().map(|n| item(n, n)).collect();
+        Catalog::new(GameMode::Regular, Locale::En, DataOrigin::Network, 0, items, vec![], FleaMarket::default())
+    }
+
+    fn sure_name(c: &Catalog, lines: &[&str]) -> Option<String> {
+        let lines: Vec<String> = lines.iter().map(|l| (*l).to_owned()).collect();
+        identify_lines(c, &lines, false, &MatchPolicy::default())
+            .filter(|i| i.confidence == Confidence::High)
+            .map(|i| c.item(i.item_index).unwrap().name.clone())
+    }
+
+    #[test]
+    fn twin_names_are_told_apart_by_the_character_that_differs() {
+        let c = named(&[
+            "KMZ 1P59 3-10x riflescope",
+            "KMZ 1P69 3-10x riflescope",
+            "Degtyarev RPD 7.62x39 machine gun",
+            "Degtyarev RPDN 7.62x39 machine gun",
+            "AR-15 5.56x45 Colt STANAG 30-round magazine",
+            "AR-15 5.56x45 Colt STANAG 20-round magazine",
+            "Awl",
+        ]);
+        // Reads taken from a real log, all refused before.
+        for (read, name) in [
+            ("KMZ IP59 3-10x riflescope", "KMZ 1P59 3-10x riflescope"),
+            ("AWI", "Awl"),
+            ("Degtyarev RPDN 762x39 machine gun", "Degtyarev RPDN 7.62x39 machine gun"),
+            ("AR-15 5.56x45 Colt STANAG 30-round magazine", "AR-15 5.56x45 Colt STANAG 30-round magazine"),
+        ] {
+            assert_eq!(sure_name(&c, &[read]).as_deref(), Some(name), "{read}");
+        }
+        // The character that tells them apart was misread: still doubtful.
+        assert_eq!(sure_name(&c, &["KMZ 1P?9 3-10x riflescope"]), None);
+        assert_eq!(sure_name(&c, &["KMZ 1P89 3-10x riflescope"]), None);
+    }
+
+    #[test]
+    fn lines_added_under_the_name_are_ignored() {
+        let c = named(&["Weapon case", "Aseptic bandage", "Granit Br4 ballistic plate", "Granit Br5 ballistic plate"]);
+        assert_eq!(sure_name(&c, &["Weapon case", "The trader cannot buy this item."]).as_deref(), Some("Weapon case"));
+        assert_eq!(sure_name(&c, &["Aseptic bandage", "p 594"]).as_deref(), Some("Aseptic bandage"));
+        assert_eq!(
+            sure_name(&c, &["BK. PLATE: Granit Br4 ballistic plate - 132/55", "You can't modify ballistic plates."]).as_deref(),
+            Some("Granit Br4 ballistic plate")
+        );
+        assert_eq!(sure_name(&c, &["Item found in raid"]), None);
+    }
+
+    #[test]
+    fn a_name_the_game_shortens_is_found() {
+        let c = named(&["RPD 7.62x39 Buben 100-round box", "RPD 7.62x39 520mm barrel", "Colt M4A1 rifle (Tan)", "Colt M4A1 rifle (Black)"]);
+        assert_eq!(sure_name(&c, &["RPD 762x39 Buben box"]).as_deref(), Some("RPD 7.62x39 Buben 100-round box"));
+        assert_eq!(sure_name(&c, &["RPD 7.62x39 box"]), None, "too few words");
+        let c = named(&["Colt M4A1 5.56 assault rifle (Tan)", "Colt M4A1 5.56 assault rifle (Black)"]);
+        assert_eq!(sure_name(&c, &["Colt M4A1 assault rifle"]), None, "two items fit");
+    }
+
+    #[test]
+    fn a_wrapped_name_is_read_whole() {
+        let c = named(&["Peltor ComTac VI headset", "Peltor ComTac VI headset (Coyote Brown)"]);
+        let lines = ["Peltor ComTac VI headset (Coyote", "Brown)"];
+        assert_eq!(sure_name(&c, &lines).as_deref(), Some("Peltor ComTac VI headset (Coyote Brown)"));
+        assert_eq!(sure_name(&c, &["Peltor ComTac VI headset", "p 21 500"]).as_deref(), Some("Peltor ComTac VI headset"));
+    }
+
     #[test]
     fn exact_homonyms_are_not_alternatives() {
         let c = catalog();
@@ -329,6 +522,10 @@ mod tests {
             assert_eq!(c.item(got.item_index).unwrap().id, id, "{read}");
             assert_eq!(got.confidence, Confidence::High, "{read}");
         }
+        let mut plug = item("plug", "T-Shaped plug");
+        plug.short_name = "T-Plug".into();
+        let c = Catalog::new(GameMode::Regular, Locale::En, DataOrigin::Network, 0, vec![plug], vec![], FleaMarket::default());
+        assert_eq!(identify_short(&c, "T-P\\ug", None, &p).unwrap().confidence, Confidence::High);
         assert!((similarity("abc", "abd") - 2.0 / 3.0).abs() < 1e-6);
     }
 

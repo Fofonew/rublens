@@ -8,10 +8,12 @@
 //! ts-bench match-bench              search robustness against OCR noise (synthetic)
 //! ts-bench snapshot                 generates the snapshot embedded in the executable
 //! ts-bench icon                     draws the application icon files
+//! ts-bench log rublens.log          automatic reads of a log that showed no card
 //! ```
 //! Common options: `--mode regular|pve`, `--lang fr` (otherwise: settings, then detection).
 
 mod icon;
+mod log_review;
 
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
@@ -129,6 +131,14 @@ enum Cmd {
         #[arg(long, default_value = "en")]
         langs: String,
     },
+    /// Reads a Rublens log again and lists the automatic reads that showed no
+    /// card: unknown names, and doubtful ones that nothing settled.
+    Log {
+        file: PathBuf,
+        /// Lists every read, not only those without a card.
+        #[arg(long)]
+        all: bool,
+    },
     /// Draws the application icon: `rublens.ico` for the executable and the
     /// installer, and the pictures of the installer.
     Icon {
@@ -175,6 +185,7 @@ fn main() -> Result<()> {
         Cmd::MatchBench { samples, noise, seed } => match_bench(&ctx, samples, noise, seed),
         Cmd::Snapshot { out, langs } => snapshot(&ctx, &out, &langs),
         Cmd::Icon { out } => icon::write(&out),
+        Cmd::Log { file, all } => log_review::run(&catalog(&ctx)?, &file, all),
         Cmd::Detect { dir } => detect(&dir),
         Cmd::Scan { dir } => scan_replay(&ctx, &dir),
         Cmd::Cells { png, points, scale, dump, icons, prep } => cells(&ctx, &png, &points, scale, dump.as_deref(), icons, &prep),
@@ -669,7 +680,7 @@ fn scan_replay(ctx: &Ctx, dir: &std::path::Path) -> Result<()> {
         let line = match scanner.scan(&mut screen, &sctx, ScanKind::Hover, &mut t) {
             Ok(r) => {
                 found += 1;
-                match ts_scan::identify(&cat, &r.text, r.clipped, &policy) {
+                match ts_scan::identify_lines(&cat, &r.lines, r.clipped, &policy) {
                     Some(id) => {
                         if id.confidence == ts_scan::Confidence::High {
                             sure += 1;
@@ -678,12 +689,12 @@ fn scan_replay(ctx: &Ctx, dir: &std::path::Path) -> Result<()> {
                         format!(
                             "{:?} \"{}\" → {item} ({:.0} %{})",
                             r.target,
-                            r.text,
+                            r.lines.join(" | "),
                             id.score * 100.0,
                             id.doubt.map(|d| format!(", {d:?}")).unwrap_or_default()
                         )
                     }
-                    None => format!("{:?} \"{}\" → unknown", r.target, r.text),
+                    None => format!("{:?} \"{}\" → unknown", r.target, r.lines.join(" | ")),
                 }
             }
             Err(e) => format!("— {e}"),

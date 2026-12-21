@@ -29,7 +29,7 @@ use ts_platform::{GameWindow, Point, Rect};
 use ts_scan::{
     AutoTiming, Confidence, Dwell, IconPolicy, IconSample, Identification, InspectLooks, Located, MatchPolicy, OcrMismatch, Reading,
     ScanContext, ScanError, ScanKind, ScanTimings, Scanner, ScannerConfig, Step, Target, cursor_locked, icon_candidates, identify,
-    identify_short, resolve_with_icons,
+    identify_lines, identify_short, resolve_with_icons,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -624,7 +624,7 @@ impl App {
         let catalog = self.catalogs.catalog();
         match reading.target {
             Target::Cell => identify_short(&catalog, &reading.text, reading.cells, &self.policy),
-            Target::Tooltip | Target::Inspect => identify(&catalog, &reading.text, reading.clipped, &self.policy),
+            Target::Tooltip | Target::Inspect => identify_lines(&catalog, &reading.lines, reading.clipped, &self.policy),
         }
     }
 
@@ -735,10 +735,10 @@ impl App {
                 ident
             }
         };
-        // In auto mode, only sure reads: a doubtful card never pops up
-        // unrequested. A doubtful icon name is settled by the icons or the
-        // tooltip; an unreadable or unknown one by the tooltip.
-        let ident = match (auto_read(found.target, ident.as_ref()), ident) {
+        // A doubtful icon name is settled by the icons or the tooltip; an
+        // unreadable or unknown one by the tooltip. The tooltip has the last
+        // word: see `auto_read`.
+        let ident = match (auto_read(found.target, ident.as_ref(), &self.policy), ident) {
             (AutoRead::Show, Some(ident)) => ident,
             (AutoRead::Doubt, ident) => {
                 let doubt = self.doubt_for(&found, signature, ctx, ident, now);
@@ -953,7 +953,7 @@ impl App {
         tracing::info!(
             "auto scan: {:?} \"{}\" → {}",
             reading.target,
-            reading.text,
+            reading.lines.join(" | "),
             ident
                 .as_ref()
                 .and_then(|i| self.catalogs.catalog().item(i.item_index).map(|it| it.display_name()))
@@ -1422,7 +1422,7 @@ fn bindings(s: &Settings) -> Vec<(Action, Hotkey)> {
 /// What the automatic scan does with a read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum AutoRead {
-    /// Sure: the card shows.
+    /// Sure, or as good as it gets: the card shows.
     Show,
     /// An icon name that is doubtful, unreadable or unknown: settle it with
     /// the icons or wait for the tooltip, with the loading bar.
@@ -1431,9 +1431,12 @@ enum AutoRead {
     Ignore,
 }
 
-fn auto_read(target: Target, ident: Option<&Identification>) -> AutoRead {
+fn auto_read(target: Target, ident: Option<&Identification>, policy: &MatchPolicy) -> AutoRead {
     match ident {
         Some(i) if i.confidence == Confidence::High => AutoRead::Show,
+        // Nothing better than the tooltip will come: an item with a near twin
+        // shows, marked as uncertain with the other names.
+        Some(i) if target == Target::Tooltip && i.score >= policy.confident_score => AutoRead::Show,
         _ if target == Target::Cell => AutoRead::Doubt,
         _ => AutoRead::Ignore,
     }
@@ -1655,14 +1658,25 @@ mod tests {
 
     #[test]
     fn an_unreadable_icon_name_waits_for_the_tooltip() {
+        let p = MatchPolicy::default();
         // A hovered cell's name the OCR could not read (light highlight).
-        assert_eq!(auto_read(Target::Cell, None), AutoRead::Doubt);
+        assert_eq!(auto_read(Target::Cell, None, &p), AutoRead::Doubt);
         let low = Identification { item_index: 0, score: 0.6, confidence: Confidence::Low, doubt: None, alternatives: vec![] };
-        assert_eq!(auto_read(Target::Cell, Some(&low)), AutoRead::Doubt);
-        assert_eq!(auto_read(Target::Tooltip, Some(&low)), AutoRead::Ignore);
-        assert_eq!(auto_read(Target::Tooltip, None), AutoRead::Ignore);
+        assert_eq!(auto_read(Target::Cell, Some(&low), &p), AutoRead::Doubt);
+        assert_eq!(auto_read(Target::Tooltip, Some(&low), &p), AutoRead::Ignore);
+        assert_eq!(auto_read(Target::Tooltip, None, &p), AutoRead::Ignore);
         let sure = Identification { confidence: Confidence::High, ..low };
-        assert_eq!(auto_read(Target::Cell, Some(&sure)), AutoRead::Show);
+        assert_eq!(auto_read(Target::Cell, Some(&sure), &p), AutoRead::Show);
+    }
+
+    #[test]
+    fn a_tooltip_with_a_near_twin_still_shows() {
+        // The tooltip is the last thing to come: hiding what it says would
+        // leave the loading bar run out with no card.
+        let p = MatchPolicy::default();
+        let twin = Identification { item_index: 0, score: 0.98, confidence: Confidence::Low, doubt: None, alternatives: vec![] };
+        assert_eq!(auto_read(Target::Tooltip, Some(&twin), &p), AutoRead::Show);
+        assert_eq!(auto_read(Target::Cell, Some(&twin), &p), AutoRead::Doubt);
     }
 
     #[test]

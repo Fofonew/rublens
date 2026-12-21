@@ -89,6 +89,8 @@ pub struct Reading {
     pub raw: String,
     /// Cleaned text (slashed zero, spaces).
     pub text: String,
+    /// Cleaned text, line by line: a tooltip may add lines under the name.
+    pub lines: Vec<String>,
     /// The text touches the edge of the capture: the name may be truncated.
     pub clipped: bool,
     /// Grid item: size in cells (breaks ties between short names).
@@ -220,14 +222,15 @@ impl<R: TextRecognizer> Scanner<R> {
             Target::Inspect => (self.cfg.title_prepare, None),
             Target::Cell => (self.cfg.cell_prepare, self.cfg.cell_retry),
         };
-        let (raw, text) = match (self.recognize(found, text_rect, opts, timings), retry) {
+        let (raw, lines) = match (self.recognize(found, text_rect, opts, timings), retry) {
             (Err(ScanError::Unreadable), Some(retry)) => self.recognize(found, text_rect, retry, timings)?,
             (first, _) => first?,
         };
-        Ok(Reading { target: found.target, anchor: found.anchor, text_rect, raw, text, clipped: found.clipped, cells: found.cells })
+        let text = lines.join(" ");
+        Ok(Reading { target: found.target, anchor: found.anchor, text_rect, raw, text, lines, clipped: found.clipped, cells: found.cells })
     }
 
-    /// Prepares the text and runs the engine: raw and cleaned text, or
+    /// Prepares the text and runs the engine: raw text and cleaned lines, or
     /// `Unreadable` when it has fewer than two letters or digits.
     fn recognize(
         &mut self,
@@ -235,7 +238,7 @@ impl<R: TextRecognizer> Scanner<R> {
         text_rect: Rect,
         opts: Prepare,
         timings: &mut ScanTimings,
-    ) -> Result<(String, String), ScanError> {
+    ) -> Result<(String, Vec<String>), ScanError> {
         let mut image = prepare(&found.frame, text_rect, opts).ok_or(ScanError::Unreadable)?;
         if found.target == Target::Cell && self.cfg.cell_stretch {
             ts_ocr::stretch_levels(&mut image);
@@ -243,12 +246,12 @@ impl<R: TextRecognizer> Scanner<R> {
         let t = Instant::now();
         let out = self.ocr.recognize(&image);
         timings.ocr += t.elapsed();
-        let raw = out?.text();
-        let text = clean_text(&raw);
-        if text.chars().filter(|c| c.is_alphanumeric()).count() < 2 {
+        let out = out?;
+        let lines: Vec<String> = out.lines.iter().map(|l| clean_text(&l.text)).filter(|l| !l.is_empty()).collect();
+        if lines.iter().flat_map(|l| l.chars()).filter(|c| c.is_alphanumeric()).count() < 2 {
             return Err(ScanError::Unreadable);
         }
-        Ok((raw, text))
+        Ok((out.text(), lines))
     }
 
     /// Looks for `target` in an already captured image and reads its text.

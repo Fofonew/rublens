@@ -471,6 +471,24 @@ Up to 0.2.0, Rublens was one exe to keep somewhere, with no shortcut and no entr
 
 **Icon.** `ts-bench icon` writes the `.ico` file and the installer pictures with the drawing of the notification icon.
 
+## Items with a loading bar and no card (2026-12-21)
+
+A user log showed doubtful icon names whose tooltip was read, then refused. `ts-bench log` was written for this: it runs the reads of a log through the current identification and lists those that end with no card. Causes and fixes, all in `ts_scan::identify`:
+
+| Cause | Read | Fix |
+|---|---|---|
+| Near-twin names: the score of a long name hardly changes with one character | "KMZ IP59 3-10x riflescope" (1P59 or 1P69) | look-alike characters merged, then the number of wrong characters compared; a perfect read is never ambiguous |
+| Lines under the name | "Weapon case" + "The trader cannot buy this item." | the last lines are dropped one by one, a shorter text wins only when clearly better (long names wrap) |
+| Slot and durability around the name | "BK. PLATE: Granit Br4 ballistic plate - 132/55" | the name alone is tried too |
+| Very short names | "AWI" (Awl) | look-alike characters merged for full names too |
+| Name shorter in the game than in the data | "RPD 7.62x39 Buben box" | the only name with all the words read, in order, from four words |
+
+A tooltip that still has a near twin shows its card, marked as uncertain with the other names: nothing better will come.
+
+The icon name often hid the problem: on an item lying flat, the tooltip covers the name, so the tooltip is the only read left.
+
+Measured on the 220 captures of a real session (`ts-bench scan`): 141 sure reads before, 160 after, no sure read changed item.
+
 ---
 
 Sources: [RatScanner](https://github.com/RatScanner/RatScanner) · [RatEye](https://github.com/RatScanner/RatEye) · [tarkov.dev schema](https://github.com/the-hideout/tarkov-api) · [Patch 1.3.5.0, GameLeap](https://www.gameleap.com/articles/escape-from-tarkov-1-3-5-0-patch-notes-all-changes) · [Patch 1.3.5.0, patched.gg](https://patched.gg/games/escape-from-tarkov/patch-1350) · [Tauri v2 for an overlay (DEV)](https://dev.to/manasightgg/why-i-chose-tauri-v2-for-a-desktop-overlay-in-2026-597h) · [Tarkov Bazaar](https://www.overwolf.com/app/chaisoft-tarkov_bazaar)

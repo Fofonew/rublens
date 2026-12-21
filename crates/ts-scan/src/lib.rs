@@ -18,7 +18,7 @@ pub mod region;
 
 pub use auto::{AutoTiming, Dwell, INSPECT_LOOKS, InspectLooks, Step, cursor_locked};
 pub use icons::{IconPolicy, icon_candidates, resolve_with_icons};
-pub use identify::{Confidence, Identification, MatchPolicy, identify, identify_short};
+pub use identify::{Confidence, Identification, MatchPolicy, identify, identify_lines, identify_short};
 pub use pipeline::{Located, Reading, ScanError, ScanKind, ScanTimings, Scanner, ScannerConfig, Target};
 pub use region::{RelRect, ScanContext, ScanGeometry};
 pub use ts_vision::{IconSample, signature as text_signature};

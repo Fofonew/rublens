@@ -21,7 +21,7 @@ Once shown, the card stays still while you stay on the item, even when the game'
 
 ### Doubtful names
 
-Some short names are shared by several items ("Bandage", "M62", "Docs"), and the text recognition sometimes misreads a letter. Rublens then compares the item's icon with the reference icons of the candidates and keeps the one that clearly matches. On 38 stash screenshots, the icons settled 59 of these reads. When the icons do not settle it, or when the name cannot be read at all, the card waits for the game's tooltip. A thin bar along the bottom of the item shows that the read is in progress.
+Some short names are shared by several items ("Bandage", "M62", "Docs"), and the text recognition sometimes misreads a letter. Rublens then compares the item's icon with the reference icons of the candidates and keeps the one that clearly matches. On 38 stash screenshots, the icons settled 59 of these reads. When the icons do not settle it, or when the name cannot be read at all, the card waits for the game's tooltip and shows as soon as it opens. If two items have almost the same name, the card is marked as uncertain and gives the other names. A thin bar along the bottom of the item shows that the read is in progress.
 
 A card that may be wrong has a blue stripe instead of a gold one, and lists the other candidates.
 
