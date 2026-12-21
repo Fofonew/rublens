@@ -213,6 +213,11 @@ fn shortened_name(catalog: &Catalog, text: &str, clipped: bool) -> Option<Identi
     Some(Identification { item_index, score: FOLDED_WEIGHT * share, confidence: Confidence::High, doubt: None, alternatives: Vec::new() })
 }
 
+/// A short name of at least this many characters, read at least this well, is
+/// sure when no other name comes close: "PlexigBss" can only be "Plexiglass".
+const CLEAR_LENGTH: usize = 6;
+const CLEAR_SCORE: f32 = 0.7;
+
 /// Ranking bonus for a candidate whose size matches the item seen.
 const SIZE_BONUS: f32 = 0.1;
 
@@ -260,8 +265,10 @@ pub fn identify_short(catalog: &Catalog, text: &str, cells: Option<(u32, u32)>, 
     let best_name = normalized_name(catalog, best.item_index);
     let alternatives: Vec<Match> =
         found.filter(|m| normalized_name(catalog, m.item_index) != best_name).take(policy.alternatives).collect();
+    // The other names are all below `min_score`.
+    let clear = alternatives.is_empty() && fits(&best) && best.score >= CLEAR_SCORE && read.chars().count() >= CLEAR_LENGTH;
 
-    let doubt = if best.score < policy.confident_score {
+    let doubt = if best.score < policy.confident_score && !clear {
         Some(Doubt::LowScore)
     } else if alternatives.first().is_some_and(|m| rank(&best) - rank(m) < policy.min_margin) {
         Some(Doubt::Ambiguous)
@@ -280,10 +287,13 @@ const FOLDED_WEIGHT: f32 = 0.96;
 /// punctuation mark is an "l" or an "i" ("T-P\\ug" → "T-Plug"): it is put back
 /// before the normalization drops it.
 ///
+/// An "a" of the game font is sometimes read as "ë" ("Grand" → "Grënd"), and a
+/// slashed "O" as "Û".
+///
 /// Quotes stuck to a name are read as letters, and a wide "U" as two strokes:
 /// "UBEY" with its quotes comes out as l'IJBEY'l.
 fn folded(s: &str) -> String {
-    let s = s.replace("l'", " ").replace("'l", " ").replace(['|', '!', '\\'], "l");
+    let s = s.replace("l'", " ").replace("'l", " ").replace(['|', '!', '\\'], "l").replace('ë', "a").replace(['û', 'Û'], "o");
     fold_digits(&normalize(&s).replace("ij", "u"))
 }
 
@@ -550,5 +560,22 @@ mod tests {
             assert_eq!(id.confidence, Confidence::Low);
         }
         assert!(identify(&c, "   ", false, &MatchPolicy::default()).is_none());
+    }
+
+    #[test]
+    fn a_long_short_name_like_no_other_is_sure_despite_a_bad_letter() {
+        let policy = MatchPolicy::default();
+        let c = named(&["Plexiglass", "Grand", "AFGlass", "Hexagon", "Hexogen"]);
+        let sure = |text: &str, cells| {
+            identify_short(&c, text, Some(cells), &policy)
+                .filter(|i| i.confidence == Confidence::High)
+                .map(|i| c.item(i.item_index).unwrap().name.clone())
+        };
+        // Real reads, on a light background.
+        assert_eq!(sure("PlexigBss", (1, 1)).as_deref(), Some("Plexiglass"));
+        assert_eq!(sure("NGrënd", (1, 1)).as_deref(), Some("Grand"));
+        // Another size, or another name that is close: still doubtful.
+        assert_eq!(sure("PlexigBss", (2, 1)), None);
+        assert_eq!(sure("Hexxgxn", (1, 1)), None);
     }
 }

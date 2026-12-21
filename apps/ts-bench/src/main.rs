@@ -209,7 +209,7 @@ fn main() -> Result<()> {
         Cmd::Scan { dir } => scan_replay(&ctx, &dir),
         Cmd::Cells { png, points, scale, dump, icons, prep } => cells(&ctx, &png, &points, scale, dump.as_deref(), icons, &prep),
         Cmd::Amount { png, points, scale } => amount(&png, &points, scale),
-        Cmd::Stash { png, scale } => stash(&png, scale),
+        Cmd::Stash { png, scale } => stash(&ctx, &png, scale),
         Cmd::Probe { secs } => probe(secs),
         Cmd::Ocr { dir, ocr_lang } => ocr_bench(&ctx, &dir, ocr_lang.as_deref()),
     }
@@ -781,15 +781,7 @@ fn cells(
         std::fs::create_dir_all(d)?;
     }
     let ctx_for = |cursor| ScanContext { cursor, bounds: frame.rect(), ui_scale: scale };
-    let store = icons.then(|| {
-        let config = ts_data::IconConfig {
-            base_url: ctx.settings.data.icons_url.clone(),
-            dir: ctx.paths.cache_dir.join("icons"),
-            user_agent: ts_data::default_user_agent(),
-            timeout: Duration::from_secs(ctx.settings.data.request_timeout_secs),
-        };
-        ts_data::IconStore::start(&config, |b| ts_platform::image::decode(b).ok())
-    });
+    let store = icons.then(|| icon_store(ctx));
     let mut seen = std::collections::HashSet::new();
     let (mut items, mut sure, mut settled, mut times) = (0, 0, 0, Vec::new());
     for p in pts {
@@ -891,7 +883,17 @@ fn amount(png: &std::path::Path, points: &[(i32, i32)], scale: Option<f32>) -> R
     Ok(())
 }
 
-fn stash(png: &std::path::Path, scale: Option<f32>) -> Result<()> {
+fn icon_store(ctx: &Ctx) -> ts_data::IconStore {
+    let config = ts_data::IconConfig {
+        base_url: ctx.settings.data.icons_url.clone(),
+        dir: ctx.paths.cache_dir.join("icons"),
+        user_agent: ts_data::default_user_agent(),
+        timeout: Duration::from_secs(ctx.settings.data.request_timeout_secs),
+    };
+    ts_data::IconStore::start(&config, |b| ts_platform::image::decode(b).ok())
+}
+
+fn stash(ctx: &Ctx, png: &std::path::Path, scale: Option<f32>) -> Result<()> {
     let frame = ts_capture::Frame::load_png(png, ts_platform::Point::new(0, 0))?;
     let scale = scale.unwrap_or_else(|| ts_platform::game::ui_scale_for(frame.width, frame.height));
     let theme = ts_vision::UiTheme::default();
@@ -903,6 +905,28 @@ fn stash(png: &std::path::Path, scale: Option<f32>) -> Result<()> {
         cells.iter().filter(|c| c.name.is_some()).count(),
         t.elapsed().as_secs_f64() * 1000.0
     );
+    let cat = catalog(ctx)?;
+    let store = icon_store(ctx);
+    let mut scanner = ts_scan::Scanner::new(ts_scan::open_ocr(ctx.locale)?.engine, ts_scan::ScannerConfig::default());
+    for c in scanner.locate_all(&frame, scale) {
+        let r = c.anchor;
+        let text = scanner.read(&c, &mut ts_scan::ScanTimings::default()).map(|r| r.text).unwrap_or_else(|e| format!("<{e}>"));
+        let ident = ts_scan::identify_short(&cat, &text, c.cells, &ts_scan::MatchPolicy::default());
+        let (w, h) = c.cells.unwrap_or_default();
+        let name = |i: &ts_scan::Identification| cat.item(i.item_index).map(|it| it.display_name()).unwrap_or_default();
+        let item = ident.map_or_else(
+            || "unknown".into(),
+            |i| {
+                let mut line = format!("{} ({:.2}, {:?})", name(&i), i.score, i.confidence);
+                if i.confidence != ts_scan::Confidence::High {
+                    let (verdict, detail) = settle_with_icons(&cat, &store, &c, &i);
+                    line.push_str(&format!(" icon → {} [{detail}]", verdict.map_or_else(|| "?".into(), |v| name(&v))));
+                }
+                line
+            },
+        );
+        println!("({:4},{:4}) {w}×{h} \"{text}\" → {item}", r.left, r.top);
+    }
     Ok(())
 }
 

@@ -42,8 +42,11 @@ impl Default for UiTheme {
             tooltip_fill_max: 8,
             title_bar: [25, 27, 27],
             close_button: ColorRange { r: (45, 120), g: (0, 26), b: (0, 26) },
-            // Sampled on 1440p captures: from (73, 81, 84) to (85, 92, 90).
-            grid_border: ColorRange { r: (64, 98), g: (72, 104), b: (74, 106) },
+            // Sampled on 1440p captures: from (73, 81, 84) to (85, 92, 90), and
+            // up to (109, 113, 114) on the first row of the stash, whose top line
+            // is drawn twice. The grids are see-through: a light background makes
+            // them brighter still.
+            grid_border: ColorRange { r: (64, 132), g: (72, 138), b: (74, 140) },
             tolerance: 4,
         }
     }

@@ -312,4 +312,19 @@ mod tests {
         let f = Frame { width: 400, height: 300, origin: Point::new(0, 0), bgra: [30, 30, 30, 255].repeat(400 * 300) };
         assert!(find_item_cell(&f, Point::new(200, 150), 1.0, &UiTheme::default()).is_none());
     }
+
+    #[test]
+    fn a_brighter_top_border_is_still_a_border() {
+        // The first row of the stash: its top line is drawn twice, brighter than
+        // the others, and even more over a light background.
+        let pitch = 84;
+        for line in [[106, 113, 111], [128, 135, 134]] {
+            let mut f = grid(pitch, 5, 4);
+            for x in 0..f.width as usize {
+                f.bgra[x * 4..x * 4 + 3].copy_from_slice(&[line[2], line[1], line[0]]);
+            }
+            let cells = find_item_cells(&f, 4.0 / 3.0, &UiTheme::default());
+            assert_eq!(cells.iter().filter(|c| c.rect.top == f.origin.y + 1).count(), 5, "{line:?}");
+        }
+    }
 }

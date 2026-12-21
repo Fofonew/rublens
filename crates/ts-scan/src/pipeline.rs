@@ -289,17 +289,20 @@ impl<R: TextRecognizer> Scanner<R> {
         opts: Prepare,
         timings: &mut ScanTimings,
     ) -> Result<(String, Vec<String>), ScanError> {
-        // The copies must be about a space apart, or they are taken for columns.
-        let mut image = prepare(&found.frame, text_rect, Prepare { padding: 2, ..opts }).ok_or(ScanError::Unreadable)?;
-        if self.cfg.cell_stretch {
-            ts_ocr::stretch_levels(&mut image);
+        for (upscale, padding, times) in REPEATS {
+            let mut image = prepare(&found.frame, text_rect, Prepare { upscale, padding, ..opts }).ok_or(ScanError::Unreadable)?;
+            if self.cfg.cell_stretch {
+                ts_ocr::stretch_levels(&mut image);
+            }
+            let t = Instant::now();
+            let out = self.ocr.recognize(&ts_ocr::repeat_across(&image, times));
+            timings.ocr += t.elapsed();
+            let raw = out?.text();
+            if let Some(word) = repeated_word(&clean_text(&raw)) {
+                return Ok((raw, vec![word]));
+            }
         }
-        let t = Instant::now();
-        let out = self.ocr.recognize(&ts_ocr::repeat_across(&image, REPEATS));
-        timings.ocr += t.elapsed();
-        let raw = out?.text();
-        let word = repeated_word(&clean_text(&raw)).ok_or(ScanError::Unreadable)?;
-        Ok((raw, vec![word]))
+        Err(ScanError::Unreadable)
     }
 
     /// Looks for `target` in an already captured image and reads its text.
@@ -360,8 +363,10 @@ impl<R: TextRecognizer> Scanner<R> {
     }
 }
 
-/// Copies of a very short name on one line.
-const REPEATS: u32 = 4;
+/// How a very short name is repeated: upscaling, padding and number of copies.
+/// The copies must be about a space apart, or they are taken for columns. The
+/// engine reads "EC" the first way, and "BP" or "BT" only the second.
+const REPEATS: [(u32, u32, u32); 2] = [(3, 2, 4), (4, 4, 6)];
 
 /// Word of two letters or digits at least, present twice or more.
 fn repeated_word(text: &str) -> Option<String> {

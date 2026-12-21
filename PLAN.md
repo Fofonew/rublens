@@ -507,7 +507,9 @@ A shortcut (F6) labels every item on screen with the best place to sell it and t
 
 **Captures.** GDI captures do contain layered windows (seen on our own captures), so the label window is always excluded from them, whatever `overlay.hide_from_captures` says. Otherwise each read would see the labels of the previous one.
 
-**Names of two letters.** Windows OCR finds no text in "EC" alone, at any size. Repeated four times on one line, it is read. This last try only runs on names that gave nothing.
+**Names of two letters.** Windows OCR finds no text in "EC" alone, at any size. Repeated four times on one line, it is read. "BP" and "BT" need a larger image and six copies: a second try. These last tries only run on names that gave nothing. "TP" is still not read: the white roll of the icon touches the name.
+
+**Light backgrounds (0.5.2).** The grids are see-through, and the first row of the stash has a brighter top line. Its borders were outside the accepted range, so the whole row had no price. The range now goes up to 138 in green (it stopped at 104). On the 44 full-screen captures, 35 more items are found, none is lost, and the search takes 5 ms more per capture. A light background also spoils a letter of some names ("PlexigBss"): a name of six characters or more, of the right size, is now sure from a score of 0.7 when no other name reaches 0.5.
 
 Measured on 3440×1440 captures: 70 items in about 190 ms the first time, 60 ms once the names are known, 4 ms for a look with no change (plus the capture itself). The 252 captures of the hover scan give the same reads as before.
 
