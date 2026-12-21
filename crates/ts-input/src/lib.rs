@@ -10,7 +10,8 @@
 //! it). So we pick keys the game does not use, and every shortcut is
 //! configurable. Combinations with a mouse button ("Shift+MouseLeft") are read
 //! by polling the button state: the click is neither delayed nor consumed, and
-//! the game receives it normally.
+//! the game receives it normally. The same goes for the combinations that are
+//! useful elsewhere (Ctrl+C).
 
 use crossbeam_channel::Receiver;
 use std::time::Instant;

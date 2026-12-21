@@ -25,6 +25,7 @@ pub struct Settings {
     pub overlay: OverlaySettings,
     pub ammo: AmmoSettings,
     pub stash: StashSettings,
+    pub price_copy: PriceCopySettings,
     pub update: UpdateSettings,
     pub collector: CollectorSettings,
 }
@@ -41,6 +42,7 @@ impl Default for Settings {
             overlay: OverlaySettings::default(),
             ammo: AmmoSettings::default(),
             stash: StashSettings::default(),
+            price_copy: PriceCopySettings::default(),
             update: UpdateSettings::default(),
             collector: CollectorSettings::default(),
         }
@@ -250,6 +252,22 @@ pub struct StashSettings {
 impl Default for StashSettings {
     fn default() -> Self {
         StashSettings { toggle: Some(Hotkey::must("F6")), size: 1.0, refresh_ms: 300 }
+    }
+}
+
+/// Copy of the price under the cursor, rounded down, to paste it in an offer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PriceCopySettings {
+    /// The game keeps receiving this combination.
+    pub hotkey: Option<Hotkey>,
+    /// Rounded down to a multiple of this (1: exact price).
+    pub step: u64,
+}
+
+impl Default for PriceCopySettings {
+    fn default() -> Self {
+        PriceCopySettings { hotkey: Some(Hotkey::must("Ctrl+C")), step: 100 }
     }
 }
 
@@ -697,6 +715,7 @@ impl Settings {
 
         clamp_f32(&mut self.stash.size, 0.7, 1.6, "stash.size", &mut warnings);
         clamp_u64(&mut self.stash.refresh_ms, 100, 5000, "stash.refresh_ms", &mut warnings);
+        clamp_u64(&mut self.price_copy.step, 1, 100_000, "price_copy.step", &mut warnings);
 
         let a = &mut self.scan.auto;
         clamp_u64(&mut a.poll_ms, 10, 500, "scan.auto.poll_ms", &mut warnings);
@@ -745,6 +764,7 @@ impl Settings {
             ("scan.auto.toggle", self.scan.auto.toggle),
             ("ammo.toggle", self.ammo.toggle),
             ("stash.toggle", self.stash.toggle),
+            ("price_copy.hotkey", self.price_copy.hotkey),
         ]
         .into_iter()
         .filter_map(|(n, h)| h.map(|h| (n, h)))
@@ -889,6 +909,16 @@ mod tests {
         assert_eq!(s.duplicate_hotkeys().len(), 1);
         s.scan.icon.enabled = false;
         assert!(s.duplicate_hotkeys().is_empty());
+    }
+
+    #[test]
+    fn price_copy_settings_are_bounded() {
+        let mut s: Settings = toml::from_str("[price_copy]\nstep = 0\n").unwrap();
+        assert_eq!(s.price_copy.hotkey.unwrap().to_string(), "Ctrl+C");
+        assert_eq!(s.validate().len(), 1);
+        assert_eq!(s.price_copy.step, 1);
+        s.price_copy.hotkey = s.stash.toggle;
+        assert_eq!(s.duplicate_hotkeys()[0].1, "price_copy.hotkey");
     }
 
     #[test]

@@ -129,6 +129,17 @@ enum Cmd {
         #[arg(long)]
         scale: Option<f32>,
     },
+    /// Reads the price at the given points (`x,y`) of full-screen captures,
+    /// like Ctrl+C in the application. Without points: every price found on a
+    /// grid of points.
+    Amount {
+        png: PathBuf,
+        #[arg(value_parser = parse_point)]
+        points: Vec<(i32, i32)>,
+        /// UI scale (otherwise: derived from the image size).
+        #[arg(long)]
+        scale: Option<f32>,
+    },
     /// Generates the embedded snapshot files.
     Snapshot {
         #[arg(long, default_value = "crates/ts-data/snapshot")]
@@ -197,6 +208,7 @@ fn main() -> Result<()> {
         Cmd::Detect { dir } => detect(&dir),
         Cmd::Scan { dir } => scan_replay(&ctx, &dir),
         Cmd::Cells { png, points, scale, dump, icons, prep } => cells(&ctx, &png, &points, scale, dump.as_deref(), icons, &prep),
+        Cmd::Amount { png, points, scale } => amount(&png, &points, scale),
         Cmd::Stash { png, scale } => stash(&png, scale),
         Cmd::Probe { secs } => probe(secs),
         Cmd::Ocr { dir, ocr_lang } => ocr_bench(&ctx, &dir, ocr_lang.as_deref()),
@@ -846,6 +858,36 @@ fn cells(
         println!("icons: {settled} doubtful reads settled");
     }
     let _ = ScanKind::Quick;
+    Ok(())
+}
+
+fn parse_point(s: &str) -> Result<(i32, i32), String> {
+    let (x, y) = s.split_once(',').ok_or("expected x,y")?;
+    Ok((x.trim().parse().map_err(|_| "bad x")?, y.trim().parse().map_err(|_| "bad y")?))
+}
+
+fn amount(png: &std::path::Path, points: &[(i32, i32)], scale: Option<f32>) -> Result<()> {
+    let frame = ts_capture::Frame::load_png(png, ts_platform::Point::new(0, 0))?;
+    let scale = scale.unwrap_or_else(|| ts_platform::game::ui_scale_for(frame.width, frame.height));
+    let grid: Vec<(i32, i32)> =
+        (0..frame.height as i32).step_by(8).flat_map(|y| (0..frame.width as i32).step_by(24).map(move |x| (x, y))).collect();
+    let t = Instant::now();
+    let mut found = std::collections::BTreeMap::new();
+    let tried = if points.is_empty() { &grid } else { points };
+    for &(x, y) in tried {
+        match ts_vision::read_amount(&frame, ts_platform::Point::new(x, y), scale) {
+            Some((v, r)) => {
+                found.insert((r.left, r.top, v), r);
+            }
+            None if !points.is_empty() => println!("({x:4},{y:4}) no amount"),
+            None => {}
+        }
+    }
+    let ms = t.elapsed().as_secs_f64() * 1000.0 / tried.len() as f64;
+    for ((x, y, v), r) in &found {
+        println!("({x:4},{y:4}) {v:>9} → {:>9}  {}×{}", ts_core::amount::round_down(*v, 100), r.width(), r.height());
+    }
+    println!("{} amounts, {ms:.2} ms per point", found.len());
     Ok(())
 }
 

@@ -55,7 +55,7 @@ pub fn run(paths: AppPaths) -> Result<()> {
         viewport: egui::ViewportBuilder::default()
             .with_title(title(locale))
             .with_icon(crate::ui_kit::window_icon())
-            .with_inner_size([1060.0, 720.0])
+            .with_inner_size([1060.0, 760.0])
             .with_min_inner_size([900.0, 560.0]),
         ..Default::default()
     };
@@ -90,6 +90,7 @@ enum Slot {
     ToggleAuto,
     ToggleAmmo,
     ToggleStash,
+    CopyPrice,
 }
 
 struct SettingsApp {
@@ -229,6 +230,7 @@ impl SettingsApp {
                 Slot::ToggleAuto => s.auto.toggle = Some(hk),
                 Slot::ToggleAmmo => self.edit.ammo.toggle = Some(hk),
                 Slot::ToggleStash => self.edit.stash.toggle = Some(hk),
+                Slot::CopyPrice => self.edit.price_copy.hotkey = Some(hk),
             }
             self.capture = None;
             self.capture_error = None;
@@ -344,6 +346,17 @@ impl SettingsApp {
                 if hk.is_some() && ui.small_button("×").on_hover_text(self.t("no_shortcut")).clicked() {
                     self.edit.stash.toggle = None;
                 }
+            });
+            ui.end_row();
+            ui.label(self.t("price_copy")).on_hover_text(self.t("price_copy_hint"));
+            ui.horizontal(|ui| {
+                let hk = self.edit.price_copy.hotkey;
+                self.hotkey_button(ui, Slot::CopyPrice, hk);
+                if hk.is_some() && ui.small_button("×").on_hover_text(self.t("no_shortcut")).clicked() {
+                    self.edit.price_copy.hotkey = None;
+                }
+                ui.label(self.t("price_copy_step"));
+                ui.add(egui::DragValue::new(&mut self.edit.price_copy.step).range(1..=100_000).speed(10.0).suffix(" ₽"));
             });
             ui.end_row();
         });
@@ -957,7 +970,7 @@ fn shots_of(
         app.saved = app.edit.clone();
         app.changed_at = None;
         app.status = None;
-        let canvas = snap.render((1325, 900), 1.25, visuals().panel_fill, |ui| app.draw(ui));
+        let canvas = snap.render((1325, 950), 1.25, visuals().panel_fill, |ui| app.draw(ui));
         let frame =
             ts_capture::Frame { width: canvas.width, height: canvas.height, origin: ts_platform::Point::new(0, 0), bgra: canvas.to_bgra() };
         frame.save_png(&dir.join(format!("{prefix}{file}")))?;

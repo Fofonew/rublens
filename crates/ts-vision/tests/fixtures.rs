@@ -4,7 +4,7 @@
 
 use std::path::PathBuf;
 use ts_platform::{Point, Rect};
-use ts_vision::{Frame, UiTheme, find_inspect_windows, find_tooltip, signature};
+use ts_vision::{Frame, UiTheme, find_inspect_windows, find_tooltip, read_amount, signature};
 
 const SCALE: f32 = 4.0 / 3.0;
 
@@ -31,6 +31,26 @@ fn tooltip_long_name() {
     let b = find_tooltip(&f, CURSOR, SCALE, &UiTheme::default()).expect("tooltip");
     assert_eq!((b.rect.left, b.rect.top, b.rect.height()), (113, 52, 53));
     assert_eq!(b.rect.width(), 345);
+}
+
+#[test]
+fn prices_of_the_offer_window() {
+    let f = load("offer_prices.png");
+    let read = |x, y| read_amount(&f, Point::new(x, y), SCALE).map(|r| r.0);
+    assert_eq!(read(135, 17), Some(17_777));
+    assert_eq!(read(130, 42), Some(26_693));
+    assert_eq!(read(130, 67), Some(55_000));
+    // On the label, there is no amount.
+    assert_eq!(read(75, 17), None);
+}
+
+#[test]
+fn price_of_the_flea_list() {
+    let f = load("flea_price.png");
+    let (value, r) = read_amount(&f, Point::new(75, 30), SCALE).unwrap();
+    assert_eq!(value, 22_000);
+    // The currency sign is not part of the number.
+    assert!(r.right < 135, "{r:?}");
 }
 
 #[test]

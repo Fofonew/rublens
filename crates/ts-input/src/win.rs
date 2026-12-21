@@ -20,34 +20,35 @@ use windows::Win32::UI::WindowsAndMessaging::{GetMessageW, MSG, PM_NOREMOVE, Pee
 pub struct HotkeyListener<A> {
     thread_id: u32,
     handle: Option<JoinHandle<()>>,
-    mouse: Option<MousePoller>,
+    poller: Option<Poller>,
     events: Receiver<HotkeyEvent<A>>,
 }
 
 /// Polling period of the mouse buttons.
-const MOUSE_POLL: Duration = Duration::from_millis(8);
+const POLL: Duration = Duration::from_millis(8);
 
-/// Mouse buttons ("Shift+MouseLeft"): `RegisterHotKey` does not handle them.
+/// Mouse buttons ("Shift+MouseLeft"), which `RegisterHotKey` does not handle,
+/// and shared shortcuts ("Ctrl+C"), which it would take away from the game.
 /// Rather than a hook (synchronous: it delays every game click) or Raw Input
 /// (one message per movement, thousands per second with a fast mouse), we
 /// read the button state ~125 times per second: a click lasts much longer
 /// than 8 ms, the cost is negligible, and the click is neither delayed nor
 /// consumed (the game receives it normally).
-struct MousePoller {
+struct Poller {
     stop: Arc<AtomicBool>,
     handle: Option<JoinHandle<()>>,
 }
 
-impl MousePoller {
-    fn start<A: Clone + Send + 'static>(bindings: Vec<(A, Hotkey)>, events: Sender<HotkeyEvent<A>>) -> Option<MousePoller> {
+impl Poller {
+    fn start<A: Clone + Send + 'static>(bindings: Vec<(A, Hotkey)>, events: Sender<HotkeyEvent<A>>) -> Option<Poller> {
         let stop = Arc::new(AtomicBool::new(false));
         let flag = stop.clone();
         let handle = std::thread::Builder::new()
-            .name("ts-mouse".into())
+            .name("ts-keys".into())
             .spawn(move || {
                 let mut was_down = vec![true; bindings.len()]; // no trigger at startup
                 while !flag.load(Ordering::Relaxed) {
-                    std::thread::sleep(MOUSE_POLL);
+                    std::thread::sleep(POLL);
                     let mods = current_modifiers();
                     for (i, (action, hk)) in bindings.iter().enumerate() {
                         let down = key_down(hk.key.vk());
@@ -62,7 +63,7 @@ impl MousePoller {
                 }
             })
             .ok()?;
-        Some(MousePoller { stop, handle: Some(handle) })
+        Some(Poller { stop, handle: Some(handle) })
     }
 
     fn shutdown(&mut self) {
@@ -96,11 +97,16 @@ impl<A: Clone + Send + 'static> HotkeyListener<A> {
     /// Registers the shortcuts and starts listening. Shortcuts that could not
     /// be registered (already taken by another application, mouse button…)
     /// are returned without failing the others.
-    pub fn start(bindings: Vec<(A, Hotkey)>) -> Result<(Self, Vec<RegistrationFailure>), InputError> {
+    ///
+    /// The `shared` shortcuts are read by polling, like the mouse buttons: the
+    /// game keeps receiving them. For combinations that mean something
+    /// everywhere, such as Ctrl+C.
+    pub fn start(bindings: Vec<(A, Hotkey)>, shared: Vec<(A, Hotkey)>) -> Result<(Self, Vec<RegistrationFailure>), InputError> {
         let (event_tx, event_rx) = unbounded();
         let (ready_tx, ready_rx) = bounded(1);
-        let (mouse_bindings, bindings): (Vec<_>, Vec<_>) = bindings.into_iter().partition(|(_, hk)| hk.key.is_mouse_button());
-        let mouse = if mouse_bindings.is_empty() { None } else { MousePoller::start(mouse_bindings, event_tx.clone()) };
+        let (mut polled, bindings): (Vec<_>, Vec<_>) = bindings.into_iter().partition(|(_, hk)| hk.key.is_mouse_button());
+        polled.extend(shared);
+        let poller = if polled.is_empty() { None } else { Poller::start(polled, event_tx.clone()) };
 
         let handle = std::thread::Builder::new()
             .name("ts-hotkeys".into())
@@ -148,7 +154,7 @@ impl<A: Clone + Send + 'static> HotkeyListener<A> {
         for f in &failures {
             tracing::warn!("shortcut {} not registered: {}", f.hotkey, f.reason);
         }
-        Ok((HotkeyListener { thread_id, handle: Some(handle), mouse, events: event_rx }, failures))
+        Ok((HotkeyListener { thread_id, handle: Some(handle), poller, events: event_rx }, failures))
     }
 }
 
@@ -163,8 +169,8 @@ impl<A> HotkeyListener<A> {
     }
 
     fn shutdown(&mut self) {
-        if let Some(m) = self.mouse.as_mut() {
-            m.shutdown();
+        if let Some(p) = self.poller.as_mut() {
+            p.shutdown();
         }
         if let Some(h) = self.handle.take() {
             unsafe {
@@ -221,7 +227,8 @@ mod tests {
         let hk: Hotkey = "Ctrl+Alt+Shift+F23".parse().unwrap();
         // Mouse button: read by polling, never simulated nor consumed.
         let mouse: Hotkey = "Ctrl+Alt+Shift+MouseX2".parse().unwrap();
-        let (listener, failures) = HotkeyListener::start(vec![("test", hk), ("mouse", mouse)]).unwrap();
+        let shared: Hotkey = "Ctrl+Alt+Shift+F24".parse().unwrap();
+        let (listener, failures) = HotkeyListener::start(vec![("test", hk), ("mouse", mouse)], vec![("shared", shared)]).unwrap();
         assert!(failures.is_empty(), "{failures:?}");
         std::thread::sleep(Duration::from_millis(30));
         assert!(listener.events().try_recv().is_err());

@@ -18,6 +18,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 use ts_capture::{GdiCapturer, ScreenCapturer};
 use ts_config::{AppPaths, ConfigStore, DisplayMode, Hotkey, Settings};
+use ts_core::amount::round_down;
 use ts_core::pricing::summarize;
 use ts_core::{Catalog, GameMode, Locale, SellRules};
 use ts_data::{CatalogStore, DataConfig, DataService, IconConfig, IconStore};
@@ -40,6 +41,7 @@ enum Action {
     ToggleAuto,
     ToggleAmmo,
     ToggleStash,
+    CopyPrice,
 }
 
 /// Tray icon menu identifiers.
@@ -496,6 +498,7 @@ impl App {
             Action::ToggleAuto => self.update_settings(|s| s.scan.auto.enabled = !s.scan.auto.enabled),
             Action::ToggleAmmo => self.toggle_ammo(),
             Action::ToggleStash => self.toggle_stash(),
+            Action::CopyPrice => self.copy_price(),
         }
     }
 
@@ -1037,7 +1040,12 @@ impl App {
     }
 
     fn show_failure(&mut self, failure: &Failure, cursor: Point, bounds: Rect, ui_scale: f32) {
-        let card = cards::failure_card(failure, self.labels);
+        let anchor = Rect::from_xywh(cursor.x - 4, cursor.y - 4, 8, 8);
+        self.show_note(cards::failure_card(failure, self.labels), anchor, cursor, bounds, ui_scale);
+    }
+
+    /// Short message next to `anchor`.
+    fn show_note(&mut self, card: Card, anchor: Rect, cursor: Point, bounds: Rect, ui_scale: f32) {
         let duration = Duration::from_millis(self.settings.overlay.error_duration_ms);
         if self.settings.overlay.display == DisplayMode::Panel && self.panel.visible {
             if let Some(req) = self.panel_request() {
@@ -1045,7 +1053,6 @@ impl App {
             }
             return;
         }
-        let anchor = Rect::from_xywh(cursor.x - 4, cursor.y - 4, 8, 8);
         let req = self.request(anchor, cursor, bounds, ui_scale, duration, self.settings.overlay.tooltip_side);
         self.overlay.show(card, req);
     }
@@ -1180,6 +1187,36 @@ impl App {
             self.overlay.panel_hide();
             self.panel.visible = false;
         }
+    }
+
+    /// Puts the price under the cursor on the clipboard, rounded down. Nothing
+    /// is sent to the game: the player pastes it. Silent when there is no price
+    /// there, since the same keys copy text elsewhere in the game.
+    fn copy_price(&mut self) {
+        let started = Instant::now();
+        let Some(cursor) = ts_platform::system::cursor_pos() else { return };
+        self.refresh_game(started, true);
+        let Some(game) = self.game.as_ref().filter(|g| !g.minimized && ts_platform::game::is_foreground(g.hwnd)) else { return };
+        let (bounds, ui_scale) = (game.client_rect, game.ui_scale());
+        if !bounds.contains(cursor) || cursor_locked(bounds, cursor) {
+            return;
+        }
+        let reach = |v: f32| (v * ui_scale) as i32;
+        let area = Rect::new(cursor.x - reach(150.0), cursor.y - reach(30.0), cursor.x + reach(150.0), cursor.y + reach(30.0));
+        let frame = match area.intersect(&bounds).map(|r| self.capturer.capture(r)) {
+            Some(Ok(f)) => f,
+            Some(Err(e)) => return tracing::warn!("price copy: {e}"),
+            None => return,
+        };
+        let Some((read, anchor)) = ts_vision::read_amount(&frame, cursor, ui_scale) else {
+            return tracing::info!("price copy: no price under the cursor");
+        };
+        let copied = round_down(read, self.settings.price_copy.step);
+        if let Err(e) = ts_platform::clipboard::set_text(&copied.to_string()) {
+            return tracing::warn!("price copy: {e}");
+        }
+        tracing::info!("price copy: {read} → {copied} ({} ms)", started.elapsed().as_millis());
+        self.show_note(cards::copied_card(read, copied, self.labels), anchor, cursor, bounds, ui_scale);
     }
 
     /// Shows or hides the prices on the items.
@@ -1464,10 +1501,14 @@ impl Hotkeys {
 
     fn set_active(&mut self, active: bool) {
         match (active, self.listener.is_some()) {
-            (true, false) => match HotkeyListener::start(self.bindings.clone()) {
-                Ok((listener, _)) => self.listener = Some(listener),
-                Err(e) => tracing::warn!("shortcuts unavailable: {e}"),
-            },
+            (true, false) => {
+                // The game and the other applications keep their Ctrl+C.
+                let (shared, own) = self.bindings.iter().cloned().partition(|(a, _)| *a == Action::CopyPrice);
+                match HotkeyListener::start(own, shared) {
+                    Ok((listener, _)) => self.listener = Some(listener),
+                    Err(e) => tracing::warn!("shortcuts unavailable: {e}"),
+                }
+            }
             (false, true) => {
                 if let Some(l) = self.listener.take() {
                     l.stop();
@@ -1519,6 +1560,9 @@ fn bindings(s: &Settings) -> Vec<(Action, Hotkey)> {
     }
     if let Some(h) = s.stash.toggle {
         b.push((Action::ToggleStash, h));
+    }
+    if let Some(h) = s.price_copy.hotkey {
+        b.push((Action::CopyPrice, h));
     }
     b
 }
@@ -1651,7 +1695,7 @@ pub fn check(paths: &AppPaths) -> Result<()> {
     let s = &settings.scan;
     let opt = |h: Option<Hotkey>| h.map_or_else(|| "none".into(), |h| h.to_string());
     println!(
-        "Shortcuts: scan {}; quick read {}; inspect {}; PvP/PvE {}; auto scan {}; ammo chart {}; item prices {}; only in game: {}",
+        "Shortcuts: scan {}; quick read {}; inspect {}; PvP/PvE {}; auto scan {}; ammo chart {}; item prices {}; price copy {}; only in game: {}",
         s.hover.hotkey,
         if s.quick.enabled { s.quick.hotkey.to_string() } else { "disabled".into() },
         s.inspect.hotkey,
@@ -1659,6 +1703,7 @@ pub fn check(paths: &AppPaths) -> Result<()> {
         opt(s.auto.toggle),
         opt(settings.ammo.toggle),
         opt(settings.stash.toggle),
+        opt(settings.price_copy.hotkey),
         s.hotkeys_only_in_game
     );
     println!("Auto scan: {}; display: {:?}", if s.auto.enabled { "enabled" } else { "disabled" }, settings.overlay.display);

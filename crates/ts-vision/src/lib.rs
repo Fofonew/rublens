@@ -4,6 +4,7 @@
 //! millisecond), from the exact interface colors sampled on 1.3.5 captures:
 //! - [`tooltip`]: the hover tooltip (grey frame, black fill, full name);
 //! - [`inspect`]: the inspection windows (title bar, red button);
+//! - [`digits`]: the price under the cursor;
 //! - [`cell`]: the grid item under the cursor and its short name.
 //!
 //! The colors are grouped in [`UiTheme`]: if a patch changes them, or in HDR,
@@ -12,6 +13,7 @@
 //! All coordinates are virtual desktop coordinates (like [`Frame::origin`]).
 
 pub mod cell;
+pub mod digits;
 pub mod icon;
 pub mod inspect;
 pub mod signature;
@@ -19,6 +21,7 @@ pub mod theme;
 pub mod tooltip;
 
 pub use cell::{ItemCell, find_item_cell, find_item_cells};
+pub use digits::read_amount;
 pub use icon::{ICON_CELL_PX, IconSample};
 pub use inspect::{InspectWindow, find_inspect_windows};
 pub use signature::signature;

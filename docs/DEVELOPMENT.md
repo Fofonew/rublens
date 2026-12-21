@@ -39,7 +39,7 @@ With `TS_PORTABLE=1`, the programs keep their files in a `data` folder next to t
 
 ```sh
 cargo build --release -p rublens
-ISCC.exe /DAppVersion=0.4.0 installer\rublens.iss    # dist\Rublens-Setup.exe
+ISCC.exe /DAppVersion=0.5.0 installer\rublens.iss    # dist\Rublens-Setup.exe
 ```
 
 `ISCC.exe` is the [Inno Setup](https://jrsoftware.org/isinfo.php) compiler, 6.6 or later. The GitHub Windows images include it.
@@ -47,7 +47,7 @@ ISCC.exe /DAppVersion=0.4.0 installer\rublens.iss    # dist\Rublens-Setup.exe
 `installer/test.ps1` installs, updates a running copy, then uninstalls, all silently, and checks each step. The CI runs it. On your machine, test a separate copy, with Rublens closed (`--quit` would close it):
 
 ```powershell
-ISCC.exe /DAppVersion=0.4.0 "/DAppName=Rublens Test" "/DLock=Local\Rublens-dev" installer\rublens.iss
+ISCC.exe /DAppVersion=0.5.0 "/DAppName=Rublens Test" "/DLock=Local\Rublens-dev" installer\rublens.iss
 $env:TS_PORTABLE = 1; installer\test.ps1 -Name "Rublens Test"
 ```
 
@@ -109,7 +109,7 @@ They are stored in `captures/session_<timestamp>/`, with a `manifest.jsonl`. Thi
 
 ```sh
 # Version in Cargo.toml ([workspace.package]), then:
-git tag v0.4.0 && git push origin v0.4.0
+git tag v0.5.0 && git push origin v0.5.0
 ```
 
 The application reads `latest.json` from the latest release of the repository to offer updates. The jobs run on the GitHub Windows runners, free for a public repository. No self-hosted runner: a pull request from a fork would run its code on the runner machine.

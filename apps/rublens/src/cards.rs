@@ -127,6 +127,12 @@ pub fn price_card(p: &PriceInput) -> Card {
     }
 }
 
+/// Confirms the price put on the clipboard.
+pub fn copied_card(read: u64, copied: u64, l: &Labels) -> Card {
+    let footer = (read != copied).then(|| format!("{} {}", l.price_read, group_thousands(read)));
+    Card::message(format!("{} {}", group_thousands(copied), l.price_copied), footer, Tone::Normal)
+}
+
 /// Twins whose prices are further apart than this get no price.
 const TWIN_SPREAD: f64 = 1.25;
 
@@ -383,6 +389,16 @@ mod tests {
             doubt: None,
             alternatives,
         }
+    }
+
+    #[test]
+    fn copied_price() {
+        let fr = for_locale(Locale::Fr);
+        let card = copied_card(49_233, 49_200, fr);
+        assert_eq!(card.title, "49\u{202F}200 copié");
+        assert_eq!(card.footer.as_deref(), Some("Prix lu : 49\u{202F}233"));
+        // Already round: nothing more to say.
+        assert_eq!(copied_card(500, 500, fr).footer, None);
     }
 
     #[test]

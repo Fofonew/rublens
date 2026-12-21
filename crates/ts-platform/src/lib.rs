@@ -7,8 +7,10 @@
 //! - [`game`]: game window and the scale of its interface;
 //! - [`game_settings`]: language, resolution and display mode read from the
 //!   game's settings files;
+//! - [`clipboard`]: text put on the clipboard;
 //! - [`system`]: system language, cursor position, beep.
 
+pub mod clipboard;
 pub mod display;
 pub mod dpi;
 pub mod game;

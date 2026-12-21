@@ -7,9 +7,11 @@
 //! - multilingual text normalization ([`text`]);
 //! - the fuzzy search index used to match OCR output to an item ([`matcher`]);
 //! - price, flea fee and best sale calculation ([`pricing`]);
-//! - ammunition statistics ([`ammo`]).
+//! - ammunition statistics ([`ammo`]);
+//! - rounding of a price ([`amount`]).
 
 pub mod ammo;
+pub mod amount;
 pub mod catalog;
 pub mod format;
 pub mod image;

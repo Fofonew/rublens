@@ -71,7 +71,7 @@ fn main() -> Result<()> {
         (Kind::Icon, settings.collector.icon.hotkey),
         (Kind::Fullscreen, settings.collector.fullscreen),
     ];
-    let (listener, failures) = HotkeyListener::start(bindings.clone())?;
+    let (listener, failures) = HotkeyListener::start(bindings.clone(), Vec::new())?;
 
     println!("Rublens — capture collector");
     println!("  output   : {}", session.dir.display());

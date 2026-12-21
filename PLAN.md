@@ -511,6 +511,21 @@ A shortcut (F6) labels every item on screen with the best place to sell it and t
 
 Measured on 3440×1440 captures: 70 items in about 190 ms the first time, 60 ms once the names are known, 4 ms for a look with no change (plus the capture itself). The 252 captures of the hover scan give the same reads as before.
 
+## Copy of a price for an offer (2026-12-21)
+
+Wanted: put the lowest price of the offer window, rounded down, in the amount field.
+
+| Option | Pros | Cons | Verdict |
+|---|---|---|---|
+| Type the price and click "Place offer" for the player | No key to press | Input sent to a game protected by BattlEye: possible bans, for every user of a public app | ❌ |
+| **Put the rounded price on the clipboard, the player pastes it** | Rublens only reads the screen, as before | Ctrl+C, then Ctrl+V | ✅ |
+
+**Shortcut.** Ctrl+C is read by polling, like Shift+click: registered with `RegisterHotKey`, it would no longer reach the game nor the other applications. It only acts over the game, with the cursor free.
+
+**Reading.** Windows OCR misreads the slashed zeros of the game font: "22 000" gives "22 aaa" or "22", a price a thousand times too low. The digits are compared with ten templates instead (`ts_vision::digits`), made from real prices. An amount is refused when a digit is unsure, when the groups of three digits are wrong, or when another digit is close by.
+
+Checked on six captures (3440×1440): all the prices of the flea lists and of the two offer windows are right, about 0.3 ms each. The same captures scaled to 1080p and 4K give no wrong price, but one is refused at 1080p. Real captures at these sizes are still to be tried.
+
 ---
 
 Sources: [RatScanner](https://github.com/RatScanner/RatScanner) · [RatEye](https://github.com/RatScanner/RatEye) · [tarkov.dev schema](https://github.com/the-hideout/tarkov-api) · [Patch 1.3.5.0, GameLeap](https://www.gameleap.com/articles/escape-from-tarkov-1-3-5-0-patch-notes-all-changes) · [Patch 1.3.5.0, patched.gg](https://patched.gg/games/escape-from-tarkov/patch-1350) · [Tauri v2 for an overlay (DEV)](https://dev.to/manasightgg/why-i-chose-tauri-v2-for-a-desktop-overlay-in-2026-597h) · [Tarkov Bazaar](https://www.overwolf.com/app/chaisoft-tarkov_bazaar)

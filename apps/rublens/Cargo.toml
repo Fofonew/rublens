@@ -15,6 +15,7 @@ ts-input.workspace = true
 ts-data.workspace = true
 ts-ocr.workspace = true
 ts-scan.workspace = true
+ts-vision.workspace = true
 ts-overlay.workspace = true
 ts-update.workspace = true
 anyhow.workspace = true

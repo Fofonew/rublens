@@ -31,6 +31,8 @@ labels!(
     days,
     settings_title,
     ammo_title,
+    price_copied,
+    price_read,
     stash_empty,
     stash_hover,
     stash_needs_level,
