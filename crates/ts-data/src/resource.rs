@@ -6,7 +6,10 @@ use ts_core::{FleaMarket, GameMode, Item, Locale, Trader};
 
 /// Format version of the cache / snapshot files. Increment it on each
 /// incompatible change: old files are then ignored.
-pub const FORMAT_VERSION: u32 = 1;
+///
+/// 2: ammunition statistics (without a new version, a 304 answer would keep
+/// old files that lack them).
+pub const FORMAT_VERSION: u32 = 2;
 
 /// A remote resource.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

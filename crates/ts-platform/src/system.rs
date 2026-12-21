@@ -176,6 +176,99 @@ pub fn focus_window(title: &str) -> bool {
     }
 }
 
+/// Places the window titled `title` of **this** process: physical rectangle,
+/// always on top. `hide_from_captures` leaves it out of screen captures (the
+/// scan then reads the game under it). `false` if the window is not found.
+pub fn place_own_window(title: &str, rect: crate::Rect, hide_from_captures: bool) -> bool {
+    #[cfg(windows)]
+    unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::{
+            FindWindowW, GetWindowThreadProcessId, HWND_TOPMOST, SWP_NOACTIVATE, SetWindowDisplayAffinity, SetWindowPos,
+            WDA_EXCLUDEFROMCAPTURE,
+        };
+        use windows::core::HSTRING;
+        let Ok(hwnd) = FindWindowW(None, &HSTRING::from(title)) else { return false };
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        if pid != std::process::id() {
+            return false;
+        }
+        if hide_from_captures && let Err(e) = SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE) {
+            tracing::warn!("capture exclusion unavailable: {e}");
+        }
+        SetWindowPos(hwnd, Some(HWND_TOPMOST), rect.left, rect.top, rect.width() as i32, rect.height() as i32, SWP_NOACTIVATE).is_ok()
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (title, rect, hide_from_captures);
+        false
+    }
+}
+
+/// Lets process `pid` (one we just started) take the foreground: Windows only
+/// allows it to the process that received the last key press.
+pub fn allow_foreground(pid: u32) {
+    #[cfg(windows)]
+    unsafe {
+        let _ = windows::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow(pid);
+    }
+    #[cfg(not(windows))]
+    let _ = pid;
+}
+
+/// Asks the visible windows of process `pid` to close; `false` if there is
+/// none. Untitled windows are internal ones (the event loop of the window
+/// library) and are left alone.
+pub fn close_windows_of(pid: u32) -> bool {
+    #[cfg(windows)]
+    unsafe {
+        use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+        use windows::Win32::UI::WindowsAndMessaging::{
+            EnumWindows, GetWindowTextLengthW, GetWindowThreadProcessId, IsWindowVisible, PostMessageW, WM_CLOSE,
+        };
+        use windows::core::BOOL;
+        struct Search {
+            pid: u32,
+            closed: bool,
+        }
+        unsafe extern "system" fn visit(hwnd: HWND, lparam: LPARAM) -> BOOL {
+            let search = unsafe { &mut *(lparam.0 as *mut Search) };
+            let mut pid = 0u32;
+            unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+            if pid == search.pid && unsafe { IsWindowVisible(hwnd).as_bool() && GetWindowTextLengthW(hwnd) > 0 } {
+                search.closed |= unsafe { PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0)) }.is_ok();
+            }
+            BOOL(1)
+        }
+        let mut search = Search { pid, closed: false };
+        let _ = EnumWindows(Some(visit), LPARAM(&mut search as *mut Search as isize));
+        search.closed
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = pid;
+        false
+    }
+}
+
+/// Process that owns the window at `p` (click-through windows are skipped).
+pub fn process_at(p: Point) -> Option<u32> {
+    #[cfg(windows)]
+    unsafe {
+        use windows::Win32::Foundation::POINT;
+        use windows::Win32::UI::WindowsAndMessaging::{GetWindowThreadProcessId, WindowFromPoint};
+        let hwnd = WindowFromPoint(POINT { x: p.x, y: p.y });
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        (pid != 0).then_some(pid)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = p;
+        None
+    }
+}
+
 /// Waits for process `pid` to end (at most `timeout`); `true` if it ended or
 /// cannot be found.
 pub fn wait_for_process(pid: u32, timeout: std::time::Duration) -> bool {

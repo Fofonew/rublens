@@ -292,6 +292,7 @@ pub fn sample_card(fields: OverlayFields, rules: &SellRules, labels: &Labels, mo
         grid_image_link: None,
         icon_link: None,
         background_color: None,
+        ammo: None,
     };
     let traders = vec![Trader { id: "t".into(), name: "Peacekeeper".into(), normalized_name: "peacekeeper".into(), image_link: None }];
     let catalog = Catalog::new(mode, Locale::En, ts_core::DataOrigin::Network, 1_000, vec![item], traders, FleaMarket::default());
@@ -330,6 +331,7 @@ mod tests {
             grid_image_link: None,
             icon_link: None,
             background_color: None,
+            ammo: None,
         }
     }
 

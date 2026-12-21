@@ -2,13 +2,15 @@
 //!
 //! Hover over an item (or open its inspect window) and press the scan key
 //! (F4 by default). The name is read from the screen and a card shows the
-//! recent flea price, the 24 h average and the best trader.
+//! recent flea price, the 24 h average and the best trader. Another key (F5)
+//! opens the ammo chart (`--ammo`).
 //!
 //! The application lives in the notification area (menu: PvP/PvE mode, auto
 //! scan, panel, settings, logs). Everything can be set in the settings window
 //! (`--settings`) or in `config.toml`, which is reloaded live.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod ammo_ui;
 mod app;
 mod cards;
 mod i18n;
@@ -16,6 +18,7 @@ mod labels;
 mod logging;
 mod settings_ui;
 mod snapshot;
+mod ui_kit;
 mod update;
 
 use clap::Parser;
@@ -39,6 +42,10 @@ struct Cli {
     /// Opens the settings window (also available from the notification icon).
     #[arg(long)]
     settings: bool,
+    /// Opens the ammo chart (damage and penetration), over the game if it is
+    /// running.
+    #[arg(long)]
+    ammo: bool,
     /// Internal use: relaunched by an update, waits for the old version (PID)
     /// to exit before starting.
     #[arg(long, value_name = "PID", hide = true)]
@@ -97,6 +104,7 @@ fn main() -> ExitCode {
         let run = || -> anyhow::Result<()> {
             std::fs::create_dir_all(dir)?;
             settings_ui::readme_shots(dir)?;
+            ammo_ui::readme_shot(&paths, dir)?;
             app::readme_cards(
                 &paths,
                 dir,
@@ -118,6 +126,13 @@ fn main() -> ExitCode {
 
     if cli.settings {
         return match settings_ui::run(paths) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => fatal(&format!("{e:#}")),
+        };
+    }
+
+    if cli.ammo {
+        return match ammo_ui::run(paths) {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => fatal(&format!("{e:#}")),
         };

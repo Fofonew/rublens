@@ -426,6 +426,27 @@ No sure read changed item. Most unreadable points are empty slots and cells cove
 - the font is picked from one list (other fonts in `config.toml`);
 - the README cards wait up to 20 s for fresh prices before rendering.
 
+## Ammo chart (2026-12-21)
+
+A shortcut opens the damage / penetration chart of the rounds over the game, like the one of tarkov.dev.
+
+| Option | Pros | Cons | Verdict |
+|---|---|---|---|
+| Open tarkov.dev/ammo in the browser | Nothing to draw | Leaves the game, slow, no control over the display | ❌ |
+| WebView over the game | The real page | A browser engine to start and a page to load each time, network needed | ❌ |
+| Draw it in the Direct2D overlay | No process to start | Mouse, scrolling and lists to write by hand; that window must never take the focus | ❌ |
+| **egui window in its own process (`--ammo`)** | Same base as the settings, nothing in memory once closed, tested off screen | About 0.4 s to open (measured) | ✅ |
+
+**Data.** The statistics are already in the `items` file the app downloads for the prices (`properties` of type `ItemPropertiesAmmo`): no extra request, and the chart works offline. `Item.ammo` keeps bullets and buckshot; an unexpected format loses the statistics of that round only, never its prices. The cache format goes to version 2: without it, a 304 answer would keep old files that lack the statistics. Rounds have no price column: all of them are banned from the flea.
+
+**Window.** Borderless, topmost, placed in physical pixels at the center of the game screen (`ammo.size`, share of the height). It takes the focus when it is used, since the player opened it. The game is then no longer in the foreground and the application drops its shortcuts, so the window closes itself on the same shortcut (key repeats ignored) or Esc. When the game still has the focus, the application asks the window to close (`WM_CLOSE`, titled windows only: the window library owns an untitled one that must stay). The window is excluded from captures like the cards, and the automatic scan reads nothing while the cursor is over it.
+
+**Colors.** Three calibers at most: with every pair of colors side by side on a scatter plot, three hues pass the color-blindness checks and a fourth does not. Each caliber also has its own shape, and keeps its color while others are added or removed. The other rounds stay as faint dots.
+
+**Default key.** F5: next to F4, and no function key is bound in the game settings that were checked.
+
+Checked on a separate Windows desktop that is never displayed, so that nothing shows during a game: window topmost, centered, excluded from captures, closed by `WM_CLOSE`.
+
 ---
 
 Sources: [RatScanner](https://github.com/RatScanner/RatScanner) · [RatEye](https://github.com/RatScanner/RatEye) · [tarkov.dev schema](https://github.com/the-hideout/tarkov-api) · [Patch 1.3.5.0, GameLeap](https://www.gameleap.com/articles/escape-from-tarkov-1-3-5-0-patch-notes-all-changes) · [Patch 1.3.5.0, patched.gg](https://patched.gg/games/escape-from-tarkov/patch-1350) · [Tauri v2 for an overlay (DEV)](https://dev.to/manasightgg/why-i-chose-tauri-v2-for-a-desktop-overlay-in-2026-597h) · [Tarkov Bazaar](https://www.overwolf.com/app/chaisoft-tarkov_bazaar)

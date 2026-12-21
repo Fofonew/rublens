@@ -108,6 +108,7 @@ mod tests {
             grid_image_link: None,
             icon_link: None,
             background_color: None,
+            ammo: None,
         }
     }
 

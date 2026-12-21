@@ -6,8 +6,10 @@
 //! - the context parameters ([`GameMode`], [`Locale`]);
 //! - multilingual text normalization ([`text`]);
 //! - the fuzzy search index used to match OCR output to an item ([`matcher`]);
-//! - price, flea fee and best sale calculation ([`pricing`]).
+//! - price, flea fee and best sale calculation ([`pricing`]);
+//! - ammunition statistics ([`ammo`]).
 
+pub mod ammo;
 pub mod catalog;
 pub mod format;
 pub mod image;
@@ -18,6 +20,7 @@ pub mod pricing;
 pub mod text;
 pub mod time;
 
+pub use ammo::AmmoStats;
 pub use catalog::{Catalog, DataOrigin};
 pub use image::RgbImage;
 pub use locale::{Locale, Script};

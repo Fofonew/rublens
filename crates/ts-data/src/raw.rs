@@ -10,7 +10,7 @@ use serde::de::{self, Deserializer, IgnoredAny, MapAccess, Visitor};
 use std::collections::HashMap;
 use std::fmt;
 use std::marker::PhantomData;
-use ts_core::{FleaMarket, Item, ItemFlags, Trader, TraderOffer};
+use ts_core::{AmmoStats, FleaMarket, Item, ItemFlags, Trader, TraderOffer};
 
 // ---------- Items ----------
 
@@ -65,6 +65,60 @@ struct RawItem {
     icon_link: Option<String>,
     #[serde(default)]
     background_color: Option<String>,
+    #[serde(default, rename = "properties", deserialize_with = "ammo_properties")]
+    ammo: Option<AmmoStats>,
+}
+
+/// `properties` of a round. The other item kinds have other fields under the
+/// same name: see [`ammo_properties`].
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawAmmo {
+    caliber: String,
+    #[serde(default)]
+    ammo_type: String,
+    #[serde(default, deserialize_with = "lenient_u64")]
+    projectile_count: Option<u64>,
+    #[serde(default, deserialize_with = "lenient_u64")]
+    damage: Option<u64>,
+    #[serde(default, deserialize_with = "lenient_u64")]
+    penetration_power: Option<u64>,
+    #[serde(default, deserialize_with = "lenient_u64")]
+    armor_damage: Option<u64>,
+    #[serde(default)]
+    fragmentation_chance: Option<f64>,
+    #[serde(default, deserialize_with = "lenient_u64")]
+    initial_speed: Option<u64>,
+}
+
+impl RawAmmo {
+    /// Grenades and flashbangs are not compared by damage and penetration.
+    fn into_stats(self) -> Option<AmmoStats> {
+        if !matches!(self.ammo_type.as_str(), "bullet" | "buckshot") {
+            return None;
+        }
+        let int = |v: Option<u64>| v.unwrap_or(0).min(u64::from(u32::MAX)) as u32;
+        Some(AmmoStats {
+            projectiles: int(self.projectile_count).max(1),
+            damage: int(self.damage),
+            penetration: int(self.penetration_power),
+            armor_damage: int(self.armor_damage),
+            fragmentation: self.fragmentation_chance.filter(|v| v.is_finite()).unwrap_or(0.0).clamp(0.0, 1.0) as f32,
+            speed: int(self.initial_speed),
+            caliber: self.caliber,
+        })
+    }
+}
+
+/// Reads the `properties` of ammunition and drops those of other items. An
+/// unexpected format only loses the statistics of that round, never the
+/// prices.
+fn ammo_properties<'de, D: Deserializer<'de>>(d: D) -> Result<Option<AmmoStats>, D::Error> {
+    let value = serde_json::Value::deserialize(d)?;
+    if value.get("propertiesType").and_then(|t| t.as_str()) != Some("ItemPropertiesAmmo") {
+        return Ok(None);
+    }
+    Ok(serde_json::from_value::<RawAmmo>(value).ok().and_then(RawAmmo::into_stats))
 }
 
 #[derive(Deserialize)]
@@ -149,6 +203,7 @@ impl RawItem {
             grid_image_link: self.grid_image_link,
             icon_link: self.icon_link,
             background_color: self.background_color,
+            ammo: self.ammo,
             id: self.id,
         }
     }
@@ -339,6 +394,25 @@ mod tests {
         assert_eq!((bare.width, bare.height, bare.base_price), (1, 1, 0));
         assert!(p.flea.enabled);
         assert_eq!(p.flea.sell_offer_fee_rate, 0.05);
+    }
+
+    #[test]
+    fn ammo_properties_are_read_and_a_bad_one_does_not_lose_the_prices() {
+        let json = r#"{"data": {"items": {
+            "a": {"id": "a", "lastLowPrice": 10, "properties": {"propertiesType": "ItemPropertiesAmmo", "caliber": "Caliber12g",
+                  "ammoType": "buckshot", "projectileCount": 8, "damage": 39, "penetrationPower": 3, "armorDamage": 26,
+                  "fragmentationChance": 0, "initialSpeed": 415}},
+            "bad": {"id": "bad", "lastLowPrice": 20, "properties": {"propertiesType": "ItemPropertiesAmmo", "caliber": ["x"], "damage": "?"}},
+            "gl": {"id": "gl", "properties": {"propertiesType": "ItemPropertiesAmmo", "caliber": "Caliber40x46", "ammoType": "grenade", "damage": 199}},
+            "gun": {"id": "gun", "properties": {"propertiesType": "ItemPropertiesWeapon", "caliber": "Caliber12g", "damage": [1]}},
+            "none": {"id": "none", "properties": null}
+        }}}"#;
+        let p = serde_json::from_str::<ItemsFile>(json).unwrap().into_payload();
+        let item = |id: &str| p.items.iter().find(|i| i.id == id).unwrap();
+        let a = item("a").ammo.as_ref().unwrap();
+        assert_eq!((a.projectiles, a.damage, a.penetration, a.armor_damage, a.speed), (8, 39, 3, 26, 415));
+        assert_eq!(item("bad").last_low_price, Some(20));
+        assert!(["bad", "gl", "gun", "none"].iter().all(|id| item(id).ammo.is_none()));
     }
 
     #[test]

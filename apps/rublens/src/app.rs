@@ -36,6 +36,7 @@ enum Action {
     Scan(ScanKind),
     ToggleMode,
     ToggleAuto,
+    ToggleAmmo,
 }
 
 /// Tray icon menu identifiers.
@@ -51,6 +52,7 @@ mod menu {
     pub const MOVE_PANEL: u32 = 9;
     pub const CHECK_UPDATE: u32 = 10;
     pub const INSTALL_UPDATE: u32 = 11;
+    pub const AMMO: u32 = 12;
 }
 
 /// A scan request older than this (key repeated during a scan) is ignored.
@@ -91,6 +93,8 @@ struct App {
     hotkeys: Hotkeys,
     auto: Option<AutoScan>,
     panel: PanelView,
+    /// Ammo chart opened by the application.
+    ammo: Option<std::process::Child>,
     game: Option<GameWindow>,
     game_checked: Option<Instant>,
     /// Follows the PvP / PvE mode the player picks in the game.
@@ -231,6 +235,7 @@ pub fn run(paths: AppPaths, just_updated: bool) -> Result<()> {
         hotkeys: Hotkeys::new(bindings(&settings)),
         auto: settings.scan.auto.enabled.then(|| AutoScan::new(&settings)),
         panel: PanelView::default(),
+        ammo: None,
         config_mtime: mtime(&paths.config_file),
         paths,
         store,
@@ -293,6 +298,9 @@ pub fn run(paths: AppPaths, just_updated: bool) -> Result<()> {
         }
     }
     tracing::info!("shutdown requested");
+    if let Some(pid) = app.ammo_process() {
+        ts_platform::system::close_windows_of(pid);
+    }
     Ok(())
 }
 
@@ -443,6 +451,7 @@ impl App {
             }
             Action::ToggleMode => self.set_mode(self.settings.general.game_mode.toggled()),
             Action::ToggleAuto => self.update_settings(|s| s.scan.auto.enabled = !s.scan.auto.enabled),
+            Action::ToggleAmmo => self.toggle_ammo(),
         }
     }
 
@@ -452,6 +461,7 @@ impl App {
             OverlayEvent::Menu(menu::PVE) => self.set_mode(GameMode::Pve),
             OverlayEvent::Menu(menu::REFRESH) => self.data.refresh_now(),
             OverlayEvent::Menu(menu::SETTINGS) | OverlayEvent::TrayActivated => self.open_settings(),
+            OverlayEvent::Menu(menu::AMMO) => self.toggle_ammo(),
             OverlayEvent::Menu(menu::LOGS) => open_with("explorer.exe", &self.paths.logs_dir),
             OverlayEvent::Menu(menu::AUTO) => self.update_settings(|s| s.scan.auto.enabled = !s.scan.auto.enabled),
             OverlayEvent::Menu(menu::PANEL) => self.update_settings(|s| {
@@ -613,8 +623,11 @@ impl App {
         let now = Instant::now();
         let Some(cursor) = ts_platform::system::cursor_pos() else { return };
         self.refresh_game(now, false);
+        // The ammo chart is over the game: what it covers is not read.
+        let covered = self.ammo_process().is_some_and(|pid| ts_platform::system::process_at(cursor) == Some(pid));
         let game = self.game.clone().filter(|g| {
-            !g.minimized
+            !covered
+                && !g.minimized
                 && ts_platform::game::is_foreground(g.hwnd)
                 && g.client_rect.contains(cursor)
                 && !cursor_locked(g.client_rect, cursor)
@@ -1139,6 +1152,31 @@ impl App {
         }
     }
 
+    /// Process of the ammo chart, while it is open.
+    fn ammo_process(&mut self) -> Option<u32> {
+        let child = self.ammo.as_mut()?;
+        if matches!(child.try_wait(), Ok(None)) {
+            return Some(child.id());
+        }
+        self.ammo = None;
+        None
+    }
+
+    fn toggle_ammo(&mut self) {
+        if let Some(pid) = self.ammo_process() {
+            // No window yet (key pressed twice): it is left to open.
+            ts_platform::system::close_windows_of(pid);
+            return;
+        }
+        match std::env::current_exe().and_then(|exe| std::process::Command::new(exe).arg("--ammo").spawn()) {
+            Ok(child) => {
+                ts_platform::system::allow_foreground(child.id());
+                self.ammo = Some(child);
+            }
+            Err(e) => tracing::warn!("ammo chart unavailable: {e}"),
+        }
+    }
+
     fn open_settings(&self) {
         let spawned = std::env::current_exe().and_then(|exe| std::process::Command::new(exe).arg("--settings").spawn());
         if let Err(e) = spawned {
@@ -1276,6 +1314,7 @@ impl App {
                 enabled: panel,
             },
             TrayEntry::Separator,
+            item(menu::AMMO, l.menu_ammo, false),
             item(menu::SETTINGS, l.menu_settings, false),
             item(menu::REFRESH, l.menu_refresh, false),
             item(menu::CHECK_UPDATE, l.menu_check_update, false),
@@ -1354,6 +1393,9 @@ fn bindings(s: &Settings) -> Vec<(Action, Hotkey)> {
     }
     if let Some(h) = scan.auto.toggle {
         b.push((Action::ToggleAuto, h));
+    }
+    if let Some(h) = s.ammo.toggle {
+        b.push((Action::ToggleAmmo, h));
     }
     b
 }
@@ -1483,12 +1525,13 @@ pub fn check(paths: &AppPaths) -> Result<()> {
     let s = &settings.scan;
     let opt = |h: Option<Hotkey>| h.map_or_else(|| "none".into(), |h| h.to_string());
     println!(
-        "Shortcuts: scan {}; quick read {}; inspect {}; PvP/PvE {}; auto scan {}; only in game: {}",
+        "Shortcuts: scan {}; quick read {}; inspect {}; PvP/PvE {}; auto scan {}; ammo chart {}; only in game: {}",
         s.hover.hotkey,
         if s.quick.enabled { s.quick.hotkey.to_string() } else { "disabled".into() },
         s.inspect.hotkey,
         opt(s.toggle_game_mode),
         opt(s.auto.toggle),
+        opt(settings.ammo.toggle),
         s.hotkeys_only_in_game
     );
     println!("Auto scan: {}; display: {:?}", if s.auto.enabled { "enabled" } else { "disabled" }, settings.overlay.display);

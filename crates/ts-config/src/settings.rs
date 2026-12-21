@@ -23,6 +23,7 @@ pub struct Settings {
     pub sell: SellSettings,
     pub scan: ScanSettings,
     pub overlay: OverlaySettings,
+    pub ammo: AmmoSettings,
     pub update: UpdateSettings,
     pub collector: CollectorSettings,
 }
@@ -37,6 +38,7 @@ impl Default for Settings {
             sell: SellSettings::default(),
             scan: ScanSettings::default(),
             overlay: OverlaySettings::default(),
+            ammo: AmmoSettings::default(),
             update: UpdateSettings::default(),
             collector: CollectorSettings::default(),
         }
@@ -205,6 +207,29 @@ impl Default for SellSettings {
     fn default() -> Self {
         let r = SellRules::default();
         SellSettings { flea_reference: r.reference, min_gain_percent: r.min_gain_percent, min_gain_rub: r.min_gain_rub }
+    }
+}
+
+/// Most calibers the ammo chart compares at once: beyond three, their colors
+/// can no longer be told apart by everyone.
+pub const MAX_AMMO_CALIBERS: usize = 3;
+
+/// Ammo chart: damage and penetration of the rounds, over the game.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AmmoSettings {
+    /// Opens and closes the chart.
+    pub toggle: Option<Hotkey>,
+    /// Height of the window, as a share of the game screen (0.4 to 1).
+    pub size: f32,
+    /// Calibers compared last time (game identifiers): the chart opens on
+    /// them again. Empty: all calibers.
+    pub calibers: Vec<String>,
+}
+
+impl Default for AmmoSettings {
+    fn default() -> Self {
+        AmmoSettings { toggle: Some(Hotkey::must("F5")), size: 0.7, calibers: Vec::new() }
     }
 }
 
@@ -637,6 +662,19 @@ impl Settings {
         clamp_f32(&mut self.overlay.panel.x, 0.0, 1.0, "overlay.panel.x", &mut warnings);
         clamp_f32(&mut self.overlay.panel.y, 0.0, 1.0, "overlay.panel.y", &mut warnings);
 
+        clamp_f32(&mut self.ammo.size, 0.4, 1.0, "ammo.size", &mut warnings);
+        let mut calibers: Vec<String> = Vec::new();
+        for c in &self.ammo.calibers {
+            let c = c.trim();
+            if !c.is_empty() && !calibers.iter().any(|k| k == c) && calibers.len() < MAX_AMMO_CALIBERS {
+                calibers.push(c.to_owned());
+            }
+        }
+        if calibers != self.ammo.calibers {
+            warnings.push(format!("ammo.calibers corrected to {calibers:?} (at most {MAX_AMMO_CALIBERS}, no duplicate)"));
+            self.ammo.calibers = calibers;
+        }
+
         let a = &mut self.scan.auto;
         clamp_u64(&mut a.poll_ms, 10, 500, "scan.auto.poll_ms", &mut warnings);
         clamp_u64(&mut a.rest_ms, 0, 5000, "scan.auto.rest_ms", &mut warnings);
@@ -682,6 +720,7 @@ impl Settings {
             ("scan.icon", self.scan.icon.enabled.then_some(self.scan.icon.hotkey)),
             ("scan.toggle_game_mode", self.scan.toggle_game_mode),
             ("scan.auto.toggle", self.scan.auto.toggle),
+            ("ammo.toggle", self.ammo.toggle),
         ]
         .into_iter()
         .filter_map(|(n, h)| h.map(|h| (n, h)))
@@ -826,6 +865,19 @@ mod tests {
         assert_eq!(s.duplicate_hotkeys().len(), 1);
         s.scan.icon.enabled = false;
         assert!(s.duplicate_hotkeys().is_empty());
+    }
+
+    #[test]
+    fn ammo_chart_settings_are_bounded() {
+        let mut s: Settings = toml::from_str("[ammo]\nsize = 9.0\ncalibers = [\"a\", \" a \", \"b\", \"\", \"c\", \"d\"]\n").unwrap();
+        assert_eq!(s.ammo.toggle.unwrap().to_string(), "F5");
+        assert_eq!(s.validate().len(), 2);
+        assert_eq!(s.ammo.size, 1.0);
+        assert_eq!(s.ammo.calibers, ["a", "b", "c"]);
+        assert!(s.validate().is_empty(), "stable once corrected");
+        // Same key as the scan: reported.
+        s.ammo.toggle = Some(s.scan.hover.hotkey);
+        assert_eq!(s.duplicate_hotkeys()[0].1, "ammo.toggle");
     }
 
     #[test]

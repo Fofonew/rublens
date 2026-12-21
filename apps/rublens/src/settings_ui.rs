@@ -9,6 +9,7 @@
 use crate::app::{style, to_side};
 use crate::cards;
 use crate::labels;
+use crate::ui_kit::{GOLD, event_hotkey, fonts, visuals};
 use anyhow::{Result, anyhow};
 use eframe::egui::{self, Color32, RichText, Sense, Stroke, StrokeKind, Vec2};
 use std::time::{Duration, Instant, SystemTime};
@@ -25,7 +26,6 @@ fn title(locale: Locale) -> &'static str {
 /// Delay between the last change and the save.
 const SAVE_DELAY: Duration = Duration::from_millis(250);
 const FILE_POLL: Duration = Duration::from_secs(1);
-const GOLD: Color32 = Color32::from_rgb(0xE2, 0xBC, 0x62);
 
 pub fn run(paths: AppPaths) -> Result<()> {
     let Some(_instance) = ts_platform::system::single_instance("RublensSettings") else {
@@ -59,43 +59,6 @@ pub fn run(paths: AppPaths) -> Result<()> {
     .map_err(|e| anyhow!("settings window: {e}"))
 }
 
-/// System fonts added to egui's own:
-/// - Segoe UI first (the card's font), for the ruble sign (₽);
-/// - Segoe UI Symbol as the last fallback, for the arrows and pictograms
-///   (↖, ⚠…) that no other font has.
-///
-/// A missing font is reported and skipped: egui keeps its own fonts.
-fn fonts() -> egui::FontDefinitions {
-    let mut fonts = egui::FontDefinitions::default();
-    let dir = std::env::var_os("WINDIR").map_or_else(|| std::path::PathBuf::from(r"C:\Windows"), std::path::PathBuf::from).join("Fonts");
-    for (file, name, first) in [("segoeui.ttf", "segoe-ui", true), ("seguisym.ttf", "segoe-ui-symbol", false)] {
-        match std::fs::read(dir.join(file)) {
-            Ok(bytes) => {
-                fonts.font_data.insert(name.to_owned(), std::sync::Arc::new(egui::FontData::from_owned(bytes)));
-                let proportional = fonts.families.entry(egui::FontFamily::Proportional).or_default();
-                if first {
-                    proportional.insert(0, name.to_owned());
-                } else {
-                    proportional.push(name.to_owned());
-                }
-                fonts.families.entry(egui::FontFamily::Monospace).or_default().push(name.to_owned());
-            }
-            Err(e) => tracing::warn!("font {file} not found ({e}): some symbols will show as squares"),
-        }
-    }
-    fonts
-}
-
-fn visuals() -> egui::Visuals {
-    let mut v = egui::Visuals::dark();
-    v.selection.bg_fill = Color32::from_rgb(0x6B, 0x5A, 0x2E);
-    v.selection.stroke = Stroke::new(1.0, GOLD);
-    v.hyperlink_color = GOLD;
-    v.panel_fill = Color32::from_rgb(0x16, 0x18, 0x19);
-    v.window_fill = Color32::from_rgb(0x16, 0x18, 0x19);
-    v
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Tab {
     Scan,
@@ -113,6 +76,7 @@ enum Slot {
     Inspect,
     ToggleMode,
     ToggleAuto,
+    ToggleAmmo,
 }
 
 struct SettingsApp {
@@ -232,31 +196,14 @@ impl SettingsApp {
         let Some(slot) = self.capture else { return };
         let events = ui.input(|i| i.events.clone());
         for ev in events {
-            let (text, mouse) = match ev {
-                egui::Event::Key { key: egui::Key::Escape, pressed: true, .. } => {
-                    self.capture = None;
-                    self.capture_error = None;
-                    return;
-                }
-                egui::Event::Key { key, pressed: true, modifiers, .. } => match key_name(key) {
-                    Some(name) => (format!("{}{name}", mods(modifiers)), false),
-                    None => continue,
-                },
-                egui::Event::PointerButton { button, pressed: true, modifiers, .. } => {
-                    let name = match button {
-                        egui::PointerButton::Primary => "MouseLeft",
-                        egui::PointerButton::Secondary => "MouseRight",
-                        egui::PointerButton::Middle => "MouseMiddle",
-                        egui::PointerButton::Extra1 => "MouseX1",
-                        egui::PointerButton::Extra2 => "MouseX2",
-                    };
-                    (format!("{}{name}", mods(modifiers)), true)
-                }
-                _ => continue,
-            };
-            let Ok(hk) = text.parse::<Hotkey>() else { continue };
+            if matches!(ev, egui::Event::Key { key: egui::Key::Escape, pressed: true, .. }) {
+                self.capture = None;
+                self.capture_error = None;
+                return;
+            }
+            let Some(hk) = event_hotkey(&ev) else { continue };
             // A plain left or right click would trigger a scan on every click.
-            if mouse && hk.modifiers.is_empty() && matches!(hk.key.vk(), 0x01 | 0x02) {
+            if hk.modifiers.is_empty() && matches!(hk.key.vk(), 0x01 | 0x02) {
                 self.capture_error = Some(self.t("a_plain_click_is_not_allowed_add").into());
                 continue;
             }
@@ -267,6 +214,7 @@ impl SettingsApp {
                 Slot::Inspect => s.inspect.hotkey = hk,
                 Slot::ToggleMode => s.toggle_game_mode = Some(hk),
                 Slot::ToggleAuto => s.auto.toggle = Some(hk),
+                Slot::ToggleAmmo => self.edit.ammo.toggle = Some(hk),
             }
             self.capture = None;
             self.capture_error = None;
@@ -366,6 +314,15 @@ impl SettingsApp {
                 }
             });
             ui.end_row();
+            ui.label(self.t("ammo_chart"));
+            ui.horizontal(|ui| {
+                let hk = self.edit.ammo.toggle;
+                self.hotkey_button(ui, Slot::ToggleAmmo, hk);
+                if hk.is_some() && ui.small_button("×").on_hover_text(self.t("no_shortcut")).clicked() {
+                    self.edit.ammo.toggle = None;
+                }
+            });
+            ui.end_row();
         });
         if let Some(e) = &self.capture_error {
             ui.colored_label(Color32::from_rgb(0xE2, 0x7C, 0x6C), e);
@@ -445,6 +402,15 @@ impl SettingsApp {
                 ui.end_row();
             });
         }
+        section(ui, self.t("ammo_chart"));
+        egui::Grid::new("ammo").num_columns(2).spacing([18.0, 8.0]).show(ui, |ui| {
+            ui.label(self.t("ammo_size"));
+            let mut pct = (self.edit.ammo.size * 100.0).round() as u32;
+            if ui.add(egui::Slider::new(&mut pct, 40..=100).suffix(" %")).on_hover_text(self.t("ammo_size_hint")).changed() {
+                self.edit.ammo.size = pct as f32 / 100.0;
+            }
+            ui.end_row();
+        });
         section(ui, self.t("messages"));
         egui::Grid::new("msg").num_columns(2).spacing([18.0, 8.0]).show(ui, |ui| {
             ui.label(self.t("failure_message_time"));
@@ -902,39 +868,6 @@ fn language_combo(ui: &mut egui::Ui, id: &str, value: &mut LanguageSetting, auto
             ui.selectable_value(value, LanguageSetting::Fixed(l), l.native_name());
         }
     });
-}
-
-/// "Ctrl+Shift+" from the modifier state.
-fn mods(m: egui::Modifiers) -> String {
-    let mut s = String::new();
-    if m.ctrl {
-        s.push_str("Ctrl+");
-    }
-    if m.alt {
-        s.push_str("Alt+");
-    }
-    if m.shift {
-        s.push_str("Shift+");
-    }
-    s
-}
-
-/// Key name understood by [`Hotkey`], from an egui key.
-fn key_name(key: egui::Key) -> Option<String> {
-    use egui::Key as K;
-    let alias = match key {
-        K::ArrowUp => "Up",
-        K::ArrowDown => "Down",
-        K::ArrowLeft => "Left",
-        K::ArrowRight => "Right",
-        K::OpenBracket => "LeftBracket",
-        K::CloseBracket => "RightBracket",
-        K::Backtick => "Backquote",
-        K::Plus | K::Equals => "Equals",
-        _ => "",
-    };
-    let name = if alias.is_empty() { key.name() } else { alias };
-    ts_config::Key::from_name(name).map(|k| k.name())
 }
 
 fn mtime(path: &std::path::Path) -> Option<SystemTime> {

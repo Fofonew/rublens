@@ -44,6 +44,19 @@ The advice stays off until you set your Intelligence Center level, since the fee
 
 On expensive items the fee can reverse the decision. In the right-hand card above, the LEDX lists higher on the flea than Therapist pays, but brings less once the fee is paid, so the card advises Therapist.
 
+### Ammo chart
+
+<p align="center"><img src="docs/img/ammo.png" alt="Ammo chart: damage and penetration of three calibers, with their table" width="820"></p>
+
+F5 opens the ammo chart over the game: damage and penetration of every round, like on tarkov.dev. F5 again, or Esc, closes it.
+
+- Pick up to three calibers in the list, or click a point. They are remembered for the next time.
+- Point at a round, on the chart or in the table, to see all its statistics. Click a column to sort by it.
+- The armor classes follow the usual rule of thumb: 10 points of penetration per class. The outcome of a shot also depends on the durability of the armor.
+- For buckshot, the damage is the damage of one pellet ("8 × 39").
+
+Unlike the cards, this window takes the mouse and the keyboard while you use it. It can be moved by its title bar, and its size is in the settings.
+
 ### Card or fixed panel
 
 <p align="center"><img src="docs/img/settings-display.png" alt="Display tab of the settings, fixed panel mode" width="760"></p>
@@ -65,7 +78,7 @@ Every change applies at once, without a restart. The preview shows the card at i
 | Tab | Content |
 |---|---|
 | Scan | quick read, automatic scan (sources, delay, icons, loading bar, inspect windows), shortcuts |
-| Display | card or panel, side, gap, duration, when the card goes, panel position, screenshots |
+| Display | card or panel, side, gap, duration, when the card goes, panel position, ammo chart size, screenshots |
 | Look | size, opacity, font, spacing |
 | Content | rows shown, flea or trader threshold, flea fee |
 | General | PvP or PvE, languages, price refresh, updates |
@@ -94,9 +107,10 @@ Requirements: Windows 10 (version 2004 or later) or Windows 11, 64-bit. Text rec
 | Hovered item (tooltip) | F4 |
 | Inspect window | Shift+F4 |
 | Switch PvP / PvE | Ctrl+Alt+P |
+| Open or close the ammo chart | F5 |
 | Open the settings | double-click on the ₽ icon |
 
-Shortcuts only work while the game is in the foreground. A right click on the ₽ icon gives the mode, the automatic scan, the panel, the settings, the price refresh and the logs.
+Shortcuts only work while the game is in the foreground. A right click on the ₽ icon gives the mode, the automatic scan, the panel, the ammo chart, the settings, the price refresh and the logs.
 
 ## Troubleshooting
 
@@ -126,7 +140,7 @@ The app looks for a new version at start, then every 12 h. An available update s
 | Memory in game | about 45 MB of private memory |
 | Reading an item | about 20 ms, capture included |
 
-The overlay is drawn natively (Direct2D), without an embedded browser. The settings window runs in a separate process, closed with it.
+The overlay is drawn natively (Direct2D), without an embedded browser. The settings window and the ammo chart each run in a separate process, closed with them.
 
 ## Files
 
@@ -136,6 +150,7 @@ The overlay is drawn natively (Direct2D), without an embedded browser. The setti
 ```sh
 rublens --check      # diagnostics without any window: game, language, data, shortcuts
 rublens --settings   # settings window
+rublens --ammo       # ammo chart
 rublens --console    # log in the console too
 ```
 
