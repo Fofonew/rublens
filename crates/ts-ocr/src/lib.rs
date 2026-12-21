@@ -11,7 +11,7 @@ pub mod prepare;
 #[cfg(windows)]
 mod winocr;
 
-pub use prepare::{Prepare, prepare, stretch_levels};
+pub use prepare::{Prepare, prepare, repeat_across, stretch_levels};
 #[cfg(windows)]
 pub use winocr::WinOcr;
 

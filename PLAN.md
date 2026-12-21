@@ -489,6 +489,28 @@ The icon name often hid the problem: on an item lying flat, the tooltip covers t
 
 Measured on the 220 captures of a real session (`ts-bench scan`): 141 sure reads before, 160 after, no sure read changed item.
 
+## Prices on the items (2026-12-21)
+
+A shortcut (F6) labels every item on screen with the best place to sell it and the price there.
+
+| Option | Pros | Cons | Verdict |
+|---|---|---|---|
+| Recognize every icon | Works without a name | About 5,000 references to compare per cell, twins, items with attachments | ❌ |
+| Read the names in the main loop | No new thread | 200 to 300 ms per screen: the hover scan and the shortcuts would wait | ❌ |
+| **Read the names on a separate thread, icons for the twins only** | Same reads as the hover scan, nothing waits | One more OCR engine while the labels are shown | ✅ |
+
+**Finding the items.** `find_item_cells` runs the cell detector on points half a cell apart, on up to four threads. Of two overlapping frames the smaller one is the item.
+
+**Following the screen.** While the labels are shown, the game is captured every `stash.refresh_ms` (300 ms). If all the names are where they were, nothing else happens. The whole screen is read again when one changed, and every 1.5 s in case an item came into an empty slot. A name already read is recognized by its pixels and is not read again. Items under the tooltip or the cursor keep their label.
+
+**Doubts.** Many items share a short name. The icon rules out those that look different; the others are "twins". A price is shown only if all the twins sell at the same kind of place for about the same price (25 %). Otherwise the label says to hover. A wrong price is worse than none.
+
+**Captures.** GDI captures do contain layered windows (seen on our own captures), so the label window is always excluded from them, whatever `overlay.hide_from_captures` says. Otherwise each read would see the labels of the previous one.
+
+**Names of two letters.** Windows OCR finds no text in "EC" alone, at any size. Repeated four times on one line, it is read. This last try only runs on names that gave nothing.
+
+Measured on 3440×1440 captures: 70 items in about 190 ms the first time, 60 ms once the names are known, 4 ms for a look with no change (plus the capture itself). The 252 captures of the hover scan give the same reads as before.
+
 ---
 
 Sources: [RatScanner](https://github.com/RatScanner/RatScanner) · [RatEye](https://github.com/RatScanner/RatEye) · [tarkov.dev schema](https://github.com/the-hideout/tarkov-api) · [Patch 1.3.5.0, GameLeap](https://www.gameleap.com/articles/escape-from-tarkov-1-3-5-0-patch-notes-all-changes) · [Patch 1.3.5.0, patched.gg](https://patched.gg/games/escape-from-tarkov/patch-1350) · [Tauri v2 for an overlay (DEV)](https://dev.to/manasightgg/why-i-chose-tauri-v2-for-a-desktop-overlay-in-2026-597h) · [Tarkov Bazaar](https://www.overwolf.com/app/chaisoft-tarkov_bazaar)

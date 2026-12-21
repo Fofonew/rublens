@@ -117,9 +117,29 @@ pub fn stretch_levels(img: &mut Frame) {
     }
 }
 
+/// The image `times` times side by side. Windows OCR finds no text at all in a
+/// two-letter word on its own ("EC"), but reads a line of them.
+pub fn repeat_across(image: &Frame, times: u32) -> Frame {
+    let row = image.width as usize * 4;
+    let bgra = image.bgra.chunks_exact(row.max(1)).flat_map(|line| line.repeat(times as usize)).collect();
+    Frame { width: image.width * times, height: image.height, origin: image.origin, bgra }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn copies_are_side_by_side() {
+        // 2×2, value = pixel index.
+        let bgra = (0..4u8).flat_map(|i| [i, i, i, 255]).collect();
+        let f = Frame { width: 2, height: 2, origin: ts_platform::Point::new(0, 0), bgra };
+        let r = repeat_across(&f, 3);
+        assert_eq!((r.width, r.height), (6, 2));
+        let row = |y: u32| (0..6).map(|x| r.rgb(x, y)[0]).collect::<Vec<_>>();
+        assert_eq!(row(0), [0, 1, 0, 1, 0, 1]);
+        assert_eq!(row(1), [2, 3, 2, 3, 2, 3]);
+    }
 
     #[test]
     fn stretching_turns_a_hover_highlight_white() {

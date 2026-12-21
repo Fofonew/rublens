@@ -89,6 +89,7 @@ enum Slot {
     ToggleMode,
     ToggleAuto,
     ToggleAmmo,
+    ToggleStash,
 }
 
 struct SettingsApp {
@@ -227,6 +228,7 @@ impl SettingsApp {
                 Slot::ToggleMode => s.toggle_game_mode = Some(hk),
                 Slot::ToggleAuto => s.auto.toggle = Some(hk),
                 Slot::ToggleAmmo => self.edit.ammo.toggle = Some(hk),
+                Slot::ToggleStash => self.edit.stash.toggle = Some(hk),
             }
             self.capture = None;
             self.capture_error = None;
@@ -335,6 +337,15 @@ impl SettingsApp {
                 }
             });
             ui.end_row();
+            ui.label(self.t("stash_prices")).on_hover_text(self.t("stash_prices_hint"));
+            ui.horizontal(|ui| {
+                let hk = self.edit.stash.toggle;
+                self.hotkey_button(ui, Slot::ToggleStash, hk);
+                if hk.is_some() && ui.small_button("×").on_hover_text(self.t("no_shortcut")).clicked() {
+                    self.edit.stash.toggle = None;
+                }
+            });
+            ui.end_row();
         });
         if let Some(e) = &self.capture_error {
             ui.colored_label(Color32::from_rgb(0xE2, 0x7C, 0x6C), e);
@@ -420,6 +431,15 @@ impl SettingsApp {
             let mut pct = (self.edit.ammo.size * 100.0).round() as u32;
             if ui.add(egui::Slider::new(&mut pct, 40..=100).suffix(" %")).on_hover_text(self.t("ammo_size_hint")).changed() {
                 self.edit.ammo.size = pct as f32 / 100.0;
+            }
+            ui.end_row();
+        });
+        section(ui, self.t("stash_prices"));
+        egui::Grid::new("stash").num_columns(2).spacing([18.0, 8.0]).show(ui, |ui| {
+            ui.label(self.t("stash_size"));
+            let mut pct = (self.edit.stash.size * 100.0).round() as u32;
+            if ui.add(egui::Slider::new(&mut pct, 70..=160).suffix(" %")).changed() {
+                self.edit.stash.size = pct as f32 / 100.0;
             }
             ui.end_row();
         });

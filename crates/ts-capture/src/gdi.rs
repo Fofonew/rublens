@@ -1,9 +1,9 @@
 //! GDI capture (`BitBlt` from the screen).
 //!
 //! Simple and stateless. Works with the game in borderless windowed mode (the
-//! desktop is then composed by DWM). Without `CAPTUREBLT`, layered windows are
-//! left out of the capture, so our own overlay never shows up in the analysed
-//! images.
+//! desktop is then composed by DWM). Layered windows are part of what DWM
+//! composes: the overlay stays out of the images only because its windows are
+//! excluded from captures (`WDA_EXCLUDEFROMCAPTURE`).
 
 use crate::{CaptureError, Frame, ScreenCapturer, clamp_region};
 use ts_platform::{Point, Rect};

@@ -7,6 +7,7 @@
 
 use crate::cards::{self, Failure, PriceInput, ReadyInput};
 use crate::labels::{self, Labels};
+use crate::stash::{Engine, Job, Outcome, StashItem, StashReader, compare_icons};
 use crate::update::{self, UpdateWorker};
 use anyhow::{Context, Result};
 use crossbeam_channel::{Receiver, never, select, tick};
@@ -18,8 +19,8 @@ use std::time::{Duration, Instant, SystemTime};
 use ts_capture::{GdiCapturer, ScreenCapturer};
 use ts_config::{AppPaths, ConfigStore, DisplayMode, Hotkey, Settings};
 use ts_core::pricing::summarize;
-use ts_core::{GameMode, Locale};
-use ts_data::{CatalogStore, DataConfig, DataService, IconConfig, IconLookup, IconStore};
+use ts_core::{Catalog, GameMode, Locale, SellRules};
+use ts_data::{CatalogStore, DataConfig, DataService, IconConfig, IconStore};
 use ts_input::{HotkeyEvent, HotkeyListener};
 use ts_ocr::WinOcr;
 use ts_overlay::{Card, Overlay, OverlayEvent, PanelRequest, ShowRequest, Style, TrayEntry, TrayMenu, external};
@@ -38,6 +39,7 @@ enum Action {
     ToggleMode,
     ToggleAuto,
     ToggleAmmo,
+    ToggleStash,
 }
 
 /// Tray icon menu identifiers.
@@ -91,11 +93,13 @@ struct App {
     capturer: GdiCapturer,
     policy: MatchPolicy,
     /// Reference icons, to settle doubtful icon-name reads.
-    icons: Option<IconStore>,
+    icons: Option<Arc<IconStore>>,
     overlay: Overlay,
     hotkeys: Hotkeys,
     auto: Option<AutoScan>,
     panel: PanelView,
+    /// Prices on every item on screen, while they are shown.
+    stash: Option<StashView>,
     /// Ammo chart opened by the application.
     ammo: Option<Child>,
     game: Option<GameWindow>,
@@ -210,6 +214,19 @@ struct PanelView {
     preview_until: Option<Instant>,
 }
 
+/// Without any item for this long, the item prices are turned off.
+const STASH_CLOSED: Duration = Duration::from_secs(1);
+
+/// Prices shown on the items (stash, containers).
+struct StashView {
+    reader: StashReader,
+    ticker: Receiver<Instant>,
+    /// Some prices were shown since the key was pressed.
+    found: bool,
+    /// No item on screen since then.
+    empty_since: Option<Instant>,
+}
+
 pub fn run(paths: AppPaths, just_updated: bool) -> Result<()> {
     let (store, _) = ConfigStore::open(&paths.config_file).context("reading the configuration")?;
     let store = Arc::new(store);
@@ -238,6 +255,7 @@ pub fn run(paths: AppPaths, just_updated: bool) -> Result<()> {
         hotkeys: Hotkeys::new(bindings(&settings)),
         auto: settings.scan.auto.enabled.then(|| AutoScan::new(&settings)),
         panel: PanelView::default(),
+        stash: None,
         ammo: None,
         config_mtime: mtime(&paths.config_file),
         paths,
@@ -280,6 +298,8 @@ pub fn run(paths: AppPaths, just_updated: bool) -> Result<()> {
     app.on_tick();
     loop {
         let hotkey_events = app.hotkeys.receiver();
+        let stash_ticks = app.stash.as_ref().map_or_else(never, |v| v.ticker.clone());
+        let stash_outcomes = app.stash.as_ref().map_or_else(never, |v| v.reader.outcomes().clone());
         let auto_ticks = app.auto.as_ref().map_or_else(never, |a| a.ticker.clone());
         select! {
             recv(hotkey_events) -> ev => match ev {
@@ -288,6 +308,11 @@ pub fn run(paths: AppPaths, just_updated: bool) -> Result<()> {
                 Err(_) => app.hotkeys.reset(),
             },
             recv(auto_ticks) -> _ => app.on_auto_tick(),
+            recv(stash_ticks) -> _ => app.on_stash_tick(),
+            recv(stash_outcomes) -> outcome => match outcome {
+                Ok(outcome) => app.on_stash_read(outcome),
+                Err(_) => app.hide_stash(),
+            },
             recv(overlay_events) -> ev => match ev {
                 Ok(OverlayEvent::Menu(menu::QUIT)) | Err(_) => break,
                 Ok(ev) => app.on_overlay(ev),
@@ -470,6 +495,7 @@ impl App {
             Action::ToggleMode => self.set_mode(self.settings.general.game_mode.toggled()),
             Action::ToggleAuto => self.update_settings(|s| s.scan.auto.enabled = !s.scan.auto.enabled),
             Action::ToggleAmmo => self.toggle_ammo(),
+            Action::ToggleStash => self.toggle_stash(),
         }
     }
 
@@ -872,22 +898,7 @@ impl App {
             return (None, false);
         };
         let catalog = self.catalogs.catalog();
-        let mut pending = false;
-        let scores: Vec<(usize, Option<f32>)> = doubt
-            .candidates
-            .iter()
-            .map(|&i| {
-                let score = match catalog.item(i).map(|it| store.get(&it.id)) {
-                    Some(IconLookup::Ready(img)) => sample.similarity(&img),
-                    Some(IconLookup::Pending) => {
-                        pending = true;
-                        None
-                    }
-                    Some(IconLookup::Missing) | None => None,
-                };
-                (i, score)
-            })
-            .collect();
+        let (scores, pending) = compare_icons(store, &catalog, sample, &doubt.candidates);
         let settled = resolve_with_icons(ident, &scores, &self.icon_policy());
         if let Some(s) = &settled {
             let name = catalog.item(s.item_index).map(|it| it.display_name()).unwrap_or_default();
@@ -1171,6 +1182,89 @@ impl App {
         }
     }
 
+    /// Shows or hides the prices on the items.
+    fn toggle_stash(&mut self) {
+        if self.stash.is_some() {
+            return self.hide_stash();
+        }
+        let l = self.labels;
+        // Without that level the flea fee is unknown, and so is the best sale.
+        if !self.settings.advice_available() {
+            let card = Card::message(l.stash_needs_level, Some(l.stash_needs_level_hint.to_owned()), ts_overlay::Tone::Error);
+            return self.toast(card, Duration::from_secs(5));
+        }
+        match StashReader::start(self.locale) {
+            Ok(reader) => {
+                let ticker = tick(Duration::from_millis(self.settings.stash.refresh_ms));
+                self.stash = Some(StashView { reader, ticker, found: false, empty_since: None });
+                self.on_stash_tick();
+            }
+            Err(e) => tracing::warn!("item prices unavailable: {e}"),
+        }
+    }
+
+    fn hide_stash(&mut self) {
+        if self.stash.take().is_some() {
+            self.overlay.tags(Vec::new(), 1.0);
+        }
+    }
+
+    /// Asks for a new read. The prices go away with the game or its inventory.
+    fn on_stash_tick(&mut self) {
+        self.refresh_game(Instant::now(), false);
+        let cursor = ts_platform::system::cursor_pos();
+        let game = self.game.as_ref().filter(|g| !g.minimized && ts_platform::game::is_foreground(g.hwnd));
+        let (Some(game), Some(cursor)) = (game, cursor) else { return self.hide_stash() };
+        if cursor_locked(game.client_rect, cursor) {
+            return self.hide_stash();
+        }
+        let job = Job {
+            bounds: game.client_rect,
+            ui_scale: game.ui_scale(),
+            cursor,
+            catalog: self.catalogs.catalog(),
+            icons: self.icons.clone(),
+            policy: self.policy,
+            icon_policy: self.icon_policy(),
+        };
+        if let Some(view) = &self.stash {
+            view.reader.ask(job);
+        }
+    }
+
+    fn on_stash_read(&mut self, outcome: Outcome) {
+        let Some(view) = self.stash.as_mut() else { return };
+        let (items, catalog) = match outcome {
+            Outcome::Unchanged => return,
+            Outcome::Items { items, catalog } => (items, catalog),
+            Outcome::Failed(e) => {
+                tracing::warn!("item prices: {e}");
+                return self.hide_stash();
+            }
+        };
+        if items.is_empty() {
+            if !view.found {
+                self.hide_stash();
+                self.toast(Card::message(self.labels.stash_empty, None, ts_overlay::Tone::Error), Duration::from_secs(3));
+            } else if view.empty_since.get_or_insert_with(Instant::now).elapsed() > STASH_CLOSED {
+                // The inventory was closed.
+                self.hide_stash();
+            } else {
+                // Maybe a single image caught between two screens.
+                self.overlay.tags(Vec::new(), 1.0);
+            }
+            return;
+        }
+        view.empty_since = None;
+        if !view.found {
+            view.found = true;
+            tracing::info!("item prices: {} items", items.len());
+        }
+        let tags = stash_tags(&items, &catalog, &self.settings.sell_rules(), self.labels);
+        let scale = self.game.as_ref().map_or(1.0, |g| g.ui_scale()) * self.settings.stash.size;
+        self.overlay.tags(tags, scale);
+    }
+
     /// Process of the ammo chart, while it is open.
     fn ammo_process(&mut self) -> Option<u32> {
         let child = self.ammo.as_mut()?;
@@ -1239,6 +1333,13 @@ impl App {
 
         if new.scan.icons.enabled != old.scan.icons.enabled || new.data.icons_url != old.data.icons_url {
             self.icons = icon_store(&new, &self.paths);
+        }
+
+        // Prices on the items: started again with the new settings.
+        let sale = |s: &Settings| (s.stash, s.fees, s.sell, s.general.ui_language, s.general.game_mode);
+        if self.stash.is_some() && (sale(&new) != sale(&old) || new.scan.icons != old.scan.icons) {
+            self.hide_stash();
+            self.toggle_stash();
         }
 
         // Auto scan.
@@ -1416,6 +1517,9 @@ fn bindings(s: &Settings) -> Vec<(Action, Hotkey)> {
     if let Some(h) = s.ammo.toggle {
         b.push((Action::ToggleAmmo, h));
     }
+    if let Some(h) = s.stash.toggle {
+        b.push((Action::ToggleStash, h));
+    }
     b
 }
 
@@ -1458,7 +1562,7 @@ fn hover_area(s: &Settings, target: Target, anchor: Rect, cursor: Point, ui_scal
 }
 
 /// Reference icons, when icon comparison is on.
-fn icon_store(s: &Settings, paths: &AppPaths) -> Option<IconStore> {
+fn icon_store(s: &Settings, paths: &AppPaths) -> Option<Arc<IconStore>> {
     s.scan.icons.enabled.then(|| {
         let config = IconConfig {
             base_url: s.data.icons_url.clone(),
@@ -1466,7 +1570,7 @@ fn icon_store(s: &Settings, paths: &AppPaths) -> Option<IconStore> {
             user_agent: ts_data::default_user_agent(),
             timeout: Duration::from_secs(s.data.request_timeout_secs),
         };
-        IconStore::start(&config, |bytes| ts_platform::image::decode(bytes).ok())
+        Arc::new(IconStore::start(&config, |bytes| ts_platform::image::decode(bytes).ok()))
     })
 }
 
@@ -1547,16 +1651,109 @@ pub fn check(paths: &AppPaths) -> Result<()> {
     let s = &settings.scan;
     let opt = |h: Option<Hotkey>| h.map_or_else(|| "none".into(), |h| h.to_string());
     println!(
-        "Shortcuts: scan {}; quick read {}; inspect {}; PvP/PvE {}; auto scan {}; ammo chart {}; only in game: {}",
+        "Shortcuts: scan {}; quick read {}; inspect {}; PvP/PvE {}; auto scan {}; ammo chart {}; item prices {}; only in game: {}",
         s.hover.hotkey,
         if s.quick.enabled { s.quick.hotkey.to_string() } else { "disabled".into() },
         s.inspect.hotkey,
         opt(s.toggle_game_mode),
         opt(s.auto.toggle),
         opt(settings.ammo.toggle),
+        opt(settings.stash.toggle),
         s.hotkeys_only_in_game
     );
     println!("Auto scan: {}; display: {:?}", if s.auto.enabled { "enabled" } else { "disabled" }, settings.overlay.display);
+    Ok(())
+}
+
+/// Labels of the items read on screen.
+fn stash_tags(items: &[StashItem], catalog: &Catalog, rules: &SellRules, labels: &Labels) -> Vec<ts_overlay::Tag> {
+    let price = |i: usize| catalog.item(i).map(|it| summarize(it, catalog, rules));
+    items
+        .iter()
+        .filter_map(|i| {
+            let twins: Vec<_> = i.twins.iter().filter_map(|&t| price(t)).collect();
+            Some(cards::price_tag(i.cell, &price(i.item)?, &twins, labels))
+        })
+        .collect()
+}
+
+/// Off-screen preview of the prices on a full-screen capture of the game, with
+/// the local data.
+pub fn stash_preview(paths: &AppPaths, png: &Path, out: &Path) -> Result<()> {
+    struct Still(ts_capture::Frame);
+    impl ts_capture::ScreenCapturer for Still {
+        fn name(&self) -> &'static str {
+            "image"
+        }
+        fn capture(&mut self, region: Rect) -> Result<ts_capture::Frame, ts_capture::CaptureError> {
+            self.0.crop(region).ok_or(ts_capture::CaptureError::OutsideScreen(region))
+        }
+    }
+
+    let (store, _) = ConfigStore::open(&paths.config_file).context("reading the configuration")?;
+    let settings = store.get();
+    let labels = labels::for_locale(settings.general.ui_language.resolve(ts_platform::system::user_locale()));
+    let data = DataService::start(data_config(&settings, paths, Locale::En));
+    let mut frame = ts_capture::Frame::load_png(png, Point::new(0, 0))?;
+    let ui_scale = ui_scale_for(frame.width, frame.height);
+    let job = Job {
+        bounds: frame.rect(),
+        ui_scale,
+        cursor: Point::new(-1000, -1000),
+        catalog: data.store().catalog(),
+        icons: icon_store(&settings, paths),
+        policy: MatchPolicy::default(),
+        icon_policy: IconPolicy::default(),
+    };
+    let mut engine = Engine::new(Still(frame.clone()), ts_scan::open_ocr(Locale::En)?.engine);
+    let started = Instant::now();
+    let mut items = Vec::new();
+    loop {
+        let read = Instant::now();
+        if let Outcome::Items { items: found, .. } = engine.run(&job) {
+            items = found;
+        }
+        println!(
+            "{} items, {} uncertain, {} ms",
+            items.len(),
+            items.iter().filter(|i| !i.twins.is_empty()).count(),
+            read.elapsed().as_millis()
+        );
+        if !engine.pending() || started.elapsed() > Duration::from_secs(20) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(300));
+    }
+    // What it costs while the prices stay on screen.
+    for (what, wait) in [("look", 0), ("full read, names known", 1600)] {
+        std::thread::sleep(Duration::from_millis(wait));
+        let read = Instant::now();
+        engine.run(&job);
+        println!("{what}: {} ms", read.elapsed().as_millis());
+    }
+    for i in &items {
+        println!(
+            "  {:?}{}",
+            job.catalog.item(i.item).map(|it| it.display_name()).unwrap_or_default(),
+            if !i.twins.is_empty() { " ?" } else { "" }
+        );
+    }
+    let tags = stash_tags(&items, &job.catalog, &settings.sell_rules(), labels);
+    let (w, h, bgra) = ts_overlay::render_tags(&tags, &style(&settings), ui_scale * settings.stash.size)?;
+    if let Some(area) = ts_overlay::tags_area(&tags) {
+        for y in 0..h {
+            for x in 0..w {
+                let from = ((y * w + x) * 4) as usize;
+                let to = (((area.top as u32 + y) * frame.width + area.left as u32 + x) * 4) as usize;
+                let alpha = u32::from(bgra[from + 3]);
+                for c in 0..3 {
+                    let below = u32::from(frame.bgra[to + c]);
+                    frame.bgra[to + c] = (u32::from(bgra[from + c]) + below * (255 - alpha) / 255).min(255) as u8;
+                }
+            }
+        }
+    }
+    frame.save_png(out)?;
     Ok(())
 }
 

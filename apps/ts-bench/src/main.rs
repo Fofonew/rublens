@@ -121,6 +121,14 @@ enum Cmd {
         #[arg(long)]
         prep: Vec<String>,
     },
+    /// Reads every item of a full-screen capture at once, like the stash
+    /// prices, and prints the time each step takes.
+    Stash {
+        png: PathBuf,
+        /// UI scale (otherwise: derived from the image size).
+        #[arg(long)]
+        scale: Option<f32>,
+    },
     /// Generates the embedded snapshot files.
     Snapshot {
         #[arg(long, default_value = "crates/ts-data/snapshot")]
@@ -189,6 +197,7 @@ fn main() -> Result<()> {
         Cmd::Detect { dir } => detect(&dir),
         Cmd::Scan { dir } => scan_replay(&ctx, &dir),
         Cmd::Cells { png, points, scale, dump, icons, prep } => cells(&ctx, &png, &points, scale, dump.as_deref(), icons, &prep),
+        Cmd::Stash { png, scale } => stash(&png, scale),
         Cmd::Probe { secs } => probe(secs),
         Cmd::Ocr { dir, ocr_lang } => ocr_bench(&ctx, &dir, ocr_lang.as_deref()),
     }
@@ -837,6 +846,21 @@ fn cells(
         println!("icons: {settled} doubtful reads settled");
     }
     let _ = ScanKind::Quick;
+    Ok(())
+}
+
+fn stash(png: &std::path::Path, scale: Option<f32>) -> Result<()> {
+    let frame = ts_capture::Frame::load_png(png, ts_platform::Point::new(0, 0))?;
+    let scale = scale.unwrap_or_else(|| ts_platform::game::ui_scale_for(frame.width, frame.height));
+    let theme = ts_vision::UiTheme::default();
+    let t = Instant::now();
+    let cells = ts_vision::find_item_cells(&frame, scale, &theme);
+    println!(
+        "{} items ({} with a name) in {:.0} ms",
+        cells.len(),
+        cells.iter().filter(|c| c.name.is_some()).count(),
+        t.elapsed().as_secs_f64() * 1000.0
+    );
     Ok(())
 }
 

@@ -3,10 +3,11 @@
 
 use crate::labels::Labels;
 use ts_config::OverlayFields;
-use ts_core::format::{group_thousands, money, rub};
+use ts_core::format::{compact, group_thousands, money, rub};
 use ts_core::{AdviceReason, BestSale, Catalog, DataOrigin, GameMode, Item, Locale, PriceSummary, SellRules};
 use ts_data::DataStatus;
-use ts_overlay::{Accent, Card, Row, Tone};
+use ts_overlay::{Accent, Card, Row, Tag, TagKind, Tone};
+use ts_platform::Rect;
 use ts_scan::{Confidence, Identification};
 
 pub struct PriceInput<'a> {
@@ -123,6 +124,40 @@ pub fn price_card(p: &PriceInput) -> Card {
         rows,
         footer: (!footer.is_empty()).then(|| footer.join("\n")),
         tone: if p.ident.confidence == Confidence::High { Tone::Normal } else { Tone::Uncertain },
+    }
+}
+
+/// Twins whose prices are further apart than this get no price.
+const TWIN_SPREAD: f64 = 1.25;
+
+/// Label of an item of the stash: where to sell it, and the price there.
+/// `twins`: other items it may be. With about the same price, the label shows
+/// it as uncertain; otherwise only the tooltip can tell, and the label says so.
+pub fn price_tag(cell: Rect, s: &PriceSummary, twins: &[PriceSummary], l: &Labels) -> Tag {
+    let (kind, place, value) = sale(s, l);
+    if !twins.iter().map(|t| sale(t, l)).all(|(k, _, v)| k == kind && close(v, value)) {
+        return Tag { cell, kind: TagKind::Unknown, place: l.stash_hover.to_owned(), price: "?".to_owned() };
+    }
+    let mut price = value.map_or_else(|| "–".to_owned(), |v| compact(v, if l.decimal_comma { ',' } else { '.' }));
+    if !twins.is_empty() {
+        price.push_str(" ?");
+    }
+    Tag { cell, kind, place, price }
+}
+
+/// Where an item sells best, and its price there.
+fn sale(s: &PriceSummary, l: &Labels) -> (TagKind, String, Option<u64>) {
+    match (s.advice.sell, &s.flea, &s.best_trader) {
+        (BestSale::Flea, Some(f), _) => (TagKind::Flea, l.flea.to_owned(), Some(f.reference)),
+        (BestSale::Trader, _, Some(t)) => (TagKind::Trader, t.trader_name.clone(), Some(t.price_rub)),
+        _ => (TagKind::Worthless, l.no_price.to_owned(), None),
+    }
+}
+
+fn close(a: Option<u64>, b: Option<u64>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => a.max(b) as f64 <= a.min(b) as f64 * TWIN_SPREAD,
+        (a, b) => a == b,
     }
 }
 
@@ -348,6 +383,35 @@ mod tests {
             doubt: None,
             alternatives,
         }
+    }
+
+    #[test]
+    fn stash_labels() {
+        let rules = SellRules::default();
+        let trader_only = |price: u64| Item {
+            last_low_price: None,
+            avg24h_price: None,
+            sell_to_trader: vec![TraderOffer { trader_id: "t".into(), price, currency: "RUB".into(), price_rub: price }],
+            ..item()
+        };
+        let worthless = Item { last_low_price: None, avg24h_price: None, sell_to_trader: vec![], ..item() };
+        let c = catalog(vec![item(), trader_only(46_900), trader_only(52_000), trader_only(90_000), worthless]);
+        let price = |i: usize| ts_core::pricing::summarize(c.item(i).unwrap(), &c, &rules);
+        let fr = for_locale(Locale::Fr);
+        let label = |i: usize, twins: &[usize]| {
+            let twins: Vec<_> = twins.iter().map(|&t| price(t)).collect();
+            let t = price_tag(Rect::new(0, 0, 84, 84), &price(i), &twins, fr);
+            (t.kind, t.place, t.price)
+        };
+        assert_eq!(label(0, &[]), (TagKind::Flea, "Flea".into(), "21,5k".into()));
+        assert_eq!(label(1, &[]), (TagKind::Trader, "Therapist".into(), "46,9k".into()));
+        assert_eq!(label(4, &[]).0, TagKind::Worthless);
+        // A twin at about the same price: shown, as uncertain.
+        assert_eq!(label(1, &[2]), (TagKind::Trader, "Therapist".into(), "46,9k ?".into()));
+        // Twice the price, or another place to sell: no price at all.
+        assert_eq!(label(1, &[2, 3]), (TagKind::Unknown, "Survoler".into(), "?".into()));
+        assert_eq!(label(1, &[0]).0, TagKind::Unknown);
+        assert_eq!(label(1, &[4]).0, TagKind::Unknown);
     }
 
     #[test]

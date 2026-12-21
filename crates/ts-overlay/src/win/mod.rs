@@ -7,7 +7,9 @@
 mod render;
 mod tray;
 
-use crate::{Card, OverlayError, OverlayEvent, PanelRequest, ShowRequest, Style, TrayMenu, panel_fractions, panel_position, place};
+use crate::{
+    Card, OverlayError, OverlayEvent, PanelRequest, ShowRequest, Style, Tag, TrayMenu, panel_fractions, panel_position, place, tags_area,
+};
 use crossbeam_channel::{Receiver, Sender, bounded, unbounded};
 use render::Renderer;
 use std::cell::{Cell, RefCell};
@@ -55,6 +57,8 @@ enum Command {
     /// Loading bar on the item at this rectangle, at this UI scale.
     Progress(Rect, f32),
     ProgressHide,
+    /// Labels on the items, at this UI scale (none: hidden).
+    Tags(Vec<Tag>, f32),
     /// Keeps the overlay out of screen captures (ours included).
     ExcludeFromCapture(bool),
     Quit,
@@ -157,7 +161,13 @@ impl Overlay {
         self.send(Command::ProgressHide);
     }
 
-    /// Hides the card, panel and loading bar from screen captures, so that a
+    /// Shows a price label on each item, in place of the previous ones, until
+    /// the next call. An empty list hides them. The cards stay above.
+    pub fn tags(&self, tags: Vec<Tag>, scale: f32) {
+        self.send(Command::Tags(tags, scale));
+    }
+
+    /// Hides the card, panel, labels and loading bar from screen captures, so that a
     /// read never sees our own card over the game's text. They stay visible
     /// on screen. Screenshots and streams no longer show them either.
     pub fn exclude_from_capture(&self, on: bool) {
@@ -197,6 +207,15 @@ pub fn render_preview(card: &Card, style: &Style, scale: f32) -> Result<(u32, u3
     Ok((w, h, out))
 }
 
+/// Draws labels off screen, over their [`tags_area`]: `(width, height,
+/// premultiplied BGRA)`. For tests and tools: nothing is shown.
+pub fn render_tags(tags: &[Tag], style: &Style, scale: f32) -> Result<(u32, u32, Vec<u8>), OverlayError> {
+    let sys = |e: windows::core::Error| OverlayError::System(e.to_string());
+    let Some(area) = tags_area(tags) else { return Ok((0, 0, Vec::new())) };
+    let surface = Renderer::new().and_then(|mut r| r.render_tags(tags, area, style, scale)).map_err(sys)?;
+    Ok((area.width(), area.height(), surface.pixels().to_vec()))
+}
+
 /// State of the display thread, reachable from the window procedure.
 struct State {
     card: HWND,
@@ -213,6 +232,7 @@ struct State {
     panel_state: PanelState,
     progress: HWND,
     progress_bar: Option<ProgressBar>,
+    tags: HWND,
 }
 
 /// Loading bar on screen.
@@ -249,10 +269,10 @@ fn run(
     events: Sender<OverlayEvent>,
     ready: Sender<Result<isize, String>>,
 ) {
-    let setup = || -> windows::core::Result<(HWND, HWND, HWND, HWND, Renderer)> {
+    let setup = || -> windows::core::Result<(HWND, HWND, HWND, HWND, HWND, Renderer)> {
         unsafe {
             let instance = GetModuleHandleW(None)?.into();
-            for class in [w!("RublensCard"), HOST_CLASS, w!("RublensPanel"), w!("RublensProgress")] {
+            for class in [w!("RublensCard"), HOST_CLASS, w!("RublensPanel"), w!("RublensProgress"), w!("RublensTags")] {
                 let wc = WNDCLASSEXW {
                     cbSize: size_of::<WNDCLASSEXW>() as u32,
                     lpfnWndProc: Some(wndproc),
@@ -311,6 +331,26 @@ fn run(
                 Some(instance),
                 None,
             )?;
+            // Labels on the items: same behaviour as the card.
+            let tags = CreateWindowExW(
+                WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
+                w!("RublensTags"),
+                w!("Rublens (prices)"),
+                WS_POPUP,
+                0,
+                0,
+                1,
+                1,
+                None,
+                None,
+                Some(instance),
+                None,
+            )?;
+            // Always out of the captures: the next read must see the items, not
+            // the labels.
+            if let Err(e) = SetWindowDisplayAffinity(tags, WDA_EXCLUDEFROMCAPTURE) {
+                tracing::warn!("the item prices will show in captures: {e}");
+            }
             // Host of the notification icon: never shown.
             let host = CreateWindowExW(
                 WS_EX_TOOLWINDOW,
@@ -326,10 +366,10 @@ fn run(
                 Some(instance),
                 None,
             )?;
-            Ok((card, panel, progress, host, Renderer::new()?))
+            Ok((card, panel, progress, tags, host, Renderer::new()?))
         }
     };
-    let (card, panel, progress, host, mut renderer) = match setup() {
+    let (card, panel, progress, tags, host, mut renderer) = match setup() {
         Ok(v) => v,
         Err(e) => {
             let _ = ready.send(Err(e.to_string()));
@@ -362,6 +402,7 @@ fn run(
             panel_state: PanelState::default(),
             progress,
             progress_bar: None,
+            tags,
         });
     });
     let _ = ready.send(Ok(host.0 as isize));
@@ -380,6 +421,7 @@ fn run(
                 let _ = DestroyWindow(state.card);
                 let _ = DestroyWindow(state.panel);
                 let _ = DestroyWindow(state.progress);
+                let _ = DestroyWindow(state.tags);
                 let _ = DestroyWindow(host);
             }
         }
@@ -513,6 +555,7 @@ fn drain(st: &mut State) -> bool {
             Command::PanelHide => panel_hide(st),
             Command::Progress(cell, scale) => progress_show(st, cell, scale),
             Command::ProgressHide => progress_hide(st),
+            Command::Tags(tags, scale) => tags_show(st, &tags, scale),
             Command::ExcludeFromCapture(on) => {
                 let affinity = if on { WDA_EXCLUDEFROMCAPTURE } else { WDA_NONE };
                 for hwnd in [st.card, st.panel, st.progress] {
@@ -527,6 +570,7 @@ fn drain(st: &mut State) -> bool {
                 progress_hide(st);
                 hide(st);
                 panel_hide(st);
+                tags_show(st, &[], 1.0);
                 return true;
             }
         }
@@ -573,6 +617,46 @@ fn show(st: &mut State, card: &Card, req: ShowRequest) {
         }
     }
     st.visible = true;
+}
+
+fn tags_show(st: &mut State, tags: &[Tag], scale: f32) {
+    let drawn = tags_area(tags).map(|area| st.renderer.render_tags(tags, area, &st.style, scale).map(|s| (area, s)));
+    let (area, surface) = match drawn {
+        Some(Ok(v)) => v,
+        other => {
+            if let Some(Err(e)) = other {
+                tracing::error!("cannot draw the item prices: {e}");
+            }
+            unsafe {
+                let _ = ShowWindow(st.tags, SW_HIDE);
+            }
+            return;
+        }
+    };
+    let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA as u8 };
+    unsafe {
+        let r = UpdateLayeredWindow(
+            st.tags,
+            None,
+            Some(&POINT { x: area.left, y: area.top }),
+            Some(&SIZE { cx: area.width() as i32, cy: area.height() as i32 }),
+            Some(surface.dc()),
+            Some(&POINT { x: 0, y: 0 }),
+            COLORREF(0),
+            Some(&blend),
+            ULW_ALPHA,
+        );
+        if let Err(e) = r {
+            tracing::error!("cannot show the item prices: {e}");
+            return;
+        }
+        // Topmost, then right below the loading bar, the card and the panel.
+        let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+        let _ = SetWindowPos(st.tags, Some(HWND_TOPMOST), 0, 0, 0, 0, flags | SWP_SHOWWINDOW);
+        for above in [st.progress, st.panel, st.card] {
+            let _ = SetWindowPos(above, Some(HWND_TOPMOST), 0, 0, 0, 0, flags);
+        }
+    }
 }
 
 fn progress_show(st: &mut State, cell: Rect, scale: f32) {

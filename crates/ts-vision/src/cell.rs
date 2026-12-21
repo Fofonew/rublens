@@ -69,6 +69,52 @@ pub fn find_item_cell(frame: &Frame, cursor: Point, scale: f32, theme: &UiTheme)
     Some(ItemCell { rect, cells: (cols, rows), name })
 }
 
+/// Every grid item of an image: a whole stash, a container, a backpack.
+///
+/// The cell detector runs on points half a cell apart. The same item is found
+/// from several points, sometimes with a frame one pixel off, and a point next
+/// to a border can give a frame around several items: of two overlapping
+/// frames, the smaller one is the item.
+pub fn find_item_cells(frame: &Frame, scale: f32, theme: &UiTheme) -> Vec<ItemCell> {
+    let step = ((CELL_PX * scale.max(0.5)) / 2.0) as i32;
+    let rows: Vec<i32> = (step / 2..frame.height as i32).step_by(step as usize).collect();
+    let row = |y: i32| -> Vec<ItemCell> {
+        let mut found: Vec<ItemCell> = Vec::new();
+        for x in (step / 2..frame.width as i32).step_by(step as usize) {
+            // One cell is a whole item: nothing more to find in it.
+            let at = Point::new(x + frame.origin.x, y + frame.origin.y);
+            if found.last().is_some_and(|c| c.cells == (1, 1) && c.rect.contains(at)) {
+                continue;
+            }
+            found.extend(find_item_cell(frame, at, scale, theme));
+        }
+        found
+    };
+    // Rows are independent: a few threads keep the whole screen under the time
+    // of a couple of frames.
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get() / 2).clamp(1, 4);
+    let mut found: Vec<ItemCell> = std::thread::scope(|s| {
+        let workers: Vec<_> = (0..threads)
+            .map(|t| {
+                let rows = &rows;
+                s.spawn(move || rows.iter().skip(t).step_by(threads).flat_map(|&y| row(y)).collect::<Vec<_>>())
+            })
+            .collect();
+        workers.into_iter().flat_map(|w| w.join().unwrap_or_default()).collect()
+    });
+    let area = |r: Rect| u64::from(r.width()) * u64::from(r.height());
+    found.sort_by_key(|c| (area(c.rect), c.rect.top, c.rect.left));
+    let mut kept: Vec<ItemCell> = Vec::new();
+    for c in found {
+        let overlaps = |k: &ItemCell| k.rect.intersect(&c.rect).is_some_and(|i| area(i) * 4 > area(k.rect));
+        if !kept.iter().any(overlaps) {
+            kept.push(c);
+        }
+    }
+    kept.sort_by_key(|c| (c.rect.top, c.rect.left));
+    kept
+}
+
 /// Short name area (local): at the top of the item, the bright text aligned
 /// right. We start from the right edge and walk back over the bright columns
 /// as long as the gaps stay those of a word (letters, spaces).
@@ -242,6 +288,23 @@ mod tests {
         }
         let c = find_item_cell(&f, Point::new(500 + pitch + 50, 300 + pitch + 40), 4.0 / 3.0, &UiTheme::default()).unwrap();
         assert_eq!(c.cells, (2, 1));
+    }
+
+    #[test]
+    fn a_whole_grid_gives_each_item_once() {
+        let pitch = 84;
+        let f = grid(pitch, 5, 4);
+        let cells = find_item_cells(&f, 4.0 / 3.0, &UiTheme::default());
+        // 20 cells, two of them joined in the 2×1 item.
+        assert_eq!(cells.len(), 19);
+        let wide: Vec<_> = cells.iter().filter(|c| c.cells == (2, 1)).collect();
+        assert_eq!(wide.len(), 1);
+        assert!(wide[0].name.is_some());
+        assert!(cells.iter().filter(|c| c.name.is_some()).count() == 1);
+        // No overlap.
+        for (i, a) in cells.iter().enumerate() {
+            assert!(cells[i + 1..].iter().all(|b| a.rect.intersect(&b.rect).is_none()));
+        }
     }
 
     #[test]

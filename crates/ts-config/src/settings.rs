@@ -24,6 +24,7 @@ pub struct Settings {
     pub scan: ScanSettings,
     pub overlay: OverlaySettings,
     pub ammo: AmmoSettings,
+    pub stash: StashSettings,
     pub update: UpdateSettings,
     pub collector: CollectorSettings,
 }
@@ -39,6 +40,7 @@ impl Default for Settings {
             scan: ScanSettings::default(),
             overlay: OverlaySettings::default(),
             ammo: AmmoSettings::default(),
+            stash: StashSettings::default(),
             update: UpdateSettings::default(),
             collector: CollectorSettings::default(),
         }
@@ -230,6 +232,24 @@ pub struct AmmoSettings {
 impl Default for AmmoSettings {
     fn default() -> Self {
         AmmoSettings { toggle: Some(Hotkey::must("F5")), size: 0.7, calibers: Vec::new() }
+    }
+}
+
+/// Prices on every item on screen: where to sell it, and for how much.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct StashSettings {
+    /// Shows and hides the prices.
+    pub toggle: Option<Hotkey>,
+    /// Size of the labels (0.7 to 1.6; 1 fits a one-slot item).
+    pub size: f32,
+    /// Time between two looks at the screen while the prices are shown.
+    pub refresh_ms: u64,
+}
+
+impl Default for StashSettings {
+    fn default() -> Self {
+        StashSettings { toggle: Some(Hotkey::must("F6")), size: 1.0, refresh_ms: 300 }
     }
 }
 
@@ -675,6 +695,9 @@ impl Settings {
             self.ammo.calibers = calibers;
         }
 
+        clamp_f32(&mut self.stash.size, 0.7, 1.6, "stash.size", &mut warnings);
+        clamp_u64(&mut self.stash.refresh_ms, 100, 5000, "stash.refresh_ms", &mut warnings);
+
         let a = &mut self.scan.auto;
         clamp_u64(&mut a.poll_ms, 10, 500, "scan.auto.poll_ms", &mut warnings);
         clamp_u64(&mut a.rest_ms, 0, 5000, "scan.auto.rest_ms", &mut warnings);
@@ -721,6 +744,7 @@ impl Settings {
             ("scan.toggle_game_mode", self.scan.toggle_game_mode),
             ("scan.auto.toggle", self.scan.auto.toggle),
             ("ammo.toggle", self.ammo.toggle),
+            ("stash.toggle", self.stash.toggle),
         ]
         .into_iter()
         .filter_map(|(n, h)| h.map(|h| (n, h)))
@@ -865,6 +889,17 @@ mod tests {
         assert_eq!(s.duplicate_hotkeys().len(), 1);
         s.scan.icon.enabled = false;
         assert!(s.duplicate_hotkeys().is_empty());
+    }
+
+    #[test]
+    fn stash_price_settings_are_bounded() {
+        let mut s: Settings = toml::from_str("[stash]\nsize = 9.0\nrefresh_ms = 1\n").unwrap();
+        assert_eq!(s.stash.toggle.unwrap().to_string(), "F6");
+        assert_eq!(s.validate().len(), 2);
+        assert_eq!((s.stash.size, s.stash.refresh_ms), (1.6, 100));
+        assert!(Settings::default().duplicate_hotkeys().is_empty());
+        s.stash.toggle = s.ammo.toggle;
+        assert_eq!(s.duplicate_hotkeys()[0].1, "stash.toggle");
     }
 
     #[test]

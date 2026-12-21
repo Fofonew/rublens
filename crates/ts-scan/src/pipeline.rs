@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use ts_capture::{CaptureError, Frame, ScreenCapturer};
 use ts_ocr::{OcrError, Prepare, TextRecognizer, clean_text, prepare};
 use ts_platform::{Point, Rect};
-use ts_vision::{InspectWindow, UiTheme, find_inspect_windows, find_item_cell, find_tooltip};
+use ts_vision::{InspectWindow, UiTheme, find_inspect_windows, find_item_cell, find_item_cells, find_tooltip};
 
 /// Interface element that is read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -214,6 +214,29 @@ impl<R: TextRecognizer> Scanner<R> {
         Ok(None)
     }
 
+    /// Locates every grid item of an already captured image. Each result only
+    /// keeps the part of the image it covers.
+    pub fn locate_all(&self, frame: &Frame, ui_scale: f32) -> Vec<Located> {
+        find_item_cells(frame, ui_scale, &self.cfg.theme)
+            .into_iter()
+            .filter_map(|c| {
+                Some(Located {
+                    target: Target::Cell,
+                    frame: frame.crop(c.rect)?,
+                    anchor: c.rect,
+                    text_rect: c.name,
+                    clipped: false,
+                    cells: Some(c.cells),
+                })
+            })
+            .collect()
+    }
+
+    /// Frame of the tooltip in an already captured image, if one is open.
+    pub fn tooltip(&self, frame: &Frame, cursor: Point, ui_scale: f32) -> Option<Rect> {
+        find_tooltip(frame, cursor, ui_scale, &self.cfg.theme).map(|t| t.rect)
+    }
+
     /// Reads the name of a located element.
     pub fn read(&mut self, found: &Located, timings: &mut ScanTimings) -> Result<Reading, ScanError> {
         let text_rect = found.text_rect.ok_or(ScanError::Unreadable)?;
@@ -223,7 +246,10 @@ impl<R: TextRecognizer> Scanner<R> {
             Target::Cell => (self.cfg.cell_prepare, self.cfg.cell_retry),
         };
         let (raw, lines) = match (self.recognize(found, text_rect, opts, timings), retry) {
-            (Err(ScanError::Unreadable), Some(retry)) => self.recognize(found, text_rect, retry, timings)?,
+            (Err(ScanError::Unreadable), Some(retry)) => match self.recognize(found, text_rect, retry, timings) {
+                Err(ScanError::Unreadable) => self.recognize_repeated(found, text_rect, opts, timings)?,
+                second => second?,
+            },
             (first, _) => first?,
         };
         let text = lines.join(" ");
@@ -252,6 +278,28 @@ impl<R: TextRecognizer> Scanner<R> {
             return Err(ScanError::Unreadable);
         }
         Ok((out.text(), lines))
+    }
+
+    /// Last try on a very short name: the engine reads it several times on one
+    /// line, and the word it saw at least twice is kept.
+    fn recognize_repeated(
+        &mut self,
+        found: &Located,
+        text_rect: Rect,
+        opts: Prepare,
+        timings: &mut ScanTimings,
+    ) -> Result<(String, Vec<String>), ScanError> {
+        // The copies must be about a space apart, or they are taken for columns.
+        let mut image = prepare(&found.frame, text_rect, Prepare { padding: 2, ..opts }).ok_or(ScanError::Unreadable)?;
+        if self.cfg.cell_stretch {
+            ts_ocr::stretch_levels(&mut image);
+        }
+        let t = Instant::now();
+        let out = self.ocr.recognize(&ts_ocr::repeat_across(&image, REPEATS));
+        timings.ocr += t.elapsed();
+        let raw = out?.text();
+        let word = repeated_word(&clean_text(&raw)).ok_or(ScanError::Unreadable)?;
+        Ok((raw, vec![word]))
     }
 
     /// Looks for `target` in an already captured image and reads its text.
@@ -310,6 +358,17 @@ impl<R: TextRecognizer> Scanner<R> {
             Target::Cell => vec![g.cell, g.cell_wide],
         }
     }
+}
+
+/// Copies of a very short name on one line.
+const REPEATS: u32 = 4;
+
+/// Word of two letters or digits at least, present twice or more.
+fn repeated_word(text: &str) -> Option<String> {
+    let words: Vec<&str> = text.split_whitespace().collect();
+    let count = |w: &str| words.iter().filter(|o| **o == w).count();
+    let best = words.iter().filter(|w| w.chars().filter(|c| c.is_alphanumeric()).count() >= 2).max_by_key(|w| count(w))?;
+    (count(best) >= 2).then(|| (*best).to_owned())
 }
 
 fn covers(outer: Rect, inner: Rect) -> bool {
@@ -408,6 +467,16 @@ mod tests {
             close_button: Some(Rect::new(right - 25, top + 3, right - 4, top + 24)),
             title_text: Rect::new(left + 35, top, right - 30, top + 27),
         }
+    }
+
+    #[test]
+    fn a_word_read_several_times_is_kept_once() {
+        assert_eq!(repeated_word("EC EC EC EC").as_deref(), Some("EC"));
+        assert_eq!(repeated_word("EC . .EC EC").as_deref(), Some("EC"));
+        // Seen once, or a stray mark: not a name.
+        assert_eq!(repeated_word("EC"), None);
+        assert_eq!(repeated_word(". . . ."), None);
+        assert_eq!(repeated_word(""), None);
     }
 
     #[test]

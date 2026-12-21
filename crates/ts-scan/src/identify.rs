@@ -279,8 +279,12 @@ const FOLDED_WEIGHT: f32 = 0.96;
 /// Normalized text with look-alike characters merged. A stroke read as a
 /// punctuation mark is an "l" or an "i" ("T-P\\ug" → "T-Plug"): it is put back
 /// before the normalization drops it.
+///
+/// Quotes stuck to a name are read as letters, and a wide "U" as two strokes:
+/// "UBEY" with its quotes comes out as l'IJBEY'l.
 fn folded(s: &str) -> String {
-    fold_digits(&normalize(&s.replace(['|', '!', '\\'], "l")))
+    let s = s.replace("l'", " ").replace("'l", " ").replace(['|', '!', '\\'], "l");
+    fold_digits(&normalize(&s).replace("ij", "u"))
 }
 
 /// Maps the characters that the OCR confuses in the game font to a single
@@ -431,6 +435,15 @@ mod tests {
         // The character that tells them apart was misread: still doubtful.
         assert_eq!(sure_name(&c, &["KMZ 1P?9 3-10x riflescope"]), None);
         assert_eq!(sure_name(&c, &["KMZ 1P89 3-10x riflescope"]), None);
+    }
+
+    #[test]
+    fn quotes_read_as_letters() {
+        let mask = |id: &str, short: &str| Item { short_name: short.into(), ..item(id, &format!("Welding mask {short}")) };
+        let items = vec![mask("ubey", "\"UBEY\""), mask("zabey", "\"ZABEY\"")];
+        let c = Catalog::new(GameMode::Regular, Locale::En, DataOrigin::Network, 0, items, vec![], FleaMarket::default());
+        let id = identify_short(&c, "l'IJBEY'l", Some((1, 1)), &MatchPolicy::default()).unwrap();
+        assert_eq!((c.item(id.item_index).unwrap().id.as_str(), id.confidence), ("ubey", Confidence::High));
     }
 
     #[test]

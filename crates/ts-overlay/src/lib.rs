@@ -10,14 +10,16 @@ pub mod card;
 pub mod place;
 pub mod progress;
 pub mod style;
+pub mod tag;
 #[cfg(windows)]
 mod win;
 
 pub use card::{Accent, Card, Row, Tone};
 pub use place::{Side, panel_fractions, panel_position, place};
 pub use style::{Color, Density, Palette, Style};
+pub use tag::{Tag, TagKind, tags_area};
 #[cfg(windows)]
-pub use win::{Overlay, app_icon, notify_running, render_preview, running_pid};
+pub use win::{Overlay, app_icon, notify_running, render_preview, render_tags, running_pid};
 
 use std::time::Duration;
 use ts_platform::{Point, Rect};

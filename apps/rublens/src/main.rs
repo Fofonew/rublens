@@ -18,6 +18,7 @@ mod labels;
 mod logging;
 mod settings_ui;
 mod snapshot;
+mod stash;
 mod ui_kit;
 mod update;
 
@@ -54,6 +55,10 @@ struct Cli {
     /// Internal use: started by the installer at the end of an update.
     #[arg(long, hide = true)]
     updated: bool,
+    /// Internal use: draws the item prices on a full-screen capture IN.png of
+    /// the game into OUT.png, without showing anything.
+    #[arg(long, num_args = 2, value_names = ["IN", "OUT"], hide = true)]
+    stash_preview: Option<Vec<std::path::PathBuf>>,
     /// Internal use: generates the README images into FOLDER, without showing
     /// anything.
     #[arg(long, value_name = "FOLDER", hide = true)]
@@ -107,6 +112,15 @@ fn main() -> ExitCode {
         };
     }
 
+    if let Some(files) = &cli.stash_preview {
+        return match app::stash_preview(&paths, &files[0], &files[1]) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("{e:#}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     if let Some(dir) = &cli.readme_images {
         let run = || -> anyhow::Result<()> {
             std::fs::create_dir_all(dir)?;

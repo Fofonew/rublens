@@ -1,13 +1,14 @@
 //! Drawing of the card with Direct2D/DirectWrite into a 32-bit DIB
 //! (premultiplied alpha), ready for `UpdateLayeredWindow`.
 
-use crate::{Accent, Card, Color, Style, Tone};
+use crate::{Accent, Card, Color, Style, Tag, Tone};
+use ts_platform::Rect;
 use windows::Win32::Foundation::{D2DERR_RECREATE_TARGET, RECT};
 use windows::Win32::Graphics::Direct2D::Common::{D2D_RECT_F, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_PIXEL_FORMAT};
 use windows::Win32::Graphics::Direct2D::{
-    D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_FEATURE_LEVEL_DEFAULT, D2D1_RENDER_TARGET_PROPERTIES,
-    D2D1_RENDER_TARGET_TYPE_SOFTWARE, D2D1_RENDER_TARGET_USAGE_NONE, D2D1_ROUNDED_RECT, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE,
-    D2D1CreateFactory, ID2D1DCRenderTarget, ID2D1Factory, ID2D1SolidColorBrush,
+    D2D1_ANTIALIAS_MODE_ALIASED, D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_FEATURE_LEVEL_DEFAULT,
+    D2D1_RENDER_TARGET_PROPERTIES, D2D1_RENDER_TARGET_TYPE_SOFTWARE, D2D1_RENDER_TARGET_USAGE_NONE, D2D1_ROUNDED_RECT,
+    D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE, D2D1CreateFactory, ID2D1DCRenderTarget, ID2D1Factory, ID2D1SolidColorBrush,
 };
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT, DWRITE_FONT_WEIGHT_NORMAL,
@@ -148,6 +149,68 @@ impl Renderer {
         }
         let surface = self.surface.as_ref().expect("surface created above");
         Ok((surface, w, h))
+    }
+
+    /// Draws the labels of the items over `area` (desktop pixels), on a surface
+    /// of its own: it covers most of the screen and must not stay in memory.
+    pub(crate) fn render_tags(&mut self, tags: &[Tag], area: Rect, style: &Style, scale: f32) -> Result<Surface> {
+        let k = scale.clamp(0.5, 4.0);
+        let surface = Surface::new(area.width(), area.height())?;
+        let make = |size: f32, weight: DWRITE_FONT_WEIGHT| unsafe {
+            self.dwrite.CreateTextFormat(
+                &HSTRING::from(style.font_family.as_str()),
+                None,
+                weight,
+                DWRITE_FONT_STYLE_NORMAL,
+                DWRITE_FONT_STRETCH_NORMAL,
+                size * k,
+                &HSTRING::from(""),
+            )
+        };
+        let (place_font, price_font) = (make(9.0, DWRITE_FONT_WEIGHT_NORMAL)?, make(11.5, DWRITE_FONT_WEIGHT_SEMI_BOLD)?);
+        let texts = tags
+            .iter()
+            .map(|t| {
+                Ok((
+                    measure(&self.dwrite, &t.place, &place_font, 400.0 * k, false)?,
+                    measure(&self.dwrite, &t.price, &price_font, 400.0 * k, false)?,
+                ))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let target = self.target()?;
+        let p = &style.palette;
+        unsafe {
+            target.BindDC(surface.dc(), &RECT { left: 0, top: 0, right: area.width() as i32, bottom: area.height() as i32 })?;
+            target.BeginDraw();
+            target.SetTransform(&Matrix3x2::identity());
+            target.Clear(Some(&color(Color::hex(0).with_alpha(0.0))));
+            let brush = target.CreateSolidColorBrush(&color(p.background), None)?;
+            let (pad, stripe) = ((3.0 * k).round(), (2.0 * k).round());
+            for (tag, (place, price)) in tags.iter().zip(&texts) {
+                let (left, bottom) = ((tag.cell.left - area.left) as f32 + 1.0, (tag.cell.bottom - area.top) as f32 - 1.0);
+                // The two lines are close together: the item stays visible.
+                let price_y = place.height - 1.5 * k;
+                let height = (price_y + price.height).ceil();
+                let width = (stripe + pad * 2.0 + place.width.max(price.width)).min(tag.cell.width() as f32 - 2.0);
+                let frame = rect_f(left, bottom - height, left + width, bottom);
+                target.PushAxisAlignedClip(&frame, D2D1_ANTIALIAS_MODE_ALIASED);
+                brush.SetColor(&color(p.background.with_alpha(0.88)));
+                target.FillRectangle(&frame, &brush);
+                brush.SetColor(&color(tag.kind.color(p)));
+                target.FillRectangle(&rect_f(left, bottom - height, left + stripe, bottom), &brush);
+                let x = left + stripe + pad;
+                target.DrawTextLayout(Vector2::new(x, bottom - height), &place.layout, &brush, D2D1_DRAW_TEXT_OPTIONS_NONE);
+                brush.SetColor(&color(p.title));
+                target.DrawTextLayout(Vector2::new(x, bottom - height + price_y), &price.layout, &brush, D2D1_DRAW_TEXT_OPTIONS_NONE);
+                target.PopAxisAlignedClip();
+            }
+            if let Err(e) = target.EndDraw(None, None) {
+                // Lost target: created again next time.
+                self.target = None;
+                return Err(e);
+            }
+        }
+        Ok(surface)
     }
 
     /// Application icon (gold rounded square, rouble sign), as premultiplied

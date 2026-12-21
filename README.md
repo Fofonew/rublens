@@ -44,6 +44,17 @@ The advice stays off until you set your Intelligence Center level, since the fee
 
 On expensive items the fee can reverse the decision. In the right-hand card above, the LEDX lists higher on the flea than Therapist pays, but brings less once the fee is paid, so the card advises Therapist.
 
+### Prices on the items
+
+<p align="center"><img src="docs/img/stash.png" alt="A container with a label on every item: flea or trader, and the price" width="820"></p>
+
+F6 shows on every item of the stash, a container or a backpack where to sell it and for how much. F6 again hides the labels, and so does closing the inventory.
+
+- Gold: the flea pays better, with the flea price. Green: the trader to go to, and what they pay. The rules are those of the flea or trader advice, so your Intelligence Center level must be set.
+- The price is for one item, not for the stack.
+- "Hover": several items share this name and look alike, at different prices. The tooltip tells them apart.
+- A price followed by "?": the item has a twin, at about the same price.
+
 ### Ammo chart
 
 <p align="center"><img src="docs/img/ammo.png" alt="Ammo chart: damage and penetration of three calibers, with their table" width="820"></p>
@@ -78,7 +89,7 @@ Every change applies at once, without a restart. The preview shows the card at i
 | Tab | Content |
 |---|---|
 | Scan | quick read, automatic scan (sources, delay, icons, loading bar, inspect windows), shortcuts |
-| Display | card or panel, side, gap, duration, when the card goes, panel position, ammo chart size, screenshots |
+| Display | card or panel, side, gap, duration, when the card goes, panel position, ammo chart size, size of the labels on the items, screenshots |
 | Look | size, opacity, font, spacing |
 | Content | rows shown, flea or trader threshold, flea fee |
 | General | PvP or PvE, languages, price refresh, updates |
@@ -110,6 +121,7 @@ Requirements: Windows 10 (version 2004 or later) or Windows 11, 64-bit. Text rec
 | Inspect window | Shift+F4 |
 | Switch PvP / PvE | Ctrl+Alt+P |
 | Open or close the ammo chart | F5 |
+| Show or hide the prices on the items | F6 |
 | Open the settings | double-click on the ₽ icon, or start Rublens again |
 
 Shortcuts only work while the game is in the foreground. A right click on the ₽ icon gives the mode, the automatic scan, the panel, the ammo chart, the settings, the price refresh and the logs.

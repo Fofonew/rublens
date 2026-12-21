@@ -18,7 +18,7 @@ pub mod signature;
 pub mod theme;
 pub mod tooltip;
 
-pub use cell::{ItemCell, find_item_cell};
+pub use cell::{ItemCell, find_item_cell, find_item_cells};
 pub use icon::{ICON_CELL_PX, IconSample};
 pub use inspect::{InspectWindow, find_inspect_windows};
 pub use signature::signature;
