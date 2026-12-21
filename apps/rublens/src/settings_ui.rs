@@ -925,18 +925,14 @@ pub fn readme_shots(dir: &std::path::Path) -> Result<()> {
     shots(dir, Some(3), Locale::En, "")
 }
 
-/// Renders the scan, display and content tabs into `dir`, offscreen.
+/// Renders the scan and display tabs into `dir`, offscreen.
 fn shots(dir: &std::path::Path, intel_center_level: Option<u8>, ui: Locale, prefix: &str) -> Result<()> {
     shots_of(
         dir,
         intel_center_level,
         ui,
         prefix,
-        &[
-            (Tab::Scan, DisplayMode::Card, "settings-scan.png"),
-            (Tab::Display, DisplayMode::Panel, "settings-display.png"),
-            (Tab::Content, DisplayMode::Card, "settings-content.png"),
-        ],
+        &[(Tab::Scan, DisplayMode::Card, "settings-scan.png"), (Tab::Display, DisplayMode::Panel, "settings-display.png")],
     )
 }
 
@@ -956,8 +952,10 @@ fn shots_of(
     app.edit.fees.intel_center_level = intel_center_level;
     app.edit.fees.hideout_management_level = 20;
     app.edit.scan.auto.enabled = true;
-    // Fixed reference screen: the images do not depend on the machine.
-    app.game_size = (2560, 1440);
+    // Fixed reference screen: the images do not depend on the machine, and stay
+    // sharp on a high-density screen.
+    app.game_size = (3840, 2160);
+    app.game_scale = 2.0;
     let ctx = egui::Context::default();
     ctx.set_visuals(visuals());
     ctx.set_fonts(fonts());
@@ -970,7 +968,7 @@ fn shots_of(
         app.saved = app.edit.clone();
         app.changed_at = None;
         app.status = None;
-        let canvas = snap.render((1325, 950), 1.25, visuals().panel_fill, |ui| app.draw(ui));
+        let canvas = snap.render((2120, 1520), 2.0, visuals().panel_fill, |ui| app.draw(ui));
         let frame =
             ts_capture::Frame { width: canvas.width, height: canvas.height, origin: ts_platform::Point::new(0, 0), bgra: canvas.to_bgra() };
         frame.save_png(&dir.join(format!("{prefix}{file}")))?;

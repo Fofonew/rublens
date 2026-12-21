@@ -721,12 +721,14 @@ pub fn readme_shot(paths: &AppPaths, dir: &std::path::Path) -> Result<()> {
     let catalog = local_catalog(&settings, paths)?;
     let calibers = ["Caliber556x45NATO", "Caliber545x39", "Caliber762x39"].map(str::to_owned);
     let mut app = AmmoApp::new(&catalog, Locale::En, settings.ammo.toggle, &calibers, None);
+    // A round pointed at, with its statistics.
+    app.hovered = app.rounds.iter().position(|r| r.short_name == "M855A1");
     shot(&mut app, &dir.join("ammo.png"))
 }
 
 /// Renders the window into an image, without showing it.
 fn shot(app: &mut AmmoApp, file: &std::path::Path) -> Result<()> {
-    const SCALE: f32 = 1.4;
+    const SCALE: f32 = 2.0;
     let ctx = egui::Context::default();
     ctx.set_visuals(visuals());
     ctx.set_fonts(fonts());

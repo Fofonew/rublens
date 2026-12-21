@@ -59,6 +59,10 @@ struct Cli {
     /// the game into OUT.png, without showing anything.
     #[arg(long, num_args = 2, value_names = ["IN", "OUT"], hide = true)]
     stash_preview: Option<Vec<std::path::PathBuf>>,
+    /// Internal use: draws the card shown for the cursor at X Y on a full-screen
+    /// capture IN.png of the game into OUT.png, without showing anything.
+    #[arg(long, num_args = 4, value_names = ["IN", "X", "Y", "OUT"], hide = true)]
+    scene_preview: Option<Vec<String>>,
     /// Internal use: generates the README images into FOLDER, without showing
     /// anything.
     #[arg(long, value_name = "FOLDER", hide = true)]
@@ -121,20 +125,25 @@ fn main() -> ExitCode {
             }
         };
     }
+    if let Some([input, x, y, output]) = cli.scene_preview.as_deref() {
+        let run = || -> anyhow::Result<()> {
+            let cursor = ts_platform::Point::new(x.parse()?, y.parse()?);
+            app::scene_preview(&paths, input.as_ref(), cursor, output.as_ref())
+        };
+        return match run() {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("failed: {e:#}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     if let Some(dir) = &cli.readme_images {
         let run = || -> anyhow::Result<()> {
             std::fs::create_dir_all(dir)?;
             settings_ui::readme_shots(dir)?;
             ammo_ui::readme_shot(&paths, dir)?;
-            app::readme_cards(
-                &paths,
-                dir,
-                &[
-                    ("Graphics card", "card-flea.png"),
-                    ("LEDX Skin Transilluminator", "card-trader.png"),
-                    ("Metal cutting scissors", "card-scissors.png"),
-                ],
-            )
+            app::readme_cards(&paths, dir, &[("Graphics card", "card-flea.png"), ("LEDX Skin Transilluminator", "card-trader.png")])
         };
         return match run() {
             Ok(()) => ExitCode::SUCCESS,

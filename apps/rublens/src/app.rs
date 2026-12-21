@@ -1735,17 +1735,16 @@ pub fn stash_preview(paths: &AppPaths, png: &Path, out: &Path) -> Result<()> {
         }
     }
 
-    let (store, _) = ConfigStore::open(&paths.config_file).context("reading the configuration")?;
-    let settings = store.get();
-    let labels = labels::for_locale(settings.general.ui_language.resolve(ts_platform::system::user_locale()));
-    let data = DataService::start(data_config(&settings, paths, Locale::En));
+    let settings = documentation_settings(paths)?;
+    let labels = labels::for_locale(Locale::En);
+    let catalog = fresh_catalog(&settings, paths);
     let mut frame = ts_capture::Frame::load_png(png, Point::new(0, 0))?;
     let ui_scale = ui_scale_for(frame.width, frame.height);
     let job = Job {
         bounds: frame.rect(),
         ui_scale,
         cursor: Point::new(-1000, -1000),
-        catalog: data.store().catalog(),
+        catalog,
         icons: icon_store(&settings, paths),
         policy: MatchPolicy::default(),
         icon_policy: IconPolicy::default(),
@@ -1786,18 +1785,71 @@ pub fn stash_preview(paths: &AppPaths, png: &Path, out: &Path) -> Result<()> {
     let tags = stash_tags(&items, &job.catalog, &settings.sell_rules(), labels);
     let (w, h, bgra) = ts_overlay::render_tags(&tags, &style(&settings), ui_scale * settings.stash.size)?;
     if let Some(area) = ts_overlay::tags_area(&tags) {
-        for y in 0..h {
-            for x in 0..w {
-                let from = ((y * w + x) * 4) as usize;
-                let to = (((area.top as u32 + y) * frame.width + area.left as u32 + x) * 4) as usize;
-                let alpha = u32::from(bgra[from + 3]);
-                for c in 0..3 {
-                    let below = u32::from(frame.bgra[to + c]);
-                    frame.bgra[to + c] = (u32::from(bgra[from + c]) + below * (255 - alpha) / 255).min(255) as u8;
-                }
+        draw_over(&mut frame, Point::new(area.left, area.top), (w, h), &bgra);
+    }
+    frame.save_png(out)?;
+    Ok(())
+}
+
+/// Draws a premultiplied BGRA image over a frame. What goes past the frame is
+/// left out.
+fn draw_over(frame: &mut ts_capture::Frame, at: Point, (w, h): (u32, u32), bgra: &[u8]) {
+    for y in 0..h {
+        for x in 0..w {
+            let (fx, fy) = (at.x + x as i32, at.y + y as i32);
+            if fx < 0 || fy < 0 || fx >= frame.width as i32 || fy >= frame.height as i32 {
+                continue;
+            }
+            let from = ((y * w + x) * 4) as usize;
+            let to = ((fy as u32 * frame.width + fx as u32) * 4) as usize;
+            let alpha = u32::from(bgra[from + 3]);
+            for c in 0..3 {
+                let below = u32::from(frame.bgra[to + c]);
+                frame.bgra[to + c] = (u32::from(bgra[from + c]) + below * (255 - alpha) / 255).min(255) as u8;
             }
         }
     }
+}
+
+/// Off-screen preview of the card shown for a cursor position on a full-screen
+/// capture of the game: the price copy on a price, else the item pointed at or
+/// the inspect window. The read, the card and its place are those of the game.
+pub fn scene_preview(paths: &AppPaths, png: &Path, cursor: Point, out: &Path) -> Result<()> {
+    let settings = documentation_settings(paths)?;
+    let labels = labels::for_locale(Locale::En);
+    let mut frame = ts_capture::Frame::load_png(png, Point::new(0, 0))?;
+    let ui_scale = ui_scale_for(frame.width, frame.height);
+    let bounds = frame.rect();
+    let (card, anchor, side) = if let Some((read, anchor)) = ts_vision::read_amount(&frame, cursor, ui_scale) {
+        let copied = undercut(read, settings.price_copy.step);
+        println!("{read} → {copied}");
+        (cards::copied_card(read, copied, labels), anchor, settings.overlay.tooltip_side)
+    } else {
+        let catalog = fresh_catalog(&settings, paths);
+        let mut scanner = Scanner::new(ts_scan::open_ocr(Locale::En)?.engine, ScannerConfig::default());
+        let ctx = ScanContext { cursor, bounds, ui_scale };
+        let policy = MatchPolicy::default();
+        let (reading, ident) = [Target::Tooltip, Target::Cell, Target::Inspect]
+            .into_iter()
+            .find_map(|target| {
+                let reading = scanner.read_frame(&frame, &ctx, target, &mut ScanTimings::default()).ok()?;
+                let ident = match target {
+                    Target::Cell => identify_short(&catalog, &reading.text, reading.cells, &policy),
+                    _ => identify_lines(&catalog, &reading.lines, reading.clipped, &policy),
+                }?;
+                Some((reading, ident))
+            })
+            .context("nothing to read under the cursor")?;
+        let card = item_card(&ident, &catalog, &settings, labels)?;
+        println!("{:?} \"{}\" → {}", reading.target, reading.text, card.title);
+        let o = &settings.overlay;
+        (card, reading.anchor, if reading.target == Target::Inspect { o.inspect_side } else { o.tooltip_side })
+    };
+    let (w, h, bgra) = ts_overlay::render_preview(&card, &style(&settings), ui_scale * settings.overlay.scale)?;
+    let gap = (settings.overlay.gap_px as f32 * ui_scale).round() as i32;
+    let at = ts_overlay::place((w, h), anchor, bounds, gap, to_side(side));
+    draw_over(&mut frame, at, (w, h), &bgra);
+    println!("card at {},{} ({w}x{h})", at.x, at.y);
     frame.save_png(out)?;
     Ok(())
 }
@@ -1834,19 +1886,22 @@ pub fn preview(paths: &AppPaths, query: &str, out: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Documentation images: cards of real items (local prices, French texts,
-/// transparent background) at the scale of a 1440p screen.
-pub fn readme_cards(paths: &AppPaths, dir: &Path, items: &[(&str, &str)]) -> Result<()> {
+/// Settings of the documentation images: the defaults for what the cards say,
+/// whatever this computer's configuration, with the advice row shown.
+fn documentation_settings(paths: &AppPaths) -> Result<Settings> {
     let (store, _) = ConfigStore::open(&paths.config_file).context("reading the configuration")?;
     let mut settings = (*store.get()).clone();
     settings.sell = ts_config::SellSettings::default();
-    settings.overlay.fields = ts_config::OverlayFields::default();
-    // The documentation shows the advice row.
+    settings.overlay = ts_config::OverlaySettings::default();
+    settings.price_copy = ts_config::PriceCopySettings::default();
     settings.fees.intel_center_level.get_or_insert(0);
-    let labels = labels::for_locale(Locale::En);
-    let data = DataService::start(data_config(&settings, paths, Locale::En));
-    // Fresh prices for the documentation: wait for the next download (the
-    // cache comes first), or use the cache after 20 s.
+    Ok(settings)
+}
+
+/// Fresh prices for the documentation: waits for the next download (the cache
+/// comes first), or uses the cache after 20 s.
+fn fresh_catalog(settings: &Settings, paths: &AppPaths) -> Arc<Catalog> {
+    let data = DataService::start(data_config(settings, paths, Locale::En));
     let updates = data.store().subscribe();
     data.refresh_now();
     let deadline = Instant::now() + Duration::from_secs(20);
@@ -1855,24 +1910,35 @@ pub fn readme_cards(paths: &AppPaths, dir: &Path, items: &[(&str, &str)]) -> Res
             break;
         }
     }
-    let catalog = data.store().catalog();
+    data.store().catalog()
+}
+
+/// Price card of an identified item.
+fn item_card(ident: &Identification, catalog: &Catalog, settings: &Settings, labels: &Labels) -> Result<Card> {
+    let item = catalog.item(ident.item_index).context("item not found")?;
     let rules = settings.sell_rules();
+    Ok(cards::price_card(&PriceInput {
+        item,
+        summary: &summarize(item, catalog, &rules),
+        ident,
+        catalog,
+        fields: settings.effective_fields(),
+        rules: &rules,
+        labels,
+        now: ts_core::time::now_unix(),
+    }))
+}
+
+/// Documentation images: cards of real items (local prices, English texts,
+/// transparent background) at the scale of a 1440p screen.
+pub fn readme_cards(paths: &AppPaths, dir: &Path, items: &[(&str, &str)]) -> Result<()> {
+    let settings = documentation_settings(paths)?;
+    let catalog = fresh_catalog(&settings, paths);
     for (query, file) in items {
         let ident = identify(&catalog, query, false, &MatchPolicy::default()).with_context(|| format!("\"{query}\" not found"))?;
-        let item = catalog.item(ident.item_index).context("item not found")?;
-        let summary = summarize(item, &catalog, &rules);
-        let card = cards::price_card(&PriceInput {
-            item,
-            summary: &summary,
-            ident: &ident,
-            catalog: &catalog,
-            fields: settings.effective_fields(),
-            rules: &rules,
-            labels,
-            now: ts_core::time::now_unix(),
-        });
+        let card = item_card(&ident, &catalog, &settings, labels::for_locale(Locale::En))?;
         save_card(&card, &style(&settings), &dir.join(file))?;
-        println!("{} → {file}", item.display_name());
+        println!("{} → {file}", card.title);
     }
     Ok(())
 }

@@ -58,9 +58,16 @@ rublens --preview "Graphics card" card.png     # card of an item with the real p
 rublens --readme-images docs/img               # README images
 ```
 
-`rublens --stash-preview IN.png OUT.png` draws the item prices on a full-screen capture of the game, off-screen, and prints the time of each read. The image `docs/img/stash.png` is a crop of one, without player name or balance.
+`--readme-images` renders the settings window and the ammo chart off-screen (software rasterization of the egui triangles), and the cards of two items. Nothing is shown on screen: the command can run during a game.
 
-`--readme-images` renders the settings window off-screen (software rasterization of the egui triangles) and the cards of three items. Nothing is shown on screen: the command can run during a game. The image `docs/img/in-game.jpg` is a montage made by hand: a cropped stash capture, without player name or balance, and the `card-scissors.png` card placed where the application places it.
+Two hidden commands draw over a full-screen capture of the game, with the application's own reading and placement:
+
+```sh
+rublens --scene-preview IN.png X Y OUT.png   # what shows for a cursor at X Y: card of the item, of the inspect window, or price copy
+rublens --stash-preview IN.png OUT.png       # prices on the items, with the time of each read
+```
+
+The images `hover.jpg`, `inspect.jpg`, `offer.jpg` and `stash.jpg` of `docs/img` are crops of their output. Crop out player names and balances before publishing one.
 
 ## `ts-bench`
 

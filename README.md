@@ -2,7 +2,7 @@
 
 Escape from Tarkov item prices in an overlay, for Windows (game version 1.3.5).
 
-<p align="center"><img src="docs/img/in-game.jpg" alt="Price card next to the tooltip of an item in the stash" width="820"></p>
+<p align="center"><img src="docs/img/hover.jpg" alt="Price card of a printed circuit board, next to its tooltip in a container"></p>
 
 Hover an item: a card shows its recent flea price, its 24 h average, the best trader and where to sell it. The card shows up next to the item and never takes the focus from the game.
 
@@ -16,6 +16,8 @@ Hover an item: a card shows its recent flea price, its 24 h average, the best tr
 - **Shift+click.** Reads the short name printed on the icon, without waiting for the tooltip. The click still reaches the game, which moves the item in some screens: the shortcut can be changed.
 - **F4 / Shift+F4.** Reads the tooltip or the open inspect window. On an inspect window, the card sticks to the top, on the side with room left.
 - **Inspect windows.** When an inspect window opens, its card shows next to it by itself, and stays until the window closes.
+
+<p align="center"><img src="docs/img/inspect.jpg" alt="Inspect window in raid, with the price card on its left"></p>
 
 Once shown, the card stays still while you stay on the item, even when the game's tooltip appears.
 
@@ -46,7 +48,7 @@ On expensive items the fee can reverse the decision. In the right-hand card abov
 
 ### Prices on the items
 
-<p align="center"><img src="docs/img/stash.png" alt="A container with a label on every item: flea or trader, and the price" width="820"></p>
+<p align="center"><img src="docs/img/stash.jpg" alt="A container with a label on every item: flea or trader, and the price"></p>
 
 F6 shows on every item of the stash, a container or a backpack where to sell it and for how much. F6 again hides the labels, and so does closing the inventory.
 
@@ -57,6 +59,8 @@ F6 shows on every item of the stash, a container or a backpack where to sell it 
 
 ### Price of an offer
 
+<p align="center"><img src="docs/img/offer.jpg" alt="Offer window: the minimum price is 17 777, and a card says that 17 700 was copied" width="620"></p>
+
 In the offer window or the flea list, point at a price and press Ctrl+C. Rublens puts a price just below it on the clipboard (49 233 → 49 200, 36 000 → 35 900), and a card confirms it. Paste it in your offer with Ctrl+V.
 
 - The copied price is a multiple of 100. This is a setting, and 0 keeps the exact price.
@@ -65,7 +69,7 @@ In the offer window or the flea list, point at a price and press Ctrl+C. Rublens
 
 ### Ammo chart
 
-<p align="center"><img src="docs/img/ammo.png" alt="Ammo chart: damage and penetration of three calibers, with their table" width="820"></p>
+<p align="center"><img src="docs/img/ammo.png" alt="Ammo chart: damage and penetration of three calibers, with the statistics of one round"></p>
 
 F5 opens the ammo chart over the game: damage and penetration of every round, like on tarkov.dev. F5 again, or Esc, closes it.
 
@@ -78,7 +82,7 @@ Unlike the cards, this window takes the mouse and the keyboard while you use it.
 
 ### Card or fixed panel
 
-<p align="center"><img src="docs/img/settings-display.png" alt="Display tab of the settings, fixed panel mode" width="760"></p>
+<p align="center"><img src="docs/img/settings-display.png" alt="Display tab of the settings, fixed panel mode" width="820"></p>
 
 By default, the card shows up next to the item. In panel mode, prices always show at the same place on the screen. To place the panel, drag it on the map in the settings, or directly in game once unlocked. When locked, clicks go through it.
 
@@ -88,9 +92,7 @@ Prices follow the mode you pick in the game's main menu. Rublens reads it from t
 
 ### Settings
 
-<p align="center"><img src="docs/img/settings-scan.png" alt="Scan tab of the settings" width="760"></p>
-
-<p align="center"><img src="docs/img/settings-content.png" alt="Content tab of the settings: flea threshold and fee" width="760"></p>
+<p align="center"><img src="docs/img/settings-scan.png" alt="Scan tab of the settings" width="820"></p>
 
 Every change applies at once, without a restart. The preview shows the card at its real size on your game screen.
 
