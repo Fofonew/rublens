@@ -23,7 +23,7 @@ mod update;
 
 use clap::Parser;
 use std::process::ExitCode;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use ts_config::AppPaths;
 
 #[derive(Parser)]
@@ -161,14 +161,24 @@ fn main() -> ExitCode {
 }
 
 /// Asks the running application to exit, then closes a settings window left
-/// open. Reads and writes no file: the installer runs it from a temporary copy.
+/// open. Creates no file: the installer runs it from a temporary copy.
 fn quit_running() -> ExitCode {
     const TIMEOUT: Duration = Duration::from_secs(10);
-    let pid = ts_overlay::running_pid();
-    let ended =
-        pid.is_none_or(|pid| ts_overlay::notify_running(ts_overlay::external::QUIT) && ts_platform::system::wait_for_process(pid, TIMEOUT));
+    let Ok(paths) = AppPaths::resolve() else { return ExitCode::FAILURE };
+    let lock = paths.lock_name("Rublens");
+    let start = Instant::now();
+    // The lock, not the window: an application that has just started holds the
+    // lock but has no window yet to receive the message.
+    while ts_platform::system::instance_running(&lock) && start.elapsed() < TIMEOUT {
+        match ts_overlay::running_pid() {
+            Some(pid) if ts_overlay::notify_running(ts_overlay::external::QUIT) => {
+                ts_platform::system::wait_for_process(pid, TIMEOUT.saturating_sub(start.elapsed()));
+            }
+            _ => std::thread::sleep(Duration::from_millis(50)),
+        }
+    }
     settings_ui::close_open(TIMEOUT);
-    if ended { ExitCode::SUCCESS } else { ExitCode::FAILURE }
+    if ts_platform::system::instance_running(&lock) { ExitCode::FAILURE } else { ExitCode::SUCCESS }
 }
 
 /// Texts in the system language: this dialog may come before the settings are

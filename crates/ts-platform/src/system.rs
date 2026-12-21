@@ -120,6 +120,27 @@ pub fn single_instance(name: &str) -> Option<InstanceGuard> {
     }
 }
 
+/// Does a process hold the `name` lock?
+pub fn instance_running(name: &str) -> bool {
+    #[cfg(windows)]
+    unsafe {
+        use windows::Win32::Foundation::CloseHandle;
+        use windows::Win32::System::Threading::{OpenMutexW, SYNCHRONIZATION_SYNCHRONIZE};
+        match OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, false, &windows::core::HSTRING::from(format!("Local\\{name}"))) {
+            Ok(handle) => {
+                let _ = CloseHandle(handle);
+                true
+            }
+            Err(_) => false,
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = name;
+        false
+    }
+}
+
 impl Drop for InstanceGuard {
     fn drop(&mut self) {
         #[cfg(windows)]
@@ -302,5 +323,21 @@ pub fn wait_for_process(pid: u32, timeout: std::time::Duration) -> bool {
     {
         let _ = (pid, timeout);
         true
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_lock_is_seen_while_it_is_held() {
+        let name = format!("ts-platform-test-{}", std::process::id());
+        assert!(!instance_running(&name));
+        let guard = single_instance(&name).expect("free lock");
+        assert!(instance_running(&name));
+        assert!(single_instance(&name).is_none());
+        drop(guard);
+        assert!(!instance_running(&name));
     }
 }
