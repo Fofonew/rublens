@@ -513,6 +513,22 @@ A shortcut (F6) labels every item on screen with the best place to sell it and t
 
 Measured on 3440×1440 captures: 70 items in about 190 ms the first time, 60 ms once the names are known, 4 ms for a look with no change (plus the capture itself). The 252 captures of the hover scan give the same reads as before.
 
+## Wiki page of an item (2026-12-22)
+
+A shortcut (F7) opens the wiki page of the pointed item, mostly to know what a key opens.
+
+| Option | Pros | Cons | Verdict |
+|---|---|---|---|
+| Show the page over the game | The game stays visible | A browser engine, for a page the player may want to keep open | ❌ |
+| Build the address from the item name | Nothing to store | The wiki names are in English, and some pages have another name | ❌ |
+| **`wikiLink` of the `items` file, in the default browser** | Exact page, nothing more to download | Takes the focus from the game, as asked | ✅ |
+
+**Data.** On 2026-12-22, 5,343 of the 5,462 items have a page, and 250 of the 259 keys. The others open a search for the English name. The cache format goes to version 3, for the same reason as version 2.
+
+**Which item.** The one of the card on screen, else a new read. An icon name that stays doubtful opens nothing: five keys are called "Safe", and a wrong page would send the player to the wrong door.
+
+**Safety.** The address comes from downloaded data. Only the page name is kept, with a short list of characters, and it is always opened on the wiki. `open_url` refuses anything but `https`.
+
 ## Copy of a price for an offer (2026-12-21)
 
 Wanted: put a price just below the lowest one of the offer window in the amount field, to sell first. A round price goes one step lower too (36 000 → 35 900).

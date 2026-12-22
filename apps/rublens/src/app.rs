@@ -42,6 +42,7 @@ enum Action {
     ToggleAmmo,
     ToggleStash,
     CopyPrice,
+    OpenWiki,
 }
 
 /// Tray icon menu identifiers.
@@ -456,7 +457,7 @@ impl App {
         self.installing = false;
         if let Some(page) = self.update_available.as_ref().map(|m| m.page.clone()).filter(|p| p.starts_with("https://")) {
             // Manual download from the release page.
-            open_with("explorer.exe", Path::new(&page));
+            ts_platform::system::open_url(&page);
         }
         self.toast(Card::message(self.labels.update_failed, Some(error), ts_overlay::Tone::Error), Duration::from_secs(8));
         self.refresh_tray();
@@ -499,6 +500,7 @@ impl App {
             Action::ToggleAmmo => self.toggle_ammo(),
             Action::ToggleStash => self.toggle_stash(),
             Action::CopyPrice => self.copy_price(),
+            Action::OpenWiki => self.open_wiki(),
         }
     }
 
@@ -1219,6 +1221,61 @@ impl App {
         self.show_note(cards::copied_card(read, copied, self.labels), anchor, cursor, bounds, ui_scale);
     }
 
+    /// Opens the wiki page of the item under the cursor in the browser.
+    fn open_wiki(&mut self) {
+        let Some(cursor) = ts_platform::system::cursor_pos() else { return };
+        self.refresh_game(Instant::now(), true);
+        // In raid, without a menu, there is no item to point at.
+        if self.game.as_ref().is_some_and(|g| self.game_foreground() && cursor_locked(g.client_rect, cursor)) {
+            return;
+        }
+        let ctx = match self.scan_context(cursor) {
+            Ok(c) => c,
+            Err(Some((bounds, scale))) => return self.show_failure(&Failure::OutsideGame, cursor, bounds, scale),
+            Err(None) => return,
+        };
+        match self.pointed_item(&ctx) {
+            Ok(index) => {
+                let catalog = self.catalogs.catalog();
+                let Some(item) = catalog.item(index) else { return };
+                let url = ts_core::wiki::url(item);
+                tracing::info!("wiki: {} → {url}", item.display_name());
+                ts_platform::system::open_url(&url);
+            }
+            Err(failure) => self.show_failure(&failure, cursor, ctx.bounds, ctx.ui_scale),
+        }
+    }
+
+    /// Item under the cursor, when there is no doubt: the one of the card on
+    /// screen, else a new read.
+    fn pointed_item(&mut self, ctx: &ScanContext) -> Result<usize, Failure> {
+        let shown = self.auto.as_ref().and_then(|a| a.shown).filter(|s| s.area.contains(ctx.cursor));
+        if let Some(shown) = shown {
+            return Ok(shown.item);
+        }
+        if self.catalogs.catalog().is_empty() {
+            return Err(Failure::DataLoading);
+        }
+        let mut t = ScanTimings::default();
+        let found = match self.scanner.locate(&mut self.capturer, ctx, ScanKind::Hover.order(), &mut t) {
+            Ok(Some(found)) if found.text_rect.is_some() => found,
+            Ok(_) | Err(ScanError::NothingFound) => return Err(Failure::NothingFound),
+            Err(e) => {
+                tracing::warn!("wiki: {e}");
+                return Err(Failure::Capture);
+            }
+        };
+        let ident = self.read_and_identify(&found, &mut t);
+        match auto_read(found.target, ident.as_ref(), &self.policy) {
+            AutoRead::Show => ident.map(|i| i.item_index).ok_or(Failure::Doubtful),
+            AutoRead::Doubt => {
+                let doubt = self.doubt_for(&found, found.signature(), *ctx, ident, Instant::now());
+                self.icon_decision(&doubt).0.map(|i| i.item_index).ok_or(Failure::Doubtful)
+            }
+            AutoRead::Ignore => Err(Failure::Doubtful),
+        }
+    }
+
     /// Shows or hides the prices on the items.
     fn toggle_stash(&mut self) {
         if self.stash.is_some() {
@@ -1564,6 +1621,9 @@ fn bindings(s: &Settings) -> Vec<(Action, Hotkey)> {
     if let Some(h) = s.price_copy.hotkey {
         b.push((Action::CopyPrice, h));
     }
+    if let Some(h) = s.wiki.hotkey {
+        b.push((Action::OpenWiki, h));
+    }
     b
 }
 
@@ -1695,7 +1755,7 @@ pub fn check(paths: &AppPaths) -> Result<()> {
     let s = &settings.scan;
     let opt = |h: Option<Hotkey>| h.map_or_else(|| "none".into(), |h| h.to_string());
     println!(
-        "Shortcuts: scan {}; quick read {}; inspect {}; PvP/PvE {}; auto scan {}; ammo chart {}; item prices {}; price copy {}; only in game: {}",
+        "Shortcuts: scan {}; quick read {}; inspect {}; PvP/PvE {}; auto scan {}; ammo chart {}; item prices {}; price copy {}; wiki {}; only in game: {}",
         s.hover.hotkey,
         if s.quick.enabled { s.quick.hotkey.to_string() } else { "disabled".into() },
         s.inspect.hotkey,
@@ -1704,6 +1764,7 @@ pub fn check(paths: &AppPaths) -> Result<()> {
         opt(settings.ammo.toggle),
         opt(settings.stash.toggle),
         opt(settings.price_copy.hotkey),
+        opt(settings.wiki.hotkey),
         s.hotkeys_only_in_game
     );
     println!("Auto scan: {}; display: {:?}", if s.auto.enabled { "enabled" } else { "disabled" }, settings.overlay.display);

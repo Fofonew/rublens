@@ -26,6 +26,7 @@ pub struct Settings {
     pub ammo: AmmoSettings,
     pub stash: StashSettings,
     pub price_copy: PriceCopySettings,
+    pub wiki: WikiSettings,
     pub update: UpdateSettings,
     pub collector: CollectorSettings,
 }
@@ -43,6 +44,7 @@ impl Default for Settings {
             ammo: AmmoSettings::default(),
             stash: StashSettings::default(),
             price_copy: PriceCopySettings::default(),
+            wiki: WikiSettings::default(),
             update: UpdateSettings::default(),
             collector: CollectorSettings::default(),
         }
@@ -269,6 +271,19 @@ pub struct PriceCopySettings {
 impl Default for PriceCopySettings {
     fn default() -> Self {
         PriceCopySettings { hotkey: Some(Hotkey::must("Ctrl+C")), step: 100 }
+    }
+}
+
+/// Wiki page of the item under the cursor, in the browser.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WikiSettings {
+    pub hotkey: Option<Hotkey>,
+}
+
+impl Default for WikiSettings {
+    fn default() -> Self {
+        WikiSettings { hotkey: Some(Hotkey::must("F7")) }
     }
 }
 
@@ -766,6 +781,7 @@ impl Settings {
             ("ammo.toggle", self.ammo.toggle),
             ("stash.toggle", self.stash.toggle),
             ("price_copy.hotkey", self.price_copy.hotkey),
+            ("wiki.hotkey", self.wiki.hotkey),
         ]
         .into_iter()
         .filter_map(|(n, h)| h.map(|h| (n, h)))
@@ -931,6 +947,14 @@ mod tests {
         assert!(Settings::default().duplicate_hotkeys().is_empty());
         s.stash.toggle = s.ammo.toggle;
         assert_eq!(s.duplicate_hotkeys()[0].1, "stash.toggle");
+    }
+
+    #[test]
+    fn wiki_shortcut() {
+        let mut s: Settings = toml::from_str("").unwrap();
+        assert_eq!(s.wiki.hotkey.unwrap().to_string(), "F7");
+        s.wiki.hotkey = s.stash.toggle;
+        assert_eq!(s.duplicate_hotkeys()[0].1, "wiki.hotkey");
     }
 
     #[test]

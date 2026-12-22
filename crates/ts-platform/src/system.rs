@@ -243,6 +243,39 @@ pub fn place_own_window(title: &str, rect: crate::Rect, hide_from_captures: bool
     }
 }
 
+/// Opens a web page in the default browser. Only `https` addresses: anything
+/// else could start a program. On its own thread, since a browser that starts
+/// can take a while to answer.
+pub fn open_url(url: &str) {
+    if !url.starts_with("https://") {
+        tracing::warn!("page not opened, not an https address: {url}");
+        return;
+    }
+    #[cfg(windows)]
+    {
+        let url = url.to_owned();
+        let opened = std::thread::Builder::new().name("ts-browser".into()).spawn(move || unsafe {
+            use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize};
+            use windows::Win32::UI::Shell::ShellExecuteW;
+            use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+            let com = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+            // Above 32: success.
+            let code =
+                ShellExecuteW(None, windows::core::w!("open"), &windows::core::HSTRING::from(url.as_str()), None, None, SW_SHOWNORMAL).0
+                    as isize;
+            if code <= 32 {
+                tracing::warn!("cannot open {url} (code {code})");
+            }
+            if com.is_ok() {
+                CoUninitialize();
+            }
+        });
+        if let Err(e) = opened {
+            tracing::warn!("cannot open the browser: {e}");
+        }
+    }
+}
+
 /// Lets process `pid` (one we just started) take the foreground: Windows only
 /// allows it to the process that received the last key press.
 pub fn allow_foreground(pid: u32) {

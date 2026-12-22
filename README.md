@@ -67,6 +67,13 @@ In the offer window or the flea list, point at a price and press Ctrl+C. Rublens
 - If the price cannot be read for certain, nothing is copied and no card shows.
 - Rublens types and clicks nothing in the game. Ctrl+C keeps working as usual elsewhere.
 
+### Wiki page of an item
+
+Point at an item and press F7: its page on the [Escape from Tarkov Wiki](https://escapefromtarkov.fandom.com) opens in your browser. For a key, the page tells which door it opens and where. It works in the stash, in a container, on a tooltip and on an inspect window.
+
+- An item without a known page opens a search for its name.
+- When several items share a name, Rublens asks you to wait for the tooltip rather than open the wrong page.
+
 ### Ammo chart
 
 <p align="center"><img src="docs/img/ammo.png" alt="Ammo chart: damage and penetration of three calibers, with the statistics of one round"></p>
@@ -133,6 +140,7 @@ Requirements: Windows 10 (version 2004 or later) or Windows 11, 64-bit. Text rec
 | Open or close the ammo chart | F5 |
 | Show or hide the prices on the items | F6 |
 | Copy a price just below the pointed one | Ctrl+C |
+| Open the wiki page of the item | F7 |
 | Open the settings | double-click on the ₽ icon, or start Rublens again |
 
 Shortcuts only work while the game is in the foreground. A right click on the ₽ icon gives the mode, the automatic scan, the panel, the ammo chart, the settings, the price refresh and the logs.

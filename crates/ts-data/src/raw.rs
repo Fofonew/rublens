@@ -65,6 +65,8 @@ struct RawItem {
     icon_link: Option<String>,
     #[serde(default)]
     background_color: Option<String>,
+    #[serde(default)]
+    wiki_link: Option<String>,
     #[serde(default, rename = "properties", deserialize_with = "ammo_properties")]
     ammo: Option<AmmoStats>,
 }
@@ -203,6 +205,7 @@ impl RawItem {
             grid_image_link: self.grid_image_link,
             icon_link: self.icon_link,
             background_color: self.background_color,
+            wiki_page: self.wiki_link.as_deref().and_then(ts_core::wiki::page_of),
             ammo: self.ammo,
             id: self.id,
         }
@@ -365,6 +368,7 @@ mod tests {
               {"trader": "5935c25fb3acc3127c3d8cd9", "price": 54, "priceRUB": 6622, "currency": "USD"}
             ],
             "gridImageLink": "https://assets.tarkov.dev/x-grid-image.webp", "backgroundColor": "black",
+            "wikiLink": "https://escapefromtarkov.fandom.com/wiki/Colt_M4A1_5.56x45_assault_rifle",
             "someFutureField": {"nested": [1, 2, 3]}
           },
           "bare": { "id": "bare" }
@@ -390,6 +394,13 @@ mod tests {
         assert_eq!(m4.sell_to_trader[1].price_rub, 6_622);
         assert_eq!(m4.sell_to_trader[1].currency, "USD");
         assert_eq!(m4.updated, Some(1_797_668_884));
+        assert_eq!(ts_core::wiki::url(m4), "https://escapefromtarkov.fandom.com/wiki/Colt_M4A1_5.56x45_assault_rifle");
+        let mut unlisted = m4.clone();
+        unlisted.wiki_page = None;
+        assert_eq!(
+            ts_core::wiki::url(&unlisted),
+            "https://escapefromtarkov.fandom.com/wiki/Special:Search?query=colt+m4a1+556x45+assault+rifle"
+        );
         let bare = p.items.iter().find(|i| i.id == "bare").unwrap();
         assert_eq!((bare.width, bare.height, bare.base_price), (1, 1, 0));
         assert!(p.flea.enabled);

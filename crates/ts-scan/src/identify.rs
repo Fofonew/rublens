@@ -371,6 +371,7 @@ mod tests {
             grid_image_link: None,
             icon_link: None,
             background_color: None,
+            wiki_page: None,
             ammo: None,
         }
     }

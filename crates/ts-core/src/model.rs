@@ -140,6 +140,9 @@ pub struct Item {
     pub grid_image_link: Option<String>,
     pub icon_link: Option<String>,
     pub background_color: Option<String>,
+    /// Page of the item on the wiki (see [`crate::wiki`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wiki_page: Option<String>,
     /// Ammunition only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ammo: Option<crate::ammo::AmmoStats>,

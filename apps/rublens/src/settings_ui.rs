@@ -91,6 +91,7 @@ enum Slot {
     ToggleAmmo,
     ToggleStash,
     CopyPrice,
+    OpenWiki,
 }
 
 struct SettingsApp {
@@ -231,6 +232,7 @@ impl SettingsApp {
                 Slot::ToggleAmmo => self.edit.ammo.toggle = Some(hk),
                 Slot::ToggleStash => self.edit.stash.toggle = Some(hk),
                 Slot::CopyPrice => self.edit.price_copy.hotkey = Some(hk),
+                Slot::OpenWiki => self.edit.wiki.hotkey = Some(hk),
             }
             self.capture = None;
             self.capture_error = None;
@@ -345,6 +347,15 @@ impl SettingsApp {
                 self.hotkey_button(ui, Slot::ToggleStash, hk);
                 if hk.is_some() && ui.small_button("×").on_hover_text(self.t("no_shortcut")).clicked() {
                     self.edit.stash.toggle = None;
+                }
+            });
+            ui.end_row();
+            ui.label(self.t("wiki")).on_hover_text(self.t("wiki_hint"));
+            ui.horizontal(|ui| {
+                let hk = self.edit.wiki.hotkey;
+                self.hotkey_button(ui, Slot::OpenWiki, hk);
+                if hk.is_some() && ui.small_button("×").on_hover_text(self.t("no_shortcut")).clicked() {
+                    self.edit.wiki.hotkey = None;
                 }
             });
             ui.end_row();

@@ -231,6 +231,8 @@ fn trend(change: f32, l: &Labels) -> String {
 pub enum Failure {
     NothingFound,
     Unreadable,
+    /// Several items could match: the tooltip settles it.
+    Doubtful,
     Unknown(String),
     DataLoading,
     OutsideGame,
@@ -241,6 +243,7 @@ pub fn failure_card(f: &Failure, l: &Labels) -> Card {
     let (title, footer) = match f {
         Failure::NothingFound => (l.nothing_found.to_owned(), Some(l.nothing_hint.to_owned())),
         Failure::Unreadable => (l.unreadable.to_owned(), Some(l.unreadable_hint.to_owned())),
+        Failure::Doubtful => (l.uncertain.to_owned(), Some(l.unreadable_hint.to_owned())),
         Failure::Unknown(text) => (l.unknown_item.to_owned(), Some(l.quote(text))),
         Failure::DataLoading => (l.data_loading.to_owned(), None),
         Failure::OutsideGame => (l.outside_game.to_owned(), None),
@@ -333,6 +336,7 @@ pub fn sample_card(fields: OverlayFields, rules: &SellRules, labels: &Labels, mo
         grid_image_link: None,
         icon_link: None,
         background_color: None,
+        wiki_page: None,
         ammo: None,
     };
     let traders = vec![Trader { id: "t".into(), name: "Peacekeeper".into(), normalized_name: "peacekeeper".into(), image_link: None }];
@@ -372,6 +376,7 @@ mod tests {
             grid_image_link: None,
             icon_link: None,
             background_color: None,
+            wiki_page: None,
             ammo: None,
         }
     }

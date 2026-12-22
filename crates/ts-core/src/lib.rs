@@ -8,7 +8,8 @@
 //! - the fuzzy search index used to match OCR output to an item ([`matcher`]);
 //! - price, flea fee and best sale calculation ([`pricing`]);
 //! - ammunition statistics ([`ammo`]);
-//! - price just below another offer ([`amount`]).
+//! - price just below another offer ([`amount`]);
+//! - wiki pages of the items ([`wiki`]).
 
 pub mod ammo;
 pub mod amount;
@@ -21,6 +22,7 @@ pub mod model;
 pub mod pricing;
 pub mod text;
 pub mod time;
+pub mod wiki;
 
 pub use ammo::AmmoStats;
 pub use catalog::{Catalog, DataOrigin};

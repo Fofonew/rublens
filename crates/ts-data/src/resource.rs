@@ -8,8 +8,8 @@ use ts_core::{FleaMarket, GameMode, Item, Locale, Trader};
 /// incompatible change: old files are then ignored.
 ///
 /// 2: ammunition statistics (without a new version, a 304 answer would keep
-/// old files that lack them).
-pub const FORMAT_VERSION: u32 = 2;
+/// old files that lack them). 3: wiki pages, for the same reason.
+pub const FORMAT_VERSION: u32 = 3;
 
 /// A remote resource.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
