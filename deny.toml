@@ -1,0 +1,41 @@
+# Checks of the dependencies: `cargo deny check` (job "Dependencies" of the CI).
+
+[graph]
+# The application only exists for Windows.
+targets = ["x86_64-pc-windows-msvc"]
+
+[advisories]
+version = 2
+yanked = "deny"
+
+[licenses]
+version = 2
+# Licenses that allow a distribution under MIT. A new one is a decision.
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "BSD-3-Clause",
+    "CDLA-Permissive-2.0",
+    "ISC",
+    "MPL-2.0",
+    "OFL-1.1",
+    "Ubuntu-font-1.0",
+    "Unicode-3.0",
+    "Zlib",
+]
+
+[bans]
+# Two versions of a library make the application heavier: shown, not refused.
+multiple-versions = "warn"
+wildcards = "deny"
+allow-wildcard-paths = true
+deny = [
+    # The TLS and the cryptography are those of Windows.
+    "openssl-sys",
+    "ring",
+    "aws-lc-sys",
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

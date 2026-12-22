@@ -1,6 +1,7 @@
 name: CI
 
-# The whole project targets Windows (Win32, Direct2D, Windows OCR): a single Windows job.
+# The whole project targets Windows (Win32, Direct2D, Windows OCR): one Windows job, and the check
+# of the dependencies, which builds nothing.
 # Public repository: free GitHub runners. No self-hosted runner, because a pull request from a
 # fork would run its code on the runner machine.
 
@@ -18,6 +19,15 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  dependencies:
+    name: Dependencies (known flaws, licenses, sources)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: EmbarkStudios/cargo-deny-action@v2
+
   windows:
     name: Windows (format, clippy, tests)
     runs-on: windows-latest

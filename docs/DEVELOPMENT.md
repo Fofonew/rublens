@@ -9,6 +9,7 @@ cargo build --release                                 # executables in target/re
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
+cargo deny check                                      # optional here, the CI runs it (cargo-deny, rules in deny.toml)
 ```
 
 If `rublens.exe` is running, Windows refuses to overwrite it ("Access denied"). Rename it before rebuilding: it keeps running under its new name.
@@ -32,6 +33,8 @@ If `rublens.exe` is running, Windows refuses to overwrite it ("Access denied"). 
 | `apps/ts-bench` | measurements, diagnostics, icon files |
 | `apps/ts-collector` | collection of reference captures |
 | `installer` | Inno Setup script and its test |
+
+The dependencies between crates are fixed by `crates/ts-core/tests/architecture.rs`: the test fails when a crate uses a layer it should not, or when a new crate has no layer. `ts-core` and `ts-config` stay free of system, network and window code.
 
 With `TS_PORTABLE=1`, the programs keep their files in a `data` folder next to the executable, and Rublens uses its own single-instance lock: a development copy runs next to the installed one, without touching its settings.
 
@@ -111,7 +114,7 @@ They are stored in `captures/session_<timestamp>/`, with a `manifest.jsonl`. Thi
 
 ## Releases and CI
 
-- `.github/workflows/ci.yml`: on each push to `main` and on each pull request, checks the formatting, runs clippy (`-D warnings`), the tests and the installer test, on Windows.
+- `.github/workflows/ci.yml`: on each push to `main` and on each pull request, checks the formatting, runs clippy (`-D warnings`), the tests and the installer test, on Windows. A second job checks the dependencies with cargo-deny: known flaws, licenses, sources. It can fail without any change here, when a flaw is published.
 - `.github/workflows/release.yml`: on a `vX.Y.Z` tag equal to the version in `Cargo.toml`, it refreshes the price snapshot, tests, builds and tests the installer, then publishes `Rublens-Setup.exe` and `latest.json` in the repository releases.
 
 ```sh
