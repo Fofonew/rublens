@@ -427,7 +427,7 @@ impl Renderer {
                 target.PushAxisAlignedClip(&rect_f(0.0, 0.0, w, l.banner_h), D2D1_ANTIALIAS_MODE_ALIASED);
                 target.FillRoundedRectangle(&card_rect, &brush);
                 target.PopAxisAlignedClip();
-                set(p.background);
+                set(mark.text_color(p));
                 target.DrawTextLayout(Vector2::new(m.content_x, m.banner_pad), &text.layout, &brush, D2D1_DRAW_TEXT_OPTIONS_NONE);
             }
 
@@ -459,20 +459,21 @@ impl Renderer {
             let value_right = x + l.label_w + m.col_gap + l.value_w;
             for (r, row) in l.rows.iter().zip(&card.rows) {
                 let (y, row_h) = (r.y, r.height());
-                set(p.muted);
+                let color = match row.accent {
+                    Accent::Normal => p.text,
+                    Accent::Best => p.best,
+                    Accent::Good => p.good,
+                    Accent::Bad => p.bad,
+                    Accent::Muted => p.muted,
+                };
+                set(if row.colored { color } else { p.muted });
                 target.DrawTextLayout(
                     Vector2::new(x, y + (row_h - r.label.height) / 2.0),
                     &r.label.layout,
                     &brush,
                     D2D1_DRAW_TEXT_OPTIONS_NONE,
                 );
-                set(match row.accent {
-                    Accent::Normal => p.text,
-                    Accent::Best => p.best,
-                    Accent::Good => p.good,
-                    Accent::Bad => p.bad,
-                    Accent::Muted => p.muted,
-                });
+                set(color);
                 target.DrawTextLayout(
                     Vector2::new(value_right - r.value.width, y + (row_h - r.value.height) / 2.0),
                     &r.value.layout,

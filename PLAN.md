@@ -535,7 +535,7 @@ Wanted: see at a glance, on a round or an ammo pack, whether to keep it. A good 
 | 3 | 85 |
 | 4 | 67 |
 
-Many rounds are marked, so the two reasons have two marks: ★ gold for a round that cannot be bought, ✓ green for the best one on sale, which can be bought again.
+Many rounds are marked, so the two reasons have two marks: ★ gold for a round that cannot be bought, ✓ green for the best one on sale, which can be bought again. The others get a gray band on the card (✗): without it, "not worth keeping" and "not recognized" looked the same in game. Their F6 labels stay unmarked. Each band can be hidden or reworded (`overlay.ammo`), because players do not sort their stash the same way. Asked for next: the rounds just better (▲) and just worse (▼) in the caliber, one colored line each. They take the color of their own band, so a color always means the same thing.
 
 Barters, crafts and flea packs do not count as "on sale": they cost items, time, or many times the price of a trader. Example: a pack of 50 M856A1 costs 69,999 ₽ on the flea, against 1,037 ₽ a round at Peacekeeper level 4.
 
@@ -549,7 +549,7 @@ Barters, crafts and flea packs do not count as "on sale": they cost items, time,
 
 - The API is `https://api.tarkovtracker.org/progress`. The old address `tarkovtracker.org/api/v2` answers 410.
 - Its answer holds the trader levels, the quests and the hideout. A token belongs to one game mode, named by its prefix; a token of the wrong mode is not sent.
-- One read every 5 min with an ETag, 288 a day at most (the free limit is 1,000).
+- One read every 5 min with an ETag, 288 a day at most (the free limit is 1,000). It runs in the application, whether the settings are open or not. The interval has a slider, and a button reads at once, 15 s apart at least.
 - The names of the quests come from the `tasks_<language>` file of tarkov.dev (68 KB, read again only when it changes), with an English copy in the executable.
 - The Intelligence Center level comes from the tracker when it is not set by hand.
 - Only the levels and the quests are stored in the cache folder, not the name of the player. The token is in `config.toml`, and never in the logs.

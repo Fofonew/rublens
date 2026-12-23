@@ -114,11 +114,19 @@ pub struct TrackerConfig {
     pub timeout: Duration,
 }
 
+/// Least time between two reads asked for by hand.
+const MIN_GAP: Duration = Duration::from_secs(15);
+
+enum Order {
+    Config(TrackerConfig),
+    Refresh,
+}
+
 /// Reads the progress in the background. The thread sleeps while there is no
 /// token.
 pub struct TrackerService {
     config: TrackerConfig,
-    tx: Sender<TrackerConfig>,
+    tx: Sender<Order>,
     events: Receiver<(GameMode, TrackerState)>,
 }
 
@@ -138,8 +146,13 @@ impl TrackerService {
     pub fn set(&mut self, config: TrackerConfig) {
         if config != self.config {
             self.config = config.clone();
-            let _ = self.tx.send(config);
+            let _ = self.tx.send(Order::Config(config));
         }
+    }
+
+    /// Reads again without waiting for the interval.
+    pub fn refresh_now(&self) {
+        let _ = self.tx.send(Order::Refresh);
     }
 
     /// State after each read.
@@ -148,16 +161,21 @@ impl TrackerService {
     }
 }
 
-fn worker(mut config: TrackerConfig, cache_dir: &Path, rx: &Receiver<TrackerConfig>, events: &Sender<(GameMode, TrackerState)>) {
+fn worker(mut config: TrackerConfig, cache_dir: &Path, rx: &Receiver<Order>, events: &Sender<(GameMode, TrackerState)>) {
     let mut failures = 0;
     let mut next = Instant::now();
+    let mut last: Option<Instant> = None;
     loop {
         let received = match &config.token {
             None => rx.recv().map_err(|_| RecvTimeoutError::Disconnected),
             Some(_) => rx.recv_timeout(next.saturating_duration_since(Instant::now())),
         };
         match received {
-            Ok(new) => {
+            Ok(Order::Refresh) => {
+                next = asked(next, last, Instant::now());
+                continue;
+            }
+            Ok(Order::Config(new)) => {
                 config = new;
                 failures = 0;
                 next = Instant::now();
@@ -170,6 +188,7 @@ fn worker(mut config: TrackerConfig, cache_dir: &Path, rx: &Receiver<TrackerConf
         let mut state = TrackerState::load(cache_dir, config.mode, Some(token));
         state.update(fetch(&config, token, state.etag.as_deref()), ts_core::time::now_unix());
         failures = if state.error.is_some() { failures + 1 } else { 0 };
+        last = Some(Instant::now());
         next = Instant::now() + delay(config.interval, failures);
         match state.error {
             None => tracing::info!("TarkovTracker: progress read ({})", config.mode),
@@ -182,6 +201,11 @@ fn worker(mut config: TrackerConfig, cache_dir: &Path, rx: &Receiver<TrackerConf
             return;
         }
     }
+}
+
+/// Time of the next read once one is asked for: now, but not in a burst.
+fn asked(next: Instant, last: Option<Instant>, now: Instant) -> Instant {
+    next.min(last.map_or(now, |l| now.max(l + MIN_GAP)))
 }
 
 fn delay(interval: Duration, failures: u32) -> Duration {
@@ -278,6 +302,17 @@ mod tests {
 
     fn parse(json: &str) -> Progress {
         serde_json::from_str::<RawAnswer>(json).unwrap().data.into_progress()
+    }
+
+    #[test]
+    fn a_read_asked_for_comes_at_once_but_not_in_a_burst() {
+        let now = Instant::now();
+        let later = now + Duration::from_secs(300);
+        assert_eq!(asked(later, None, now), now);
+        assert_eq!(asked(later, now.checked_sub(MIN_GAP * 2), now), now);
+        assert_eq!(asked(later, Some(now), now), now + MIN_GAP);
+        // Never later than what was planned.
+        assert_eq!(asked(now, Some(now), now), now);
     }
 
     #[test]

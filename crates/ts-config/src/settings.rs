@@ -540,6 +540,65 @@ impl Default for OverlayFields {
     }
 }
 
+/// Longest text of a band, in characters: one line of the card.
+pub const MAX_BAND_TEXT: usize = 60;
+
+/// Band at the top of the card of a round.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Band {
+    pub show: bool,
+    /// Empty: the text of Rublens, in its language.
+    pub text: String,
+}
+
+impl Default for Band {
+    fn default() -> Self {
+        Band { show: true, text: String::new() }
+    }
+}
+
+impl Band {
+    /// The text chosen by the player, or `default`.
+    pub fn text_or<'a>(&'a self, default: &'a str) -> &'a str {
+        Some(self.text.trim()).filter(|t| !t.is_empty()).unwrap_or(default)
+    }
+}
+
+/// What the card and the item prices say of a round.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AmmoCardSettings {
+    /// Not on sale for the player, better than all they can buy.
+    pub rare: Band,
+    /// The best one on sale.
+    pub best: Band,
+    /// The player can buy better.
+    pub skip: Band,
+    /// Row: penetration, next to the best round on sale.
+    pub penetration: bool,
+    /// Rows around it: the round just better, and the one just worse.
+    pub neighbors: bool,
+    /// Row: who sells a round that is not unlocked.
+    pub seller: bool,
+    /// Marks on the item prices, for the bands shown.
+    pub labels: bool,
+}
+
+impl Default for AmmoCardSettings {
+    fn default() -> Self {
+        AmmoCardSettings {
+            rare: Band::default(),
+            best: Band::default(),
+            skip: Band::default(),
+            penetration: true,
+            neighbors: true,
+            seller: true,
+            labels: true,
+        }
+    }
+}
+
 /// Where the prices are shown.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -621,6 +680,8 @@ pub struct OverlaySettings {
     pub font_family: String,
     pub density: Density,
     pub fields: OverlayFields,
+    /// Details of `fields.ammo_keep`.
+    pub ammo: AmmoCardSettings,
     pub panel: PanelSettings,
 }
 
@@ -640,6 +701,7 @@ impl Default for OverlaySettings {
             font_family: DEFAULT_FONT.into(),
             density: Density::Comfortable,
             fields: OverlayFields::default(),
+            ammo: AmmoCardSettings::default(),
             panel: PanelSettings::default(),
         }
     }
@@ -820,6 +882,15 @@ impl Settings {
             self.overlay.font_family = DEFAULT_FONT.into();
         } else if font.len() != self.overlay.font_family.len() {
             self.overlay.font_family = font.to_owned();
+        }
+        let ammo = &mut self.overlay.ammo;
+        for (band, name) in [(&mut ammo.rare, "rare"), (&mut ammo.best, "best"), (&mut ammo.skip, "skip")] {
+            // Not trimmed here: it would eat the spaces while they are typed.
+            let text: String = band.text.chars().filter(|c| !c.is_control()).take(MAX_BAND_TEXT).collect();
+            if text != band.text {
+                warnings.push(format!("overlay.ammo.{name}.text cut to one line of {MAX_BAND_TEXT} characters"));
+                band.text = text;
+            }
         }
         clamp_f32(&mut self.overlay.panel.x, 0.0, 1.0, "overlay.panel.x", &mut warnings);
         clamp_f32(&mut self.overlay.panel.y, 0.0, 1.0, "overlay.panel.y", &mut warnings);
@@ -1223,6 +1294,20 @@ mod tests {
         assert_eq!(w.len(), 2, "{w:?}");
         assert_eq!(s.update.manifest_url, DEFAULT_UPDATE_URL);
         assert_eq!(s.update.interval_hours, 1);
+    }
+
+    #[test]
+    fn a_band_text_stays_on_one_line() {
+        let mut s = Settings::default();
+        assert_eq!(s.overlay.ammo.rare.text_or("Keep"), "Keep");
+        s.overlay.ammo.rare.text = "  ".into();
+        s.overlay.ammo.best.text = "Mine ".into();
+        assert!(s.validate().is_empty());
+        assert_eq!((s.overlay.ammo.rare.text_or("Keep"), s.overlay.ammo.best.text_or("Keep")), ("Keep", "Mine"));
+        s.overlay.ammo.skip.text = format!("no\n{}", "é".repeat(200));
+        assert_eq!(s.validate().len(), 1);
+        assert_eq!(s.overlay.ammo.skip.text.chars().count(), MAX_BAND_TEXT);
+        assert!(!s.overlay.ammo.skip.text.contains('\n'));
     }
 
     #[test]

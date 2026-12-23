@@ -38,6 +38,7 @@ labels!(
     ammo_quest_left,
     ammo_level_left,
     ammo_keep_best,
+    ammo_skip,
     ammo_on_sale,
     ammo_none_on_sale,
     stash_keep_rare,

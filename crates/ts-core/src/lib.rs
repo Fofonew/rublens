@@ -26,7 +26,7 @@ pub mod text;
 pub mod time;
 pub mod wiki;
 
-pub use ammo::{AmmoAdvice, AmmoOffer, AmmoStats, AmmoVerdict, LockedOffer};
+pub use ammo::{AmmoAdvice, AmmoOffer, AmmoStats, AmmoVerdict, LockedOffer, Neighbor};
 pub use catalog::{Catalog, DataOrigin};
 pub use image::RgbImage;
 pub use locale::{Locale, Script};

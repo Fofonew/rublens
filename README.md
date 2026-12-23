@@ -80,13 +80,19 @@ Hover a round or an ammo pack: a colored band at the top of the card tells wheth
 
 - **★ gold**: your traders do not sell it, and it beats every round they sell you in that caliber. If a trader sells it once unlocked, the card names the level or the quest you miss.
 - **✓ green**: the best round your traders sell you.
-- No band: you can buy better. The Penetration row names the best round on sale.
+- **✗ gray**: not needed, you can buy better. The Penetration row names the best round on sale.
 
-The same marks fill the labels of the prices on the items (F6).
+Around the penetration, ▲ is the round just better in the caliber and ▼ the one just worse, each in the color of its own band.
+
+Without a band, the round is not judged: no trader level is known yet, or its name was read with a doubt.
+
+The Ammo tab of the settings chooses what shows: each band and its text, the penetration, the rounds around it, who sells a locked round, and the marks on the item prices.
+
+The gold and green marks also fill the labels of the prices on the items (F6).
 
 What you can buy depends on your trader levels and quests. Set them in the Ammo tab of the settings, in one of two ways:
 
-- With a [TarkovTracker](https://tarkovtracker.org/settings#api) token (read access is enough, one for PvP and one for PvE). Your Intelligence Center level is then read too.
+- With a [TarkovTracker](https://tarkovtracker.org/settings#api) token (read access is enough, one for PvP and one for PvE). Your Intelligence Center level is then read too. Rublens reads it all again in the background, every 5 minutes by default.
 - By hand. A value set by hand always wins, so you can correct a tracker that is not up to date.
 
 Rounds are compared by penetration, then damage. Barters, crafts and flea market packs do not count as sold by your traders. The token stays on your computer, in `config.toml`, and is only sent to TarkovTracker.

@@ -70,6 +70,8 @@ pub mod external {
     pub const CHECK_UPDATE: u32 = 3;
     /// Exit (the installer is about to replace or remove the files).
     pub const QUIT: u32 = 4;
+    /// Read the progress of the player again now.
+    pub const REFRESH_PROGRESS: u32 = 5;
 }
 
 /// Entry of the notification icon menu.

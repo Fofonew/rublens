@@ -13,7 +13,7 @@ use crate::ui_kit::{GOLD, event_hotkey, fonts, visuals};
 use anyhow::{Result, anyhow};
 use eframe::egui::{self, Color32, RichText, Sense, Stroke, StrokeKind, Vec2};
 use std::time::{Duration, Instant, SystemTime};
-use ts_config::{AppPaths, ConfigStore, Density, DisplayMode, Hotkey, LanguageSetting, Settings, Side};
+use ts_config::{AppPaths, ConfigStore, Density, DisplayMode, Hotkey, LanguageSetting, MAX_BAND_TEXT, Settings, Side};
 use ts_core::progress::MAX_TRADER_LEVEL;
 use ts_core::{AmmoVerdict, Catalog, FleaReference, GameMode, Locale};
 use ts_data::{TrackerError, TrackerState};
@@ -114,9 +114,13 @@ struct SettingsApp {
     game_scale: f32,
     game_size: (u32, u32),
     preview: Option<(egui::TextureHandle, (u32, u32))>,
-    preview_of: Option<(Settings, Option<GameMode>, Option<ts_core::Progress>)>,
+    preview_of: Option<(Settings, Option<GameMode>, Option<ts_core::Progress>, AmmoVerdict)>,
+    /// Band of the previewed round: the last one touched.
+    band: AmmoVerdict,
     /// Items, loaded when the ammo tab opens.
     catalog: Option<Catalog>,
+    /// Date of its file: the application refreshes it while this window is open.
+    catalog_mtime: Option<SystemTime>,
     /// What the application last read from the tracker, in the current mode.
     tracker: TrackerState,
     /// Notify the running application (off in tests).
@@ -148,7 +152,9 @@ impl SettingsApp {
             game_size: res,
             preview: None,
             preview_of: None,
+            band: AmmoVerdict::Rare,
             catalog: None,
+            catalog_mtime: None,
             tracker,
             notify,
         }
@@ -189,6 +195,12 @@ impl SettingsApp {
         if self.file_checked.elapsed() >= FILE_POLL {
             self.file_checked = Instant::now();
             self.tracker = tracker_state(&self.edit, &self.paths);
+            if self.catalog_mtime != self.items_mtime() {
+                self.catalog = None;
+                if self.tab == Tab::Ammo {
+                    self.load_catalog();
+                }
+            }
             let m = mtime(&self.paths.config_file);
             if m != self.file_mtime {
                 self.file_mtime = m;
@@ -629,9 +641,15 @@ impl SettingsApp {
         self.edit.with_progress(self.tracker.progress.as_ref())
     }
 
+    fn items_mtime(&self) -> Option<SystemTime> {
+        mtime(&self.paths.cache_dir.join(ts_data::ResourceKey::Items(self.edit.general.game_mode).file_name()))
+    }
+
     /// Items of the current mode, from the local data.
     fn load_catalog(&mut self) {
         if self.catalog.as_ref().is_none_or(|c| c.mode() != self.edit.general.game_mode) {
+            self.catalog_mtime = self.items_mtime();
+            self.preview_of = None;
             self.catalog = crate::ammo_ui::local_catalog(&self.edit, &self.paths).map_err(|e| tracing::warn!("ammo settings: {e:#}")).ok();
         }
     }
@@ -644,6 +662,7 @@ impl SettingsApp {
         hint(ui, self.t("keep_hint"));
         let label = self.t("keep_show");
         ui.checkbox(&mut self.edit.overlay.fields.ammo_keep, label);
+        self.ammo_bands(ui);
         ui.horizontal(|ui| {
             ui.label(self.t("mode"));
             for m in GameMode::ALL {
@@ -676,6 +695,22 @@ impl SettingsApp {
             } else {
                 Color32::from_rgb(0xE6, 0xA0, 0x4A)
             }));
+        }
+
+        if self.edit.progress.mode(mode).token.token_for(mode).is_some() {
+            ui.horizontal(|ui| {
+                ui.label(self.t("tracker_every"));
+                let secs = &mut self.edit.progress.refresh_interval_secs;
+                let mut min = (*secs / 60).max(2);
+                if ui.add(egui::Slider::new(&mut min, 2..=60).suffix(" min")).changed() {
+                    *secs = min * 60;
+                }
+                if ui.button(self.t("tracker_refresh")).clicked()
+                    && !(self.notify && ts_overlay::notify_running(external::REFRESH_PROGRESS))
+                {
+                    self.say(self.t("rublens_is_not_running"));
+                }
+            });
         }
 
         let texts = self.texts();
@@ -736,6 +771,42 @@ impl SettingsApp {
         });
     }
 
+    /// What the card says of a round: its bands, their texts, and the rows.
+    fn ammo_bands(&mut self, ui: &mut egui::Ui) {
+        let l = labels::for_locale(self.ui_locale());
+        let names = [self.t("band_rare"), self.t("band_best"), self.t("band_skip")];
+        let rows = [self.t("band_seller"), self.t("band_labels")];
+        let (penetration, neighbors) = (self.t("band_penetration"), self.t("band_neighbors"));
+        let text_hint = self.t("band_text_hint");
+        let enabled = self.edit.overlay.fields.ammo_keep;
+        let ammo = &mut self.edit.overlay.ammo;
+        let band = &mut self.band;
+        ui.add_enabled_ui(enabled, |ui| {
+            egui::Grid::new("ammo_bands").num_columns(2).spacing([18.0, 6.0]).show(ui, |ui| {
+                let bands = [
+                    (&mut ammo.rare, AmmoVerdict::Rare, l.ammo_keep_rare),
+                    (&mut ammo.best, AmmoVerdict::BestOnSale, l.ammo_keep_best),
+                    (&mut ammo.skip, AmmoVerdict::Ordinary, l.ammo_skip),
+                ];
+                for ((b, verdict, default), name) in bands.into_iter().zip(names) {
+                    let check = ui.checkbox(&mut b.show, name);
+                    let field = egui::TextEdit::singleline(&mut b.text).hint_text(default).char_limit(MAX_BAND_TEXT).desired_width(330.0);
+                    let field = ui.add_enabled(b.show, field).on_hover_text(text_hint);
+                    if check.changed() || field.has_focus() {
+                        *band = verdict;
+                    }
+                    ui.end_row();
+                }
+            });
+            ui.checkbox(&mut ammo.penetration, penetration);
+            ui.add_enabled(ammo.penetration, egui::Checkbox::new(&mut ammo.neighbors, neighbors));
+            for (on, name) in [&mut ammo.seller, &mut ammo.labels].into_iter().zip(rows) {
+                ui.checkbox(on, name);
+            }
+        });
+        ui.add_space(6.0);
+    }
+
     /// State of the link with the tracker, and whether it works.
     fn tracker_status(&self) -> Option<(String, bool)> {
         let mode = self.edit.general.game_mode;
@@ -758,14 +829,14 @@ impl SettingsApp {
         })
     }
 
-    /// A real round to keep, for the preview of the ammo tab.
+    /// A real round with the band being edited, for the preview of the ammo tab.
     fn preview_round(&self) -> Option<Card> {
         let catalog = self.catalog.as_ref().filter(|_| self.tab == Tab::Ammo)?;
         let s = self.resolved();
         let buyer = crate::app::buyer(&s, catalog, self.tracker.progress.as_ref());
         let rounds = || ts_core::ammo::rounds(catalog.items()).filter(|(_, a)| a.caliber == PREVIEW_CALIBER);
-        let rare = |i: &ts_core::Item| crate::app::verdict(i, catalog, buyer.as_ref()).is_some_and(|v| v.verdict == AmmoVerdict::Rare);
-        let (item, _) = rounds().filter(|(i, _)| rare(i)).max_by_key(|(_, a)| a.penetration).or_else(|| rounds().next())?;
+        let fits = |i: &ts_core::Item| crate::app::verdict(i, catalog, buyer.as_ref()).is_some_and(|v| v.verdict == self.band);
+        let (item, _) = rounds().filter(|(i, _)| fits(i)).max_by_key(|(_, a)| a.penetration).or_else(|| rounds().next())?;
         let item_index = catalog.items().iter().position(|i| i.id == item.id)?;
         let rules = s.sell_rules();
         Some(cards::price_card(&cards::PriceInput {
@@ -782,6 +853,7 @@ impl SettingsApp {
             fields: s.effective_fields(),
             rules: &rules,
             ammo: crate::app::verdict(item, catalog, buyer.as_ref()),
+            ammo_card: &s.overlay.ammo,
             labels: labels::for_locale(self.ui_locale()),
             now: ts_core::time::now_unix(),
         }))
@@ -872,8 +944,8 @@ impl SettingsApp {
     }
 
     fn refresh_preview(&mut self, ctx: &egui::Context) {
-        let shown =
-            (self.edit.clone(), self.catalog.as_ref().filter(|_| self.tab == Tab::Ammo).map(|c| c.mode()), self.tracker.progress.clone());
+        let mode = self.catalog.as_ref().filter(|_| self.tab == Tab::Ammo).map(|c| c.mode());
+        let shown = (self.edit.clone(), mode, self.tracker.progress.clone(), self.band);
         if self.preview_of.as_ref() == Some(&shown) {
             return;
         }
@@ -1192,6 +1264,9 @@ fn shots_of(
     app.edit.fees.hideout_management_level = 20;
     if intel_center_level.is_some() {
         app.edit.progress.pvp.traders = [("prapor", 3), ("peacekeeper", 3), ("jaeger", 2)].map(|(t, l)| (t.to_owned(), l)).into();
+    } else {
+        // Shows the settings that need a token.
+        app.edit.progress.pvp.token.0 = "PVP_demo".into();
     }
     app.edit.scan.auto.enabled = true;
     // Fixed reference screen: the images do not depend on the machine, and stay
@@ -1354,6 +1429,11 @@ mod tests {
         assert_eq!(app.preview_card().banner, None);
         app.edit.progress.pvp.traders.insert("peacekeeper".into(), 2);
         assert!(matches!(app.preview_card().banner, Some((ts_overlay::Mark::Rare, _))));
+        // The preview follows the band being edited.
+        app.band = AmmoVerdict::Ordinary;
+        app.edit.overlay.ammo.skip.text = "Sell it".into();
+        assert_eq!(app.preview_card().banner, Some((ts_overlay::Mark::Skip, "Sell it".into())));
+        app.band = AmmoVerdict::Rare;
         let catalog = app.catalog.as_ref().unwrap();
         let offers = ammo_offers(catalog);
         let quests = quest_rounds(catalog, &offers);

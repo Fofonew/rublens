@@ -37,7 +37,7 @@ fn count(bgra: &[u8], c: ts_overlay::Color) -> usize {
 fn the_banner_is_a_band_of_its_color_above_the_same_card() {
     let style = Style::default();
     let (w, h, plain) = render_preview(&sample(), &style, 1.0).unwrap();
-    for (mark, name) in [(ts_overlay::Mark::Rare, "rare"), (ts_overlay::Mark::BestOnSale, "best")] {
+    for (mark, name) in [(ts_overlay::Mark::Rare, "rare"), (ts_overlay::Mark::BestOnSale, "best"), (ts_overlay::Mark::Skip, "skip")] {
         let card = Card { banner: Some((mark, "★  Keep".into())), ..sample() };
         let (bw, bh, bgra) = render_preview(&card, &style, 1.0).unwrap();
         save(&format!("banner-{name}.png"), bw, bh, &bgra);

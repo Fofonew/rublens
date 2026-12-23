@@ -84,6 +84,17 @@ pub struct AmmoAdvice<'a> {
     /// Offer the player has not unlocked, for a [`AmmoVerdict::Rare`] round.
     /// Shown, so that a tracker that is not up to date is noticed.
     pub locked: Option<LockedOffer<'a>>,
+    /// The round just above it in its caliber, and the one just below.
+    pub better: Option<Neighbor<'a>>,
+    pub worse: Option<Neighbor<'a>>,
+}
+
+/// A round next to the judged one, with its own verdict.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Neighbor<'a> {
+    pub item: &'a Item,
+    pub stats: &'a AmmoStats,
+    pub verdict: AmmoVerdict,
 }
 
 /// What an offer still asks from the player.
@@ -104,8 +115,9 @@ pub fn judge<'a>(item: &'a Item, catalog: &'a Catalog, buyer: &Buyer) -> Option<
     };
     let stats = round.ammo.as_ref().filter(|a| a.is_compared())?;
     let on_sale = |s: &AmmoStats| s.offers.iter().any(|o| buyer.can_buy(o));
-    let best = rounds(catalog.items()).filter(|(_, s)| s.caliber == stats.caliber && on_sale(s)).max_by_key(|(_, s)| s.rank());
-    let verdict = match best {
+    let caliber = || rounds(catalog.items()).filter(|(_, s)| s.caliber == stats.caliber);
+    let best = caliber().filter(|(_, s)| on_sale(s)).max_by_key(|(_, s)| s.rank());
+    let verdict_of = |stats: &AmmoStats| match best {
         Some((_, b)) if on_sale(stats) => {
             if stats.rank() == b.rank() {
                 AmmoVerdict::BestOnSale
@@ -116,12 +128,16 @@ pub fn judge<'a>(item: &'a Item, catalog: &'a Catalog, buyer: &Buyer) -> Option<
         Some((_, b)) if stats.rank() <= b.rank() => AmmoVerdict::Ordinary,
         _ => AmmoVerdict::Rare,
     };
+    let verdict = verdict_of(stats);
+    let neighbor = |(item, stats): (&'a Item, &'a AmmoStats)| Neighbor { item, stats, verdict: verdict_of(stats) };
+    let better = caliber().filter(|(_, s)| s.rank() > stats.rank()).min_by_key(|(_, s)| s.rank()).map(neighbor);
+    let worse = caliber().filter(|(_, s)| s.rank() < stats.rank()).max_by_key(|(_, s)| s.rank()).map(neighbor);
     let locked = stats.offers.iter().filter(|_| verdict == AmmoVerdict::Rare).min_by_key(|o| o.level).map(|o| LockedOffer {
         trader: catalog.trader_by_id(&o.trader_id).map_or("?", |t| t.display_name()),
         level: o.level,
         quest: buyer.lacks_quest(o).then(|| o.quest_name.as_deref().unwrap_or("?")),
     });
-    Some(AmmoAdvice { verdict, stats, best, locked })
+    Some(AmmoAdvice { verdict, stats, best, locked, better, worse })
 }
 
 /// Rounds worth comparing: flares and toys (no penetration) are left out.
@@ -279,6 +295,17 @@ mod tests {
         assert_eq!(locked(&buyer(None, Some(3), None).unwrap(), "q"), Some((1, true)));
         assert_eq!(locked(&buyer(None, Some(3), None).unwrap(), "b"), None);
         assert_eq!(locked(&buyer(None, Some(3), None).unwrap(), "top"), None);
+
+        // Its neighbors in the caliber, each with its own verdict.
+        let b3 = buyer(None, Some(3), None).unwrap();
+        let next = |id: &str| {
+            let a = judge(c.item_by_id(id).unwrap(), &c, &b3).unwrap();
+            let name = |n: Option<Neighbor>| n.map(|n| (n.item.id.clone(), n.verdict));
+            (name(a.better), name(a.worse))
+        };
+        assert_eq!(next("b"), (Some(("q".into(), Rare)), Some(("a".into(), Ordinary))));
+        assert_eq!(next("pack"), (None, Some(("q".into(), Rare))));
+        assert_eq!(next("weak"), (Some(("a".into(), Ordinary)), None));
 
         // The round to compare with is named.
         let b = buyer(None, Some(3), None).unwrap();

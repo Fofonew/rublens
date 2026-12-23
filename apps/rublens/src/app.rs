@@ -20,7 +20,7 @@ use ts_capture::{GdiCapturer, ScreenCapturer};
 use ts_config::{AppPaths, ConfigStore, DisplayMode, Hotkey, Settings};
 use ts_core::amount::undercut;
 use ts_core::pricing::summarize;
-use ts_core::{AmmoAdvice, AmmoVerdict, Buyer, Catalog, GameMode, Item, Locale, Progress, SellRules};
+use ts_core::{AmmoAdvice, AmmoVerdict, Buyer, Catalog, GameMode, Item, Locale, Progress};
 use ts_data::{CatalogStore, DataConfig, DataService, IconConfig, IconStore, TrackerConfig, TrackerService, TrackerState};
 use ts_input::{HotkeyEvent, HotkeyListener};
 use ts_ocr::WinOcr;
@@ -556,7 +556,10 @@ impl App {
         match ev {
             OverlayEvent::Menu(menu::PVP) => self.set_mode(GameMode::Regular),
             OverlayEvent::Menu(menu::PVE) => self.set_mode(GameMode::Pve),
-            OverlayEvent::Menu(menu::REFRESH) => self.data.refresh_now(),
+            OverlayEvent::Menu(menu::REFRESH) => {
+                self.data.refresh_now();
+                self.tracker.refresh_now();
+            }
             OverlayEvent::Menu(menu::SETTINGS) | OverlayEvent::TrayActivated => self.open_settings(),
             OverlayEvent::Menu(menu::AMMO) => self.toggle_ammo(),
             OverlayEvent::Menu(menu::LOGS) => open_with("explorer.exe", &self.paths.logs_dir),
@@ -581,6 +584,7 @@ impl App {
             }
             OverlayEvent::External(external::PREVIEW) => self.show_preview(),
             OverlayEvent::External(external::CHECK_UPDATE) => self.check_update(true),
+            OverlayEvent::External(external::REFRESH_PROGRESS) => self.tracker.refresh_now(),
             OverlayEvent::External(external::QUIT) => self.quit = true,
             OverlayEvent::External(_) => {}
         }
@@ -1059,6 +1063,7 @@ impl App {
             fields: self.settings.effective_fields(),
             rules: &rules,
             ammo: verdict(item, &catalog, buyer.as_ref()),
+            ammo_card: &self.settings.overlay.ammo,
             labels: self.labels,
             now: ts_core::time::now_unix(),
         });
@@ -1427,9 +1432,8 @@ impl App {
     /// Draws the labels of the last read.
     fn draw_stash(&self) {
         let Some(view) = self.stash.as_ref().filter(|v| !v.items.is_empty()) else { return };
-        let shown = self.settings.overlay.fields.ammo_keep;
-        let buyer = shown.then(|| buyer(&self.settings, &view.catalog, self.progress.as_ref())).flatten();
-        let tags = stash_tags(&view.items, &view.catalog, &self.settings.sell_rules(), buyer.as_ref(), self.labels);
+        let buyer = buyer(&self.settings, &view.catalog, self.progress.as_ref());
+        let tags = stash_tags(&view.items, &view.catalog, &self.settings, buyer.as_ref(), self.labels);
         let scale = self.game.as_ref().map_or(1.0, |g| g.ui_scale()) * self.settings.stash.size;
         self.overlay.tags(tags, scale);
     }
@@ -1897,14 +1901,18 @@ pub fn check(paths: &AppPaths) -> Result<()> {
 }
 
 /// Labels of the items read on screen.
-fn stash_tags(items: &[StashItem], catalog: &Catalog, rules: &SellRules, buyer: Option<&Buyer>, labels: &Labels) -> Vec<ts_overlay::Tag> {
-    let price = |i: usize| catalog.item(i).map(|it| summarize(it, catalog, rules));
+fn stash_tags(items: &[StashItem], catalog: &Catalog, s: &Settings, buyer: Option<&Buyer>, labels: &Labels) -> Vec<ts_overlay::Tag> {
+    let rules = s.sell_rules();
+    let price = |i: usize| catalog.item(i).map(|it| summarize(it, catalog, &rules));
+    let ammo = &s.overlay.ammo;
+    let marked = s.overlay.fields.ammo_keep && ammo.labels;
     let judged = |i: usize| -> Option<AmmoVerdict> { Some(verdict(catalog.item(i)?, catalog, buyer)?.verdict) };
     items
         .iter()
         .filter_map(|i| {
             // Marked only if all the items it may be get the same verdict.
-            let mark = judged(i.item).filter(|v| i.twins.iter().all(|&t| judged(t) == Some(*v))).and_then(cards::mark);
+            let mark = judged(i.item).filter(|v| i.twins.iter().all(|&t| judged(t) == Some(*v)));
+            let mark = mark.filter(|&v| marked && cards::band(ammo, v).show).and_then(cards::mark);
             let twins: Vec<_> = i.twins.iter().filter_map(|&t| price(t)).collect();
             Some(cards::price_tag(i.cell, &price(i.item)?, &twins, mark, labels))
         })
@@ -1971,7 +1979,7 @@ pub fn stash_preview(paths: &AppPaths, png: &Path, out: &Path) -> Result<()> {
             if !i.twins.is_empty() { " ?" } else { "" }
         );
     }
-    let tags = stash_tags(&items, &job.catalog, &settings.sell_rules(), buyer(&settings, &job.catalog, None).as_ref(), labels);
+    let tags = stash_tags(&items, &job.catalog, &settings, buyer(&settings, &job.catalog, None).as_ref(), labels);
     let (w, h, bgra) = ts_overlay::render_tags(&tags, &style(&settings), ui_scale * settings.stash.size)?;
     if let Some(area) = ts_overlay::tags_area(&tags) {
         draw_over(&mut frame, Point::new(area.left, area.top), (w, h), &bgra);
@@ -2065,6 +2073,7 @@ pub fn preview(paths: &AppPaths, query: &str, out: &Path) -> Result<()> {
         fields: settings.effective_fields(),
         rules: &rules,
         ammo: verdict(item, &catalog, buyer(&settings, &catalog, progress.as_ref()).as_ref()),
+        ammo_card: &settings.overlay.ammo,
         labels,
         now: ts_core::time::now_unix(),
     });
@@ -2119,6 +2128,7 @@ fn item_card(ident: &Identification, catalog: &Catalog, settings: &Settings, lab
         fields: settings.effective_fields(),
         rules: &rules,
         ammo: verdict(item, catalog, buyer.as_ref()),
+        ammo_card: &settings.overlay.ammo,
         labels,
         now: ts_core::time::now_unix(),
     }))
@@ -2184,16 +2194,25 @@ mod tests {
         let mut s = Settings::default();
         s.progress.pvp.traders.insert("prapor".into(), 2);
         let buyer = buyer(&s, &catalog, None);
-        let mark = |name: &str, twins: &[&str], buyer: Option<&Buyer>| {
+        let mark_with = |s: &Settings, name: &str, twins: &[&str], buyer: Option<&Buyer>| {
             let item = StashItem { cell: Rect::new(0, 0, 63, 63), item: index(name), twins: twins.iter().map(|t| index(t)).collect() };
-            stash_tags(&[item], &catalog, &s.sell_rules(), buyer, labels::for_locale(Locale::En))[0].mark
+            stash_tags(&[item], &catalog, s, buyer, labels::for_locale(Locale::En))[0].mark
         };
+        let mark = |name: &str, twins: &[&str], buyer: Option<&Buyer>| mark_with(&s, name, twins, buyer);
         let (bs, pack, soft) = ("545x39mm-bs-gs", "545x39mm-bs-gs-ammo-pack-30-pcs", "545x39mm-hp");
         assert_eq!(mark(bs, &[], buyer.as_ref()), Some(ts_overlay::Mark::Rare));
         assert_eq!(mark(bs, &[pack], buyer.as_ref()), Some(ts_overlay::Mark::Rare));
         assert_eq!(mark(bs, &[pack, soft], buyer.as_ref()), None);
         assert_eq!(mark("545x39mm-ps-gs", &[], buyer.as_ref()), Some(ts_overlay::Mark::BestOnSale));
         assert_eq!(mark(bs, &[], None), None);
+        // Off for the labels only, or with its band.
+        let mut off = s.clone();
+        off.overlay.ammo.labels = false;
+        assert_eq!(mark_with(&off, bs, &[], buyer.as_ref()), None);
+        off.overlay.ammo.labels = true;
+        off.overlay.ammo.rare.show = false;
+        assert_eq!(mark_with(&off, bs, &[], buyer.as_ref()), None);
+        assert_eq!(mark_with(&off, "545x39mm-ps-gs", &[], buyer.as_ref()), Some(ts_overlay::Mark::BestOnSale));
     }
 
     #[test]

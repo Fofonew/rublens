@@ -21,6 +21,8 @@ pub struct Row {
     pub label: String,
     pub value: String,
     pub accent: Accent,
+    /// The label takes the color of the value.
+    pub colored: bool,
     /// Discreet extra on the right of the value (₽/slot, trend…).
     pub detail: Option<String>,
 }
@@ -32,6 +34,13 @@ impl Row {
 
     pub fn accent(mut self, accent: Accent) -> Self {
         self.accent = accent;
+        self
+    }
+
+    /// Gives its color to the whole line, except the detail.
+    pub fn colored(mut self, accent: Accent) -> Self {
+        self.accent = accent;
+        self.colored = true;
         self
     }
 
@@ -59,6 +68,8 @@ pub enum Mark {
     Rare,
     /// Worth keeping: the best one on sale (green).
     BestOnSale,
+    /// Not worth keeping (gray, quieter than the others).
+    Skip,
 }
 
 impl Mark {
@@ -66,6 +77,15 @@ impl Mark {
         match self {
             Mark::Rare => p.best,
             Mark::BestOnSale => p.good,
+            Mark::Skip => p.border,
+        }
+    }
+
+    /// Color of a text drawn on [`Mark::color`].
+    pub fn text_color(self, p: &crate::Palette) -> crate::Color {
+        match self {
+            Mark::Rare | Mark::BestOnSale => p.background,
+            Mark::Skip => p.text,
         }
     }
 }

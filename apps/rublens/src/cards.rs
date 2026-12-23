@@ -2,9 +2,11 @@
 //! dependency on the Windows display).
 
 use crate::labels::Labels;
-use ts_config::OverlayFields;
+use ts_config::{AmmoCardSettings, Band, OverlayFields};
 use ts_core::format::{compact, group_thousands, money, rub};
-use ts_core::{AdviceReason, AmmoAdvice, AmmoVerdict, BestSale, Catalog, DataOrigin, GameMode, Item, Locale, PriceSummary, SellRules};
+use ts_core::{
+    AdviceReason, AmmoAdvice, AmmoVerdict, BestSale, Catalog, DataOrigin, GameMode, Item, Locale, Neighbor, PriceSummary, SellRules,
+};
 use ts_data::DataStatus;
 use ts_overlay::{Accent, Card, Mark, Row, Tag, TagKind, Tone};
 use ts_platform::Rect;
@@ -20,6 +22,7 @@ pub struct PriceInput<'a> {
     pub rules: &'a SellRules,
     /// Verdict on a round or an ammo pack.
     pub ammo: Option<AmmoAdvice<'a>>,
+    pub ammo_card: &'a AmmoCardSettings,
     pub labels: &'a Labels,
     pub now: i64,
 }
@@ -32,8 +35,15 @@ pub fn price_card(p: &PriceInput) -> Card {
     let mut rows = Vec::new();
     let ammo = p.ammo.as_ref().filter(|_| p.fields.ammo_keep);
     if let Some(a) = ammo {
-        rows.push(ammo_row(a, l));
-        rows.extend(locked_row(a, l));
+        if p.ammo_card.penetration {
+            let around = p.ammo_card.neighbors;
+            rows.extend(a.better.filter(|_| around).map(|n| neighbor_row("▲", &n)));
+            rows.push(ammo_row(a, around, l));
+            rows.extend(a.worse.filter(|_| around).map(|n| neighbor_row("▼", &n)));
+        }
+        if p.ammo_card.seller {
+            rows.extend(locked_row(a, l));
+        }
     }
     // A doubtful read marks nothing: the same short name exists in several
     // calibers.
@@ -41,13 +51,15 @@ pub fn price_card(p: &PriceInput) -> Card {
         let text = match (a.verdict, a.locked) {
             (AmmoVerdict::Rare, Some(_)) => l.ammo_keep_locked,
             (AmmoVerdict::Rare, None) => l.ammo_keep_rare,
-            _ => l.ammo_keep_best,
+            (AmmoVerdict::BestOnSale, _) => l.ammo_keep_best,
+            (AmmoVerdict::Ordinary, _) => l.ammo_skip,
         };
-        Some((mark(a.verdict)?, text.to_owned()))
+        let band = band(p.ammo_card, a.verdict);
+        band.show.then(|| (mark(a.verdict).unwrap_or(Mark::Skip), band.text_or(text).to_owned()))
     });
     // No "sell" under "keep".
     if p.fields.advice
-        && banner.is_none()
+        && banner.as_ref().is_none_or(|(mark, _)| *mark == Mark::Skip)
         && let Some(row) = advice_row(s, p.rules, l)
     {
         rows.push(row);
@@ -147,7 +159,8 @@ pub fn price_card(p: &PriceInput) -> Card {
     }
 }
 
-/// Mark of the rounds worth keeping.
+/// Mark of the rounds worth keeping. The others are only told on the card: a
+/// mark on every label would hide the useful ones.
 pub fn mark(v: AmmoVerdict) -> Option<Mark> {
     match v {
         AmmoVerdict::Rare => Some(Mark::Rare),
@@ -156,11 +169,38 @@ pub fn mark(v: AmmoVerdict) -> Option<Mark> {
     }
 }
 
+/// Settings of the band of a verdict.
+pub fn band(s: &AmmoCardSettings, v: AmmoVerdict) -> &Band {
+    match v {
+        AmmoVerdict::Rare => &s.rare,
+        AmmoVerdict::BestOnSale => &s.best,
+        AmmoVerdict::Ordinary => &s.skip,
+    }
+}
+
+/// Color of a round: the one of its band.
+fn accent(v: AmmoVerdict) -> Accent {
+    match v {
+        AmmoVerdict::Rare => Accent::Best,
+        AmmoVerdict::BestOnSale => Accent::Good,
+        AmmoVerdict::Ordinary => Accent::Muted,
+    }
+}
+
+/// The round just better or just worse: "▲ BS   54".
+fn neighbor_row(arrow: &str, n: &Neighbor) -> Row {
+    Row::new(format!("{arrow} {}", n.item.short_name), n.stats.penetration.to_string()).colored(accent(n.verdict))
+}
+
 /// Penetration of the round, next to the best one on sale: "44 · on sale: 31 (M855)".
-fn ammo_row(a: &AmmoAdvice, l: &Labels) -> Row {
+/// Not repeated when that one is already a line `around` it.
+fn ammo_row(a: &AmmoAdvice, around: bool, l: &Labels) -> Row {
     let row = Row::new(l.penetration, a.stats.penetration.to_string());
+    let row = if a.verdict == AmmoVerdict::Ordinary { row } else { row.colored(accent(a.verdict)) };
+    let shown = |best: &Item| around && [a.better, a.worse].into_iter().flatten().any(|n| n.item.id == best.id);
     match (a.verdict, a.best) {
         (AmmoVerdict::BestOnSale, _) => row,
+        (_, Some((best, _))) if shown(best) => row,
         (_, None) => row.detail(l.ammo_none_on_sale),
         (_, Some((best, stats))) => row.detail(l.pair(l.ammo_on_sale, &format!("{} ({})", stats.penetration, best.short_name))),
     }
@@ -412,6 +452,7 @@ pub fn sample_card(fields: OverlayFields, rules: &SellRules, labels: &Labels, mo
         fields,
         rules,
         ammo: None,
+        ammo_card: &AmmoCardSettings::default(),
         labels,
         now: 1_000 + 180,
     })
@@ -520,8 +561,9 @@ mod tests {
         };
         let c = catalog(vec![item(), Item { short_name: "BT".into(), ..item() }]);
         let (rare, sold) = (stats(54), stats(37));
-        let card = |verdict, known: bool, confidence, fields| {
+        let custom = |ammo_card: &AmmoCardSettings, verdict, known: bool, confidence, fields| {
             let best = known.then(|| (c.item(1).unwrap(), &sold));
+            let worse = best.map(|(item, stats)| Neighbor { item, stats, verdict: AmmoVerdict::BestOnSale });
             price_card(&PriceInput {
                 item: c.item(0).unwrap(),
                 summary: &ts_core::pricing::summarize(c.item(0).unwrap(), &c, &SellRules::default()),
@@ -529,21 +571,43 @@ mod tests {
                 catalog: &c,
                 fields,
                 rules: &SellRules::default(),
-                ammo: Some(AmmoAdvice { verdict, stats: &rare, best, locked: None }),
+                ammo: Some(AmmoAdvice { verdict, stats: &rare, best, locked: None, better: None, worse }),
+                ammo_card,
                 labels: for_locale(Locale::Fr),
                 now: 1_000,
             })
         };
+        let default = AmmoCardSettings::default();
+        let card = |verdict, known, confidence, fields| custom(&default, verdict, known, confidence, fields);
         let all = OverlayFields::default();
+        // Each band can be hidden or reworded, and the rows can go.
+        let mine = AmmoCardSettings {
+            rare: Band { show: true, text: " Mine ".into() },
+            skip: Band { show: false, ..Band::default() },
+            penetration: false,
+            ..AmmoCardSettings::default()
+        };
+        let of = |verdict| custom(&mine, verdict, true, Confidence::High, all);
+        assert_eq!(of(AmmoVerdict::Rare).banner, Some((Mark::Rare, "Mine".into())));
+        assert_eq!(of(AmmoVerdict::Ordinary).banner, None);
+        assert_eq!(of(AmmoVerdict::BestOnSale).banner, card(AmmoVerdict::BestOnSale, true, Confidence::High, all).banner);
+        assert!(of(AmmoVerdict::Rare).rows.iter().all(|r| r.label != "Pénétration"));
         let keep = card(AmmoVerdict::Rare, true, Confidence::High, all);
         assert_eq!(keep.banner.as_ref().unwrap().0, Mark::Rare);
-        assert_eq!((keep.rows[0].value.as_str(), keep.rows[0].detail.as_deref()), ("54", Some("max. en vente : 37 (BT)")));
+        // The best round on sale is said once: as a neighbor, or as a detail.
+        assert_eq!((keep.rows[0].value.as_str(), keep.rows[0].detail.as_deref()), ("54", None));
+        let alone = AmmoCardSettings { neighbors: false, ..AmmoCardSettings::default() };
+        let alone = custom(&alone, AmmoVerdict::Rare, true, Confidence::High, all);
+        assert_eq!(alone.rows[0].detail.as_deref(), Some("max. en vente : 37 (BT)"));
+        assert!(alone.rows.iter().all(|r| !r.label.contains('▼')));
         assert_eq!(card(AmmoVerdict::Rare, false, Confidence::High, all).rows[0].detail.as_deref(), Some("aucune en vente"));
         assert_eq!(card(AmmoVerdict::BestOnSale, true, Confidence::High, all).banner.unwrap().0, Mark::BestOnSale);
+        // The round below it, in the color of its own band.
+        assert_eq!(keep.rows[1], Row::new("▼ BT", "37").colored(Accent::Good));
         // "Keep" and "sell" never show together.
         assert!(keep.rows.iter().all(|r| r.label != "Vendre"));
         let ordinary = card(AmmoVerdict::Ordinary, true, Confidence::High, all);
-        assert_eq!(ordinary.banner, None);
+        assert_eq!(ordinary.banner.as_ref().unwrap().0, Mark::Skip);
         assert!(ordinary.rows.iter().any(|r| r.label == "Vendre"));
         // A doubtful read marks nothing, and the option turns it all off.
         assert_eq!(card(AmmoVerdict::Rare, true, Confidence::Low, all).banner, None);
@@ -565,6 +629,7 @@ mod tests {
             fields: OverlayFields::default(),
             rules: &SellRules::default(),
             ammo: None,
+            ammo_card: &AmmoCardSettings::default(),
             labels: for_locale(Locale::Fr),
             now: 1_000 + 360,
         });
@@ -606,6 +671,7 @@ mod tests {
             fields: OverlayFields::default(),
             rules: &SellRules::default(),
             ammo: None,
+            ammo_card: &AmmoCardSettings::default(),
             labels: for_locale(Locale::En),
             now: 1_000,
         });
@@ -630,6 +696,7 @@ mod tests {
             fields: OverlayFields::default(),
             rules: &SellRules::default(),
             ammo: None,
+            ammo_card: &AmmoCardSettings::default(),
             labels: for_locale(Locale::Fr),
             now: 1_000,
         });
@@ -656,6 +723,7 @@ mod tests {
             fields: OverlayFields::default(),
             rules: &rules,
             ammo: None,
+            ammo_card: &AmmoCardSettings::default(),
             labels: for_locale(Locale::Fr),
             now: 1_000,
         });
@@ -677,6 +745,7 @@ mod tests {
             fields,
             rules: &rules,
             ammo: None,
+            ammo_card: &AmmoCardSettings::default(),
             labels: for_locale(Locale::Fr),
             now: 1_000,
         });
@@ -723,6 +792,7 @@ mod tests {
                     fields: OverlayFields::default(),
                     rules: &SellRules::default(),
                     ammo: None,
+                    ammo_card: &AmmoCardSettings::default(),
                     labels: l,
                     now: 1_000 + 360,
                 })
