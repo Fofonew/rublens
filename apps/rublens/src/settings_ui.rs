@@ -14,7 +14,9 @@ use anyhow::{Result, anyhow};
 use eframe::egui::{self, Color32, RichText, Sense, Stroke, StrokeKind, Vec2};
 use std::time::{Duration, Instant, SystemTime};
 use ts_config::{AppPaths, ConfigStore, Density, DisplayMode, Hotkey, LanguageSetting, Settings, Side};
-use ts_core::{FleaReference, GameMode, Locale};
+use ts_core::progress::MAX_TRADER_LEVEL;
+use ts_core::{AmmoVerdict, Catalog, FleaReference, GameMode, Locale};
+use ts_data::{TrackerError, TrackerState};
 use ts_overlay::{Card, external};
 use ts_platform::Rect;
 
@@ -77,6 +79,7 @@ enum Tab {
     Display,
     Look,
     Content,
+    Ammo,
     General,
 }
 
@@ -111,7 +114,11 @@ struct SettingsApp {
     game_scale: f32,
     game_size: (u32, u32),
     preview: Option<(egui::TextureHandle, (u32, u32))>,
-    preview_of: Option<Settings>,
+    preview_of: Option<(Settings, Option<GameMode>, Option<ts_core::Progress>)>,
+    /// Items, loaded when the ammo tab opens.
+    catalog: Option<Catalog>,
+    /// What the application last read from the tracker, in the current mode.
+    tracker: TrackerState,
     /// Notify the running application (off in tests).
     notify: bool,
     /// Scroll to the Intelligence Center level once (from the warning).
@@ -121,6 +128,7 @@ struct SettingsApp {
 impl SettingsApp {
     fn new(store: ConfigStore, paths: AppPaths, notify: bool) -> Self {
         let saved = (*store.get()).clone();
+        let tracker = tracker_state(&saved, &paths);
         let res = ts_platform::game_settings::read().resolution.unwrap_or((2560, 1440));
         SettingsApp {
             file_mtime: mtime(&paths.config_file),
@@ -140,6 +148,8 @@ impl SettingsApp {
             game_size: res,
             preview: None,
             preview_of: None,
+            catalog: None,
+            tracker,
             notify,
         }
     }
@@ -178,6 +188,7 @@ impl SettingsApp {
         // is pending here.
         if self.file_checked.elapsed() >= FILE_POLL {
             self.file_checked = Instant::now();
+            self.tracker = tracker_state(&self.edit, &self.paths);
             let m = mtime(&self.paths.config_file);
             if m != self.file_mtime {
                 self.file_mtime = m;
@@ -537,7 +548,8 @@ impl SettingsApp {
         section(ui, self.t("rows_shown"));
         let texts = self.texts();
         let t = |key: &str| texts.get(&format!("settings.{key}"));
-        let available = self.edit.advice_available();
+        let available = self.resolved().advice_available();
+        let tracked = self.tracker.progress.as_ref().and_then(|p| p.intel_center_level);
         let f = &mut self.edit.overlay.fields;
         ui.add_enabled(available, egui::Checkbox::new(&mut f.advice, t("advice_sell_on_the_flea_or_to_a")))
             .on_disabled_hover_text(t("set_the_intelligence_center_level"));
@@ -580,13 +592,13 @@ impl SettingsApp {
 
         section(ui, t("flea_fee"));
         hint(ui, t("fee_computed_with_the_game_formula"));
-        let ic3 = self.edit.fees.intel_center_level.is_some_and(|l| l >= 3);
+        let ic3 = self.resolved().fees.intel_center_level.is_some_and(|l| l >= 3);
         let focus = std::mem::take(&mut self.focus_ic);
         egui::Grid::new("fees").num_columns(2).spacing([18.0, 8.0]).show(ui, |ui| {
             ui.label(t("intelligence_center"));
             let row = ui.horizontal(|ui| {
                 let level = &mut self.edit.fees.intel_center_level;
-                ui.selectable_value(level, None, t("not_set"));
+                ui.selectable_value(level, None, tracked.map_or_else(|| t("not_set").to_owned(), |l| format!("TarkovTracker ({l})")));
                 for l in 0..=3u8 {
                     ui.selectable_value(level, Some(l), format!("{}{l}", t("level")));
                 }
@@ -610,6 +622,169 @@ impl SettingsApp {
             ui.label(RichText::new(format!("{eff:.1} %")).strong());
             ui.end_row();
         });
+    }
+
+    /// Settings in use: the edited ones, completed by the tracker.
+    fn resolved(&self) -> Settings {
+        self.edit.with_progress(self.tracker.progress.as_ref())
+    }
+
+    /// Items of the current mode, from the local data.
+    fn load_catalog(&mut self) {
+        if self.catalog.as_ref().is_none_or(|c| c.mode() != self.edit.general.game_mode) {
+            self.catalog = crate::ammo_ui::local_catalog(&self.edit, &self.paths).map_err(|e| tracing::warn!("ammo settings: {e:#}")).ok();
+        }
+    }
+
+    fn tab_ammo(&mut self, ui: &mut egui::Ui) {
+        self.load_catalog();
+        let mode = self.edit.general.game_mode;
+        let l = labels::for_locale(self.ui_locale());
+        section(ui, self.t("keep_title"));
+        hint(ui, self.t("keep_hint"));
+        let label = self.t("keep_show");
+        ui.checkbox(&mut self.edit.overlay.fields.ammo_keep, label);
+        ui.horizontal(|ui| {
+            ui.label(self.t("mode"));
+            for m in GameMode::ALL {
+                ui.radio_value(&mut self.edit.general.game_mode, m, m.label());
+            }
+        });
+        if mode != self.edit.general.game_mode {
+            // The rest of the tab is about the other character.
+            self.tracker = tracker_state(&self.edit, &self.paths);
+            return;
+        }
+
+        section(ui, "TarkovTracker");
+        hint(ui, self.t("tracker_hint"));
+        ui.horizontal(|ui| {
+            ui.label(l.pair(self.t("tracker_token"), "").trim_end());
+            let placeholder = if mode == GameMode::Pve { "PVE_…" } else { "PVP_…" };
+            let token = &mut self.edit.progress.mode_mut(mode).token.0;
+            if ui.add(egui::TextEdit::singleline(token).password(true).hint_text(placeholder).desired_width(260.0)).changed() {
+                *token = token.trim().to_owned();
+                self.tracker = tracker_state(&self.edit, &self.paths);
+            }
+            if ui.button(self.t("tracker_create")).clicked() {
+                ts_platform::system::open_url(TRACKER_PAGE);
+            }
+        });
+        if let Some((text, good)) = self.tracker_status() {
+            ui.label(RichText::new(text).color(if good {
+                Color32::from_rgb(0x86, 0xC9, 0x8A)
+            } else {
+                Color32::from_rgb(0xE6, 0xA0, 0x4A)
+            }));
+        }
+
+        let texts = self.texts();
+        let t = |key: &str| texts.get(&format!("settings.{key}"));
+        let Some(catalog) = &self.catalog else {
+            ui.label(l.data_loading);
+            return;
+        };
+        let tracked = self.tracker.progress.as_ref();
+        let known = crate::app::buyer(&self.edit, catalog, tracked).is_some();
+        let progress = self.edit.progress.mode_mut(mode);
+        section(ui, t("trader_levels"));
+        hint(ui, t("trader_levels_hint"));
+        if !known {
+            ui.label(RichText::new(format!("⚠ {}", t("trader_levels_missing"))).color(Color32::from_rgb(0xE6, 0xA0, 0x4A)));
+        }
+        let offers = ammo_offers(catalog);
+        egui::Grid::new("traders").num_columns(2).spacing([18.0, 8.0]).show(ui, |ui| {
+            for trader in catalog.traders().iter().filter(|t| offers.iter().any(|(_, o)| o.trader_id == t.id)) {
+                let mut level = progress.traders.get(&trader.normalized_name).copied();
+                ui.label(trader.display_name());
+                ui.horizontal(|ui| {
+                    // The tracker leaves out the traders at level 1.
+                    let auto = tracked.filter(|p| !p.traders.is_empty()).map(|p| p.traders.get(&trader.id).copied().unwrap_or(1));
+                    ui.selectable_value(&mut level, None, auto.map_or_else(|| t("not_set").to_owned(), |l| format!("TarkovTracker ({l})")));
+                    for l in 1..=MAX_TRADER_LEVEL {
+                        ui.selectable_value(&mut level, Some(l), l.to_string());
+                    }
+                });
+                match level {
+                    Some(l) => progress.traders.insert(trader.normalized_name.clone(), l),
+                    None => progress.traders.remove(&trader.normalized_name),
+                };
+                ui.end_row();
+            }
+        });
+
+        section(ui, t("ammo_quests"));
+        hint(ui, t("ammo_quests_hint"));
+        egui::Grid::new("quests").num_columns(2).spacing([18.0, 8.0]).show(ui, |ui| {
+            for QuestRounds { quest, name, rounds } in quest_rounds(catalog, &offers) {
+                let mut done = progress.quests.get(&quest).copied();
+                let tip = l.pair(t("quest"), name.as_deref().unwrap_or("?"));
+                ui.label(rounds).on_hover_text(&tip);
+                ui.horizontal(|ui| {
+                    let auto = tracked.map(|p| if p.quests.contains(&quest) { t("yes") } else { t("no") });
+                    ui.selectable_value(&mut done, None, auto.map_or_else(|| t("not_set").to_owned(), |v| format!("TarkovTracker ({v})")))
+                        .on_hover_text(&tip);
+                    ui.selectable_value(&mut done, Some(true), t("yes")).on_hover_text(&tip);
+                    ui.selectable_value(&mut done, Some(false), t("no")).on_hover_text(&tip);
+                });
+                match done {
+                    Some(d) => progress.quests.insert(quest, d),
+                    None => progress.quests.remove(&quest),
+                };
+                ui.end_row();
+            }
+        });
+    }
+
+    /// State of the link with the tracker, and whether it works.
+    fn tracker_status(&self) -> Option<(String, bool)> {
+        let mode = self.edit.general.game_mode;
+        let token = &self.edit.progress.mode(mode).token;
+        if token.0.is_empty() {
+            return None;
+        }
+        if token.token_for(mode).is_none() {
+            return Some((self.t("tracker_wrong_token").replace("{}", mode.label()), false));
+        }
+        Some(match (self.tracker.error, self.tracker.read_at) {
+            (Some(TrackerError::Token), _) => (self.t("tracker_refused").to_owned(), false),
+            (Some(TrackerError::Quota), _) => (self.t("tracker_quota").to_owned(), false),
+            (Some(TrackerError::Unavailable), _) => (self.t("tracker_unavailable").to_owned(), false),
+            (None, Some(at)) => {
+                let l = labels::for_locale(self.ui_locale());
+                (self.t("tracker_read").replace("{}", &l.elapsed(at, ts_core::time::now_unix())), true)
+            }
+            (None, None) => (self.t("tracker_waiting").to_owned(), false),
+        })
+    }
+
+    /// A real round to keep, for the preview of the ammo tab.
+    fn preview_round(&self) -> Option<Card> {
+        let catalog = self.catalog.as_ref().filter(|_| self.tab == Tab::Ammo)?;
+        let s = self.resolved();
+        let buyer = crate::app::buyer(&s, catalog, self.tracker.progress.as_ref());
+        let rounds = || ts_core::ammo::rounds(catalog.items()).filter(|(_, a)| a.caliber == PREVIEW_CALIBER);
+        let rare = |i: &ts_core::Item| crate::app::verdict(i, catalog, buyer.as_ref()).is_some_and(|v| v.verdict == AmmoVerdict::Rare);
+        let (item, _) = rounds().filter(|(i, _)| rare(i)).max_by_key(|(_, a)| a.penetration).or_else(|| rounds().next())?;
+        let item_index = catalog.items().iter().position(|i| i.id == item.id)?;
+        let rules = s.sell_rules();
+        Some(cards::price_card(&cards::PriceInput {
+            item,
+            summary: &ts_core::pricing::summarize(item, catalog, &rules),
+            ident: &ts_scan::Identification {
+                item_index,
+                score: 1.0,
+                confidence: ts_scan::Confidence::High,
+                doubt: None,
+                alternatives: vec![],
+            },
+            catalog,
+            fields: s.effective_fields(),
+            rules: &rules,
+            ammo: crate::app::verdict(item, catalog, buyer.as_ref()),
+            labels: labels::for_locale(self.ui_locale()),
+            now: ts_core::time::now_unix(),
+        }))
     }
 
     fn tab_general(&mut self, ui: &mut egui::Ui) {
@@ -682,11 +857,12 @@ impl SettingsApp {
         }
     }
 
-    /// Sample card drawn by the overlay engine.
     /// Sample card shown in the preview, with the rows the game would show.
     fn preview_card(&self) -> Card {
         let l = labels::for_locale(self.ui_locale());
-        let mut card = cards::sample_card(self.edit.effective_fields(), &self.edit.sell_rules(), l, self.edit.general.game_mode);
+        let s = self.resolved();
+        let mut card =
+            self.preview_round().unwrap_or_else(|| cards::sample_card(s.effective_fields(), &s.sell_rules(), l, s.general.game_mode));
         if self.edit.overlay.display == DisplayMode::Panel && !self.edit.overlay.panel.locked {
             card.footer = Some(format!("{}\n{}", card.footer.take().unwrap_or_default(), l.panel_hint).trim().to_owned());
         }
@@ -694,10 +870,12 @@ impl SettingsApp {
     }
 
     fn refresh_preview(&mut self, ctx: &egui::Context) {
-        if self.preview_of.as_ref() == Some(&self.edit) {
+        let shown =
+            (self.edit.clone(), self.catalog.as_ref().filter(|_| self.tab == Tab::Ammo).map(|c| c.mode()), self.tracker.progress.clone());
+        if self.preview_of.as_ref() == Some(&shown) {
             return;
         }
-        self.preview_of = Some(self.edit.clone());
+        self.preview_of = Some(shown);
         let card = self.preview_card();
         let scale = self.game_scale * self.edit.overlay.scale;
         let Ok((w, h, bgra)) = ts_overlay::render_preview(&card, &style(&self.edit), scale) else { return };
@@ -842,6 +1020,7 @@ impl SettingsApp {
                     (Tab::Display, "tab_display"),
                     (Tab::Look, "tab_look"),
                     (Tab::Content, "tab_content"),
+                    (Tab::Ammo, "tab_ammo"),
                     (Tab::General, "tab_general"),
                 ] {
                     let label = self.t(key);
@@ -849,7 +1028,7 @@ impl SettingsApp {
                 }
             });
             ui.separator();
-            if !self.edit.advice_available() {
+            if !self.resolved().advice_available() {
                 self.ic_warning(ui);
             }
             egui::ScrollArea::vertical().id_salt("settings_scroll").show(ui, |ui| {
@@ -859,6 +1038,7 @@ impl SettingsApp {
                     Tab::Display => self.tab_display(ui),
                     Tab::Look => self.tab_look(ui),
                     Tab::Content => self.tab_content(ui),
+                    Tab::Ammo => self.tab_ammo(ui),
                     Tab::General => self.tab_general(ui),
                 }
                 ui.add_space(16.0);
@@ -893,6 +1073,52 @@ impl SettingsApp {
         }
         ui.add_space(6.0);
     }
+}
+
+/// Page where the player creates a token.
+const TRACKER_PAGE: &str = "https://tarkovtracker.org/settings#api";
+/// Caliber of the round shown in the preview.
+const PREVIEW_CALIBER: &str = "Caliber556x45NATO";
+
+fn tracker_state(s: &Settings, paths: &AppPaths) -> TrackerState {
+    let mode = s.general.game_mode;
+    TrackerState::load(&paths.cache_dir, mode, s.progress.mode(mode).token.token_for(mode))
+}
+
+type Offer<'a> = (&'a ts_core::Item, &'a ts_core::AmmoOffer);
+
+/// Every offer of a trader for a round.
+fn ammo_offers(catalog: &Catalog) -> Vec<Offer<'_>> {
+    ts_core::ammo::rounds(catalog.items()).flat_map(|(i, a)| a.offers.iter().map(move |o| (i, o))).collect()
+}
+
+/// Quest that unlocks rounds.
+struct QuestRounds {
+    quest: String,
+    name: Option<String>,
+    /// Trader, level and rounds, for display.
+    rounds: String,
+}
+
+/// Quests that unlock rounds, by trader.
+fn quest_rounds(catalog: &Catalog, offers: &[Offer]) -> Vec<QuestRounds> {
+    let mut quests: std::collections::BTreeMap<_, (Option<&str>, Vec<String>)> = Default::default();
+    for (item, offer) in offers {
+        let Some(quest) = &offer.quest else { continue };
+        let trader = catalog.trader_by_id(&offer.trader_id).map_or("?", |t| t.display_name());
+        let caliber = item.ammo.as_ref().map_or("", |a| ts_core::ammo::caliber_label(&a.caliber));
+        let (name, rounds) = quests.entry((trader, offer.level, quest.as_str())).or_default();
+        *name = offer.quest_name.as_deref();
+        rounds.push(format!("{caliber} {}", item.short_name));
+    }
+    quests
+        .into_iter()
+        .map(|((trader, level, quest), (name, rounds))| QuestRounds {
+            quest: quest.to_owned(),
+            name: name.map(str::to_owned),
+            rounds: format!("{trader} {level} · {}", rounds.join(", ")),
+        })
+        .collect()
 }
 
 fn section(ui: &mut egui::Ui, title: &str) {
@@ -954,7 +1180,7 @@ fn shots_of(
     prefix: &str,
     shots: &[(Tab, DisplayMode, &str)],
 ) -> Result<()> {
-    let tmp = std::env::temp_dir().join(format!("ts-readme-{}", std::process::id()));
+    let tmp = std::env::temp_dir().join(format!("ts-readme-{prefix}{}", std::process::id()));
     let paths = AppPaths::under(&tmp, true);
     paths.ensure_dirs()?;
     let (store, _) = ConfigStore::open(&paths.config_file)?;
@@ -962,6 +1188,9 @@ fn shots_of(
     app.edit.general.ui_language = LanguageSetting::Fixed(ui);
     app.edit.fees.intel_center_level = intel_center_level;
     app.edit.fees.hideout_management_level = 20;
+    if intel_center_level.is_some() {
+        app.edit.progress.pvp.traders = [("prapor", 3), ("peacekeeper", 3), ("jaeger", 2)].map(|(t, l)| (t.to_owned(), l)).into();
+    }
     app.edit.scan.auto.enabled = true;
     // Fixed reference screen: the images do not depend on the machine, and stay
     // sharp on a high-density screen.
@@ -1011,7 +1240,17 @@ mod tests {
 
     #[test]
     #[ignore = "writes images for a manual review"]
-    fn review_shots() {
+    fn review_shots_fr() {
+        review(None, Locale::Fr, "fr-");
+    }
+
+    #[test]
+    #[ignore = "writes images for a manual review"]
+    fn review_shots_en() {
+        review(Some(2), Locale::En, "en-");
+    }
+
+    fn review(intel_center_level: Option<u8>, ui: Locale, prefix: &str) {
         let dir = std::path::PathBuf::from(std::env::var("RUBLENS_SHOTS").expect("RUBLENS_SHOTS"));
         std::fs::create_dir_all(&dir).unwrap();
         let all = [
@@ -1020,10 +1259,10 @@ mod tests {
             (Tab::Display, DisplayMode::Panel, "display-panel.png"),
             (Tab::Look, DisplayMode::Card, "look.png"),
             (Tab::Content, DisplayMode::Card, "content.png"),
+            (Tab::Ammo, DisplayMode::Card, "ammo.png"),
             (Tab::General, DisplayMode::Card, "general.png"),
         ];
-        shots_of(&dir, None, Locale::Fr, "fr-", &all).unwrap();
-        shots_of(&dir, Some(2), Locale::En, "en-", &all).unwrap();
+        shots_of(&dir, intel_center_level, ui, prefix, &all).unwrap();
     }
 
     /// Temporary folder owned by the test, removed at the end.
@@ -1092,7 +1331,7 @@ mod tests {
         let dir = TempDir::new("tabs");
         let mut app = app(dir.path());
         let ctx = egui::Context::default();
-        for tab in [Tab::Scan, Tab::Display, Tab::Look, Tab::Content, Tab::General] {
+        for tab in [Tab::Scan, Tab::Display, Tab::Look, Tab::Content, Tab::Ammo, Tab::General] {
             app.tab = tab;
             for display in [DisplayMode::Card, DisplayMode::Panel] {
                 app.edit.overlay.display = display;
@@ -1101,6 +1340,29 @@ mod tests {
         }
         let (_, (w, h)) = app.preview.as_ref().expect("preview drawn");
         assert!(*w > 100 && *h > 60, "{w}x{h}");
+    }
+
+    #[test]
+    fn the_ammo_tab_marks_a_round_once_a_trader_level_is_known() {
+        let dir = TempDir::new("ammo");
+        let mut app = app(dir.path());
+        let ctx = egui::Context::default();
+        app.tab = Tab::Ammo;
+        frame(&ctx, &mut app, vec![]);
+        assert_eq!(app.preview_card().banner, None);
+        app.edit.progress.pvp.traders.insert("peacekeeper".into(), 2);
+        assert!(matches!(app.preview_card().banner, Some((ts_overlay::Mark::Rare, _))));
+        let catalog = app.catalog.as_ref().unwrap();
+        let offers = ammo_offers(catalog);
+        let quests = quest_rounds(catalog, &offers);
+        assert!(!quests.is_empty() && quests.iter().all(|q| q.name.is_some() && !q.rounds.contains('?')));
+
+        // A token of the other mode is explained, not sent.
+        assert_eq!(app.tracker_status(), None);
+        app.edit.progress.pvp.token.0 = "PVE_x".into();
+        assert!(app.tracker_status().unwrap().0.contains("PvP"));
+        app.edit.progress.pvp.token.0 = "PVP_x".into();
+        assert_eq!(app.tracker_status().unwrap().0, app.t("tracker_waiting"));
     }
 
     #[test]

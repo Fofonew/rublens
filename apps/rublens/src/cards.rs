@@ -4,9 +4,9 @@
 use crate::labels::Labels;
 use ts_config::OverlayFields;
 use ts_core::format::{compact, group_thousands, money, rub};
-use ts_core::{AdviceReason, BestSale, Catalog, DataOrigin, GameMode, Item, Locale, PriceSummary, SellRules};
+use ts_core::{AdviceReason, AmmoAdvice, AmmoVerdict, BestSale, Catalog, DataOrigin, GameMode, Item, Locale, PriceSummary, SellRules};
 use ts_data::DataStatus;
-use ts_overlay::{Accent, Card, Row, Tag, TagKind, Tone};
+use ts_overlay::{Accent, Card, Mark, Row, Tag, TagKind, Tone};
 use ts_platform::Rect;
 use ts_scan::{Confidence, Identification};
 
@@ -18,6 +18,8 @@ pub struct PriceInput<'a> {
     pub fields: OverlayFields,
     /// Advice thresholds (to explain the advice when a threshold is not met).
     pub rules: &'a SellRules,
+    /// Verdict on a round or an ammo pack.
+    pub ammo: Option<AmmoAdvice<'a>>,
     pub labels: &'a Labels,
     pub now: i64,
 }
@@ -28,7 +30,24 @@ pub fn price_card(p: &PriceInput) -> Card {
     let slots = u64::from(s.slots.max(1));
     let per_slot = |v: u64| format!("{}{}", rub(v / slots), l.per_slot);
     let mut rows = Vec::new();
+    let ammo = p.ammo.as_ref().filter(|_| p.fields.ammo_keep);
+    if let Some(a) = ammo {
+        rows.push(ammo_row(a, l));
+        rows.extend(locked_row(a, l));
+    }
+    // A doubtful read marks nothing: the same short name exists in several
+    // calibers.
+    let banner = ammo.filter(|_| p.ident.confidence == Confidence::High).and_then(|a| {
+        let text = match (a.verdict, a.locked) {
+            (AmmoVerdict::Rare, Some(_)) => l.ammo_keep_locked,
+            (AmmoVerdict::Rare, None) => l.ammo_keep_rare,
+            _ => l.ammo_keep_best,
+        };
+        Some((mark(a.verdict)?, text.to_owned()))
+    });
+    // No "sell" under "keep".
     if p.fields.advice
+        && banner.is_none()
         && let Some(row) = advice_row(s, p.rules, l)
     {
         rows.push(row);
@@ -119,12 +138,42 @@ pub fn price_card(p: &PriceInput) -> Card {
     }
 
     Card {
+        banner,
         title: item.display_name(),
         subtitle: (!subtitle.is_empty()).then(|| subtitle.join(" · ")),
         rows,
         footer: (!footer.is_empty()).then(|| footer.join("\n")),
         tone: if p.ident.confidence == Confidence::High { Tone::Normal } else { Tone::Uncertain },
     }
+}
+
+/// Mark of the rounds worth keeping.
+pub fn mark(v: AmmoVerdict) -> Option<Mark> {
+    match v {
+        AmmoVerdict::Rare => Some(Mark::Rare),
+        AmmoVerdict::BestOnSale => Some(Mark::BestOnSale),
+        AmmoVerdict::Ordinary => None,
+    }
+}
+
+/// Penetration of the round, next to the best one on sale: "44 · on sale: 31 (M855)".
+fn ammo_row(a: &AmmoAdvice, l: &Labels) -> Row {
+    let row = Row::new(l.penetration, a.stats.penetration.to_string());
+    match (a.verdict, a.best) {
+        (AmmoVerdict::BestOnSale, _) => row,
+        (_, None) => row.detail(l.ammo_none_on_sale),
+        (_, Some((best, stats))) => row.detail(l.pair(l.ammo_on_sale, &format!("{} ({})", stats.penetration, best.short_name))),
+    }
+}
+
+/// Who sells the round once unlocked: "Sold by   Peacekeeper 4 · quest not done: The Cleaner".
+fn locked_row(a: &AmmoAdvice, l: &Labels) -> Option<Row> {
+    let offer = a.locked?;
+    let row = Row::new(l.ammo_sold_by, format!("{} {}", offer.trader, offer.level));
+    Some(match offer.quest {
+        Some(quest) => row.detail(l.pair(l.ammo_quest_left, quest)),
+        None => row.detail(l.ammo_level_left),
+    })
 }
 
 /// Confirms the price put on the clipboard.
@@ -139,16 +188,25 @@ const TWIN_SPREAD: f64 = 1.25;
 /// Label of an item of the stash: where to sell it, and the price there.
 /// `twins`: other items it may be. With about the same price, the label shows
 /// it as uncertain; otherwise only the tooltip can tell, and the label says so.
-pub fn price_tag(cell: Rect, s: &PriceSummary, twins: &[PriceSummary], l: &Labels) -> Tag {
-    let (kind, place, value) = sale(s, l);
+pub fn price_tag(cell: Rect, s: &PriceSummary, twins: &[PriceSummary], mark: Option<Mark>, l: &Labels) -> Tag {
+    let (kind, mut place, value) = sale(s, l);
+    if let Some(m) = mark {
+        place = if m == Mark::Rare { l.stash_keep_rare } else { l.stash_keep_best }.to_owned();
+    }
     if !twins.iter().map(|t| sale(t, l)).all(|(k, _, v)| k == kind && close(v, value)) {
-        return Tag { cell, kind: TagKind::Unknown, place: l.stash_hover.to_owned(), price: "?".to_owned() };
+        return Tag {
+            cell,
+            kind: TagKind::Unknown,
+            place: if mark.is_some() { place } else { l.stash_hover.to_owned() },
+            price: "?".to_owned(),
+            mark,
+        };
     }
     let mut price = value.map_or_else(|| "–".to_owned(), |v| compact(v, if l.decimal_comma { ',' } else { '.' }));
     if !twins.is_empty() {
         price.push_str(" ?");
     }
-    Tag { cell, kind, place, price }
+    Tag { cell, kind, place, price, mark }
 }
 
 /// Where an item sells best, and its price there.
@@ -287,6 +345,7 @@ pub fn ready_card(r: &ReadyInput) -> Card {
         footer.push(w.to_owned());
     }
     Card {
+        banner: None,
         title: l.ready.to_owned(),
         subtitle: None,
         rows,
@@ -338,13 +397,24 @@ pub fn sample_card(fields: OverlayFields, rules: &SellRules, labels: &Labels, mo
         background_color: None,
         wiki_page: None,
         ammo: None,
+        pack_of: None,
     };
     let traders = vec![Trader { id: "t".into(), name: "Peacekeeper".into(), normalized_name: "peacekeeper".into(), image_link: None }];
     let catalog = Catalog::new(mode, Locale::En, ts_core::DataOrigin::Network, 1_000, vec![item], traders, FleaMarket::default());
     let it = catalog.item(0).expect("sample item");
     let summary = ts_core::pricing::summarize(it, &catalog, rules);
     let ident = Identification { item_index: 0, score: 1.0, confidence: Confidence::High, doubt: None, alternatives: vec![] };
-    price_card(&PriceInput { item: it, summary: &summary, ident: &ident, catalog: &catalog, fields, rules, labels, now: 1_000 + 180 })
+    price_card(&PriceInput {
+        item: it,
+        summary: &summary,
+        ident: &ident,
+        catalog: &catalog,
+        fields,
+        rules,
+        ammo: None,
+        labels,
+        now: 1_000 + 180,
+    })
 }
 
 #[cfg(test)]
@@ -378,6 +448,7 @@ mod tests {
             background_color: None,
             wiki_page: None,
             ammo: None,
+            pack_of: None,
         }
     }
 
@@ -421,7 +492,7 @@ mod tests {
         let fr = for_locale(Locale::Fr);
         let label = |i: usize, twins: &[usize]| {
             let twins: Vec<_> = twins.iter().map(|&t| price(t)).collect();
-            let t = price_tag(Rect::new(0, 0, 84, 84), &price(i), &twins, fr);
+            let t = price_tag(Rect::new(0, 0, 84, 84), &price(i), &twins, None, fr);
             (t.kind, t.place, t.price)
         };
         assert_eq!(label(0, &[]), (TagKind::Flea, "Flea".into(), "21,5k".into()));
@@ -433,6 +504,51 @@ mod tests {
         assert_eq!(label(1, &[2, 3]), (TagKind::Unknown, "Survoler".into(), "?".into()));
         assert_eq!(label(1, &[0]).0, TagKind::Unknown);
         assert_eq!(label(1, &[4]).0, TagKind::Unknown);
+    }
+
+    #[test]
+    fn rounds_worth_keeping_have_a_banner() {
+        let stats = |penetration| ts_core::AmmoStats {
+            caliber: "Caliber545x39".into(),
+            projectiles: 1,
+            damage: 45,
+            penetration,
+            armor_damage: 40,
+            fragmentation: 0.2,
+            speed: 900,
+            offers: vec![],
+        };
+        let c = catalog(vec![item(), Item { short_name: "BT".into(), ..item() }]);
+        let (rare, sold) = (stats(54), stats(37));
+        let card = |verdict, known: bool, confidence, fields| {
+            let best = known.then(|| (c.item(1).unwrap(), &sold));
+            price_card(&PriceInput {
+                item: c.item(0).unwrap(),
+                summary: &ts_core::pricing::summarize(c.item(0).unwrap(), &c, &SellRules::default()),
+                ident: &ident(confidence, vec![]),
+                catalog: &c,
+                fields,
+                rules: &SellRules::default(),
+                ammo: Some(AmmoAdvice { verdict, stats: &rare, best, locked: None }),
+                labels: for_locale(Locale::Fr),
+                now: 1_000,
+            })
+        };
+        let all = OverlayFields::default();
+        let keep = card(AmmoVerdict::Rare, true, Confidence::High, all);
+        assert_eq!(keep.banner.as_ref().unwrap().0, Mark::Rare);
+        assert_eq!((keep.rows[0].value.as_str(), keep.rows[0].detail.as_deref()), ("54", Some("max. en vente : 37 (BT)")));
+        assert_eq!(card(AmmoVerdict::Rare, false, Confidence::High, all).rows[0].detail.as_deref(), Some("aucune en vente"));
+        assert_eq!(card(AmmoVerdict::BestOnSale, true, Confidence::High, all).banner.unwrap().0, Mark::BestOnSale);
+        // "Keep" and "sell" never show together.
+        assert!(keep.rows.iter().all(|r| r.label != "Vendre"));
+        let ordinary = card(AmmoVerdict::Ordinary, true, Confidence::High, all);
+        assert_eq!(ordinary.banner, None);
+        assert!(ordinary.rows.iter().any(|r| r.label == "Vendre"));
+        // A doubtful read marks nothing, and the option turns it all off.
+        assert_eq!(card(AmmoVerdict::Rare, true, Confidence::Low, all).banner, None);
+        let off = card(AmmoVerdict::Rare, true, Confidence::High, OverlayFields { ammo_keep: false, ..all });
+        assert!(off.banner.is_none() && off.rows.iter().all(|r| r.label != "Pénétration"));
     }
 
     #[test]
@@ -448,6 +564,7 @@ mod tests {
             catalog: &c,
             fields: OverlayFields::default(),
             rules: &SellRules::default(),
+            ammo: None,
             labels: for_locale(Locale::Fr),
             now: 1_000 + 360,
         });
@@ -488,6 +605,7 @@ mod tests {
             catalog: &c,
             fields: OverlayFields::default(),
             rules: &SellRules::default(),
+            ammo: None,
             labels: for_locale(Locale::En),
             now: 1_000,
         });
@@ -511,6 +629,7 @@ mod tests {
             catalog: &c,
             fields: OverlayFields::default(),
             rules: &SellRules::default(),
+            ammo: None,
             labels: for_locale(Locale::Fr),
             now: 1_000,
         });
@@ -536,6 +655,7 @@ mod tests {
             catalog: &c,
             fields: OverlayFields::default(),
             rules: &rules,
+            ammo: None,
             labels: for_locale(Locale::Fr),
             now: 1_000,
         });
@@ -556,6 +676,7 @@ mod tests {
             catalog: &c,
             fields,
             rules: &rules,
+            ammo: None,
             labels: for_locale(Locale::Fr),
             now: 1_000,
         });
@@ -601,6 +722,7 @@ mod tests {
                     catalog: &c,
                     fields: OverlayFields::default(),
                     rules: &SellRules::default(),
+                    ammo: None,
                     labels: l,
                     now: 1_000 + 360,
                 })

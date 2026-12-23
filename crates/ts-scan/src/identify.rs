@@ -149,7 +149,7 @@ const MAX_WRONG: f32 = 0.12;
 /// digit that tells two magazines apart weighs almost nothing in a score.
 /// About 5,500 names are compared, so this only runs on doubtful reads.
 fn closest_name(catalog: &Catalog, text: &str, clipped: bool, policy: &MatchPolicy) -> Option<Identification> {
-    let read: Vec<char> = folded(text).chars().collect();
+    let read: Vec<char> = folded_name(text).chars().collect();
     if read.is_empty() || clipped {
         return None;
     }
@@ -158,7 +158,7 @@ fn closest_name(catalog: &Catalog, text: &str, clipped: bool, policy: &MatchPoli
     let near = |wrong: usize| if wrong == 0 { 0 } else { wrong + 1 };
     let mut names: Vec<(usize, usize)> = Vec::new();
     for (i, item) in catalog.items().iter().enumerate() {
-        let name: Vec<char> = folded(&item.name).chars().collect();
+        let name: Vec<char> = folded_name(&item.name).chars().collect();
         if name.len().abs_diff(read.len()) <= limit + 1 {
             let wrong = edit_distance(&read, &name);
             if wrong <= limit + 1 {
@@ -292,9 +292,19 @@ const FOLDED_WEIGHT: f32 = 0.96;
 ///
 /// Quotes stuck to a name are read as letters, and a wide "U" as two strokes:
 /// "UBEY" with its quotes comes out as l'IJBEY'l.
+///
+/// An "m" is sometimes read as "rn", and a 9 as a "g": "9x39mm PAB-9" comes out
+/// as "gx39rnm PAB-g".
 fn folded(s: &str) -> String {
     let s = s.replace("l'", " ").replace("'l", " ").replace(['|', '!', '\\'], "l").replace('ë', "a").replace(['û', 'Û'], "o");
-    fold_digits(&normalize(&s).replace("ij", "u"))
+    fold_digits(&normalize(&s).replace("ij", "u").replace("rn", "m"))
+}
+
+/// Same for a full name, where an 8 read as an "e" or a "B" is merged too:
+/// "7.62x51mm M80" comes out as "7.62x51mrn Mea". No two full names become equal
+/// this way; some short names would ("M855" and "MBSS").
+fn folded_name(s: &str) -> String {
+    folded(s).replace(['b', 'e'], "8")
 }
 
 /// Maps the characters that the OCR confuses in the game font to a single
@@ -305,6 +315,7 @@ fn fold_digits(s: &str) -> String {
             'o' | 'q' | 'a' | 'd' | 'ø' => '0',
             'i' | 'l' => '1',
             's' => '5',
+            'g' => '9',
             ' ' => ' ',
             c => c,
         })
@@ -373,6 +384,7 @@ mod tests {
             background_color: None,
             wiki_page: None,
             ammo: None,
+            pack_of: None,
         }
     }
 
@@ -421,6 +433,22 @@ mod tests {
         identify_lines(c, &lines, false, &MatchPolicy::default())
             .filter(|i| i.confidence == Confidence::High)
             .map(|i| c.item(i.item_index).unwrap().name.clone())
+    }
+
+    #[test]
+    fn a_nine_read_as_a_g_and_an_m_as_two_letters() {
+        let c = named(&["9x39mm SP-5 gs", "9x39mm SP-6 gs", "9x39mm PAB-9 gs", "9x39mm SPP gs", "9x39mm BP gs"]);
+        // Reads taken from a real log.
+        assert_eq!(sure_name(&c, &["gx39rnm PAB-g gs"]).as_deref(), Some("9x39mm PAB-9 gs"));
+        assert_eq!(sure_name(&c, &["gx39rnm sp-6 gs"]).as_deref(), Some("9x39mm SP-6 gs"));
+    }
+
+    #[test]
+    fn an_eight_read_as_a_letter() {
+        let c = named(&["7.62x51mm M80", "7.62x51mm M80A1", "7.62x51mm M61", "7.62x51mm M62 Tracer", "7.62x51mm M993"]);
+        // Read taken from a real log.
+        assert_eq!(sure_name(&c, &["7.62x51mrn Mea"]).as_deref(), Some("7.62x51mm M80"));
+        assert_eq!(sure_name(&c, &["7.62x51mm MBO"]).as_deref(), Some("7.62x51mm M80"));
     }
 
     #[test]

@@ -464,6 +464,7 @@ fn snapshot(ctx: &Ctx, out: &PathBuf, langs: &str) -> Result<()> {
         for &l in &locales {
             keys.push(ResourceKey::ItemNames(mode, l));
             keys.push(ResourceKey::TraderNames(mode, l));
+            keys.push(ResourceKey::QuestNames(mode, l));
         }
         for key in keys {
             let t = Instant::now();

@@ -194,13 +194,17 @@ impl Renderer {
                 let width = (stripe + pad * 2.0 + place.width.max(price.width)).min(tag.cell.width() as f32 - 2.0);
                 let frame = rect_f(left, bottom - height, left + width, bottom);
                 target.PushAxisAlignedClip(&frame, D2D1_ANTIALIAS_MODE_ALIASED);
-                brush.SetColor(&color(p.background.with_alpha(0.88)));
+                let fill = tag.mark.map_or(p.background.with_alpha(0.88), |m| m.color(p));
+                brush.SetColor(&color(fill));
                 target.FillRectangle(&frame, &brush);
                 brush.SetColor(&color(tag.kind.color(p)));
                 target.FillRectangle(&rect_f(left, bottom - height, left + stripe, bottom), &brush);
+                if tag.mark.is_some() {
+                    brush.SetColor(&color(p.background));
+                }
                 let x = left + stripe + pad;
                 target.DrawTextLayout(Vector2::new(x, bottom - height), &place.layout, &brush, D2D1_DRAW_TEXT_OPTIONS_NONE);
-                brush.SetColor(&color(p.title));
+                brush.SetColor(&color(if tag.mark.is_some() { p.background } else { p.title }));
                 target.DrawTextLayout(Vector2::new(x, bottom - height + price_y), &price.layout, &brush, D2D1_DRAW_TEXT_OPTIONS_NONE);
                 target.PopAxisAlignedClip();
             }
@@ -324,6 +328,7 @@ impl Renderer {
         let f = self.fonts.as_ref().expect("fonts created before layout");
         let dw = &self.dwrite;
         let max_w = 440.0 * k;
+        let banner = card.banner.as_ref().map(|(_, s)| measure(dw, s, &f.value, max_w, false)).transpose()?;
         let title = measure(dw, &card.title, &f.title, max_w, true)?;
         let subtitle = card.subtitle.as_deref().map(|s| measure(dw, s, &f.subtitle, max_w, true)).transpose()?;
         let footer = card.footer.as_deref().map(|s| measure(dw, s, &f.footer, max_w, true)).transpose()?;
@@ -341,12 +346,20 @@ impl Renderer {
         let detail_w = rows.iter().filter_map(|r| r.detail.as_ref().map(|d| d.width)).fold(0.0, f32::max);
         let rows_w =
             if rows.is_empty() { 0.0 } else { label_w + m.col_gap + value_w + if detail_w > 0.0 { m.detail_gap + detail_w } else { 0.0 } };
-        let content_w =
-            [title.width, subtitle.as_ref().map_or(0.0, |s| s.width), footer.as_ref().map_or(0.0, |s| s.width), rows_w, m.min_content]
-                .into_iter()
-                .fold(0.0, f32::max);
+        let m_banner = banner.as_ref().map_or(0.0, |b| b.width);
+        let content_w = [
+            m_banner,
+            title.width,
+            subtitle.as_ref().map_or(0.0, |s| s.width),
+            footer.as_ref().map_or(0.0, |s| s.width),
+            rows_w,
+            m.min_content,
+        ]
+        .into_iter()
+        .fold(0.0, f32::max);
 
-        let mut y = m.pad;
+        let banner_h = banner.as_ref().map_or(0.0, |b| b.height + 2.0 * m.banner_pad);
+        let mut y = banner_h + m.pad;
         let title_y = y;
         y += title.height;
         let subtitle_y = y + m.line_gap;
@@ -376,6 +389,8 @@ impl Renderer {
             content_w,
             label_w,
             value_w,
+            banner,
+            banner_h,
             title: (title, title_y),
             subtitle: subtitle.map(|s| (s, subtitle_y)),
             footer: footer.map(|s| (s, footer_y)),
@@ -406,6 +421,16 @@ impl Renderer {
             set(p.border);
             target.DrawRoundedRectangle(&card_rect, &brush, 1.0, None);
 
+            if let (Some((mark, _)), Some(text)) = (&card.banner, &l.banner) {
+                // Rounded like the card at the top, straight at the bottom.
+                set(mark.color(p));
+                target.PushAxisAlignedClip(&rect_f(0.0, 0.0, w, l.banner_h), D2D1_ANTIALIAS_MODE_ALIASED);
+                target.FillRoundedRectangle(&card_rect, &brush);
+                target.PopAxisAlignedClip();
+                set(p.background);
+                target.DrawTextLayout(Vector2::new(m.content_x, m.banner_pad), &text.layout, &brush, D2D1_DRAW_TEXT_OPTIONS_NONE);
+            }
+
             // Accent stripe on the left: its color tells whether the result is certain.
             let tone = match card.tone {
                 Tone::Normal => p.best,
@@ -414,7 +439,7 @@ impl Renderer {
             };
             set(tone);
             let stripe = D2D1_ROUNDED_RECT {
-                rect: rect_f(m.stripe_x, m.pad, m.stripe_x + m.stripe_w, h - m.pad),
+                rect: rect_f(m.stripe_x, l.banner_h + m.pad, m.stripe_x + m.stripe_w, h - m.pad),
                 radiusX: m.stripe_w / 2.0,
                 radiusY: m.stripe_w / 2.0,
             };
@@ -485,6 +510,8 @@ struct Metrics {
     section_gap: f32,
     row_gap: f32,
     min_content: f32,
+    /// Above and below the text of the banner.
+    banner_pad: f32,
 }
 
 impl Metrics {
@@ -504,6 +531,7 @@ impl Metrics {
             section_gap: 7.0 * s,
             row_gap: 3.0 * s,
             min_content: 170.0 * k * spacing.max(0.8),
+            banner_pad: (4.0 * s).round().max(2.0),
         }
     }
 }
@@ -514,6 +542,9 @@ struct CardLayout {
     content_w: f32,
     label_w: f32,
     value_w: f32,
+    banner: Option<Text>,
+    /// 0 without a banner.
+    banner_h: f32,
     title: (Text, f32),
     subtitle: Option<(Text, f32)>,
     footer: Option<(Text, f32)>,

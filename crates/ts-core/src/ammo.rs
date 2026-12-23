@@ -1,6 +1,8 @@
-//! Ammunition statistics (ammo chart).
+//! Ammunition statistics (ammo chart), and which rounds are worth keeping.
 
+use crate::catalog::Catalog;
 use crate::model::Item;
+use crate::progress::Buyer;
 use serde::{Deserialize, Serialize};
 
 /// Ballistic statistics of a round (bullets and buckshot).
@@ -18,6 +20,24 @@ pub struct AmmoStats {
     pub fragmentation: f32,
     /// Muzzle velocity (m/s).
     pub speed: u32,
+    /// Traders who sell the round for money. Barters and crafts do not count:
+    /// they cost other items or time.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub offers: Vec<AmmoOffer>,
+}
+
+/// A round sold by a trader.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AmmoOffer {
+    pub trader_id: String,
+    /// Loyalty level required.
+    pub level: u8,
+    /// Quest to complete first, by identifier.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quest: Option<String>,
+    /// Name of that quest, in the catalog language.
+    #[serde(skip)]
+    pub quest_name: Option<String>,
 }
 
 /// Highest armor class of the game.
@@ -31,11 +51,82 @@ impl AmmoStats {
     pub fn armor_class(&self) -> Option<u32> {
         Some((self.penetration / PENETRATION_PER_CLASS).min(MAX_ARMOR_CLASS)).filter(|&c| c > 0)
     }
+
+    fn is_compared(&self) -> bool {
+        self.penetration > 0 && self.damage > 0
+    }
+
+    /// Order of the rounds of a caliber: penetration first, then the damage of
+    /// a whole shot.
+    fn rank(&self) -> (u32, u32) {
+        (self.penetration, self.damage.saturating_mul(self.projectiles))
+    }
+}
+
+/// Is a round worth keeping?
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AmmoVerdict {
+    /// Not on sale for the player, and better than all they can buy.
+    Rare,
+    /// The best round of its caliber the player can buy.
+    BestOnSale,
+    /// The player can buy better.
+    Ordinary,
+}
+
+/// Verdict on a round, with what it is compared to.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AmmoAdvice<'a> {
+    pub verdict: AmmoVerdict,
+    pub stats: &'a AmmoStats,
+    /// Best round of the caliber the player can buy.
+    pub best: Option<(&'a Item, &'a AmmoStats)>,
+    /// Offer the player has not unlocked, for a [`AmmoVerdict::Rare`] round.
+    /// Shown, so that a tracker that is not up to date is noticed.
+    pub locked: Option<LockedOffer<'a>>,
+}
+
+/// What an offer still asks from the player.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LockedOffer<'a> {
+    pub trader: &'a str,
+    pub level: u8,
+    /// Name of the quest left to do ("?" when unknown).
+    pub quest: Option<&'a str>,
+}
+
+/// Judges a round, or the round inside an ammo pack. `None` for other items
+/// and for the rounds that are not compared (flares, grenades).
+pub fn judge<'a>(item: &'a Item, catalog: &'a Catalog, buyer: &Buyer) -> Option<AmmoAdvice<'a>> {
+    let round = match &item.pack_of {
+        Some(id) => catalog.item_by_id(id)?,
+        None => item,
+    };
+    let stats = round.ammo.as_ref().filter(|a| a.is_compared())?;
+    let on_sale = |s: &AmmoStats| s.offers.iter().any(|o| buyer.can_buy(o));
+    let best = rounds(catalog.items()).filter(|(_, s)| s.caliber == stats.caliber && on_sale(s)).max_by_key(|(_, s)| s.rank());
+    let verdict = match best {
+        Some((_, b)) if on_sale(stats) => {
+            if stats.rank() == b.rank() {
+                AmmoVerdict::BestOnSale
+            } else {
+                AmmoVerdict::Ordinary
+            }
+        }
+        Some((_, b)) if stats.rank() <= b.rank() => AmmoVerdict::Ordinary,
+        _ => AmmoVerdict::Rare,
+    };
+    let locked = stats.offers.iter().filter(|_| verdict == AmmoVerdict::Rare).min_by_key(|o| o.level).map(|o| LockedOffer {
+        trader: catalog.trader_by_id(&o.trader_id).map_or("?", |t| t.display_name()),
+        level: o.level,
+        quest: buyer.lacks_quest(o).then(|| o.quest_name.as_deref().unwrap_or("?")),
+    });
+    Some(AmmoAdvice { verdict, stats, best, locked })
 }
 
 /// Rounds worth comparing: flares and toys (no penetration) are left out.
 pub fn rounds(items: &[Item]) -> impl Iterator<Item = (&Item, &AmmoStats)> {
-    items.iter().filter_map(|i| i.ammo.as_ref().map(|a| (i, a))).filter(|(_, a)| a.penetration > 0 && a.damage > 0)
+    items.iter().filter_map(|i| i.ammo.as_ref().map(|a| (i, a))).filter(|(_, a)| a.is_compared())
 }
 
 /// Usual names of the calibers, by game identifier (without `Caliber`).
@@ -86,7 +177,113 @@ mod tests {
             armor_damage: 40,
             fragmentation: 0.2,
             speed: 900,
+            offers: Vec::new(),
         }
+    }
+
+    /// Prapor sells `a` (level 1), `b` (level 3) and `q` (level 1, after a
+    /// quest); nobody sells `top` nor `weak`. `pack` holds `top`.
+    fn catalog() -> Catalog {
+        let item = |id: &str, ammo: Option<AmmoStats>, pack_of: Option<&str>| Item {
+            id: id.into(),
+            name: id.into(),
+            short_name: id.into(),
+            normalized_name: id.into(),
+            width: 1,
+            height: 1,
+            base_price: 1,
+            flags: crate::ItemFlags::empty(),
+            last_low_price: None,
+            avg24h_price: None,
+            low24h_price: None,
+            high24h_price: None,
+            change_last48h_percent: None,
+            last_offer_count: None,
+            updated: None,
+            min_level_for_flea: None,
+            sell_to_trader: vec![],
+            grid_image_link: None,
+            icon_link: None,
+            background_color: None,
+            wiki_page: None,
+            ammo,
+            pack_of: pack_of.map(Into::into),
+        };
+        let round = |id: &str, pen: u32, offer: Option<(u8, Option<&str>)>| {
+            let offers = offer
+                .map(|(level, quest)| AmmoOffer { trader_id: "p".into(), level, quest: quest.map(Into::into), quest_name: None })
+                .into_iter()
+                .collect();
+            item(id, Some(AmmoStats { offers, ..stats(pen) }), None)
+        };
+        let mut other = round("other", 5, None);
+        other.ammo.as_mut().unwrap().caliber = "Caliber12g".into();
+        let items = vec![
+            round("a", 20, Some((1, None))),
+            round("b", 40, Some((3, None))),
+            round("q", 45, Some((1, Some("quest")))),
+            round("top", 53, None),
+            round("weak", 11, None),
+            item("pack", None, Some("top")),
+            item("salewa", None, None),
+            other,
+        ];
+        let trader = crate::Trader { id: "p".into(), name: "Prapor".into(), normalized_name: "prapor".into(), image_link: None };
+        Catalog::new(
+            crate::GameMode::Regular,
+            crate::Locale::En,
+            crate::DataOrigin::Network,
+            0,
+            items,
+            vec![trader],
+            crate::FleaMarket::default(),
+        )
+    }
+
+    fn verdicts(c: &Catalog, buyer: &Buyer) -> Vec<(String, AmmoVerdict)> {
+        c.items().iter().filter_map(|i| judge(i, c, buyer).map(|a| (i.id.clone(), a.verdict))).collect()
+    }
+
+    #[test]
+    fn the_verdict_follows_what_the_player_can_buy() {
+        use crate::progress::{Manual, Progress};
+        use AmmoVerdict::*;
+        use std::collections::BTreeMap;
+        let c = catalog();
+        let (no_level, no_quest) = (BTreeMap::new(), BTreeMap::new());
+        let buyer = |tracker: Option<&Progress>, level: Option<u8>, quest: Option<bool>| {
+            let traders = level.map(|l| ("prapor".to_owned(), l)).into_iter().collect();
+            let quests = quest.map(|q| ("quest".to_owned(), q)).into_iter().collect();
+            Buyer::new(&c, tracker, Manual { traders: &traders, quests: &quests })
+        };
+        let is = |b: &Buyer, expected: [AmmoVerdict; 7]| {
+            let ids = ["a", "b", "q", "top", "weak", "pack", "other"];
+            let expected: Vec<_> = ids.iter().map(|i| i.to_string()).zip(expected).collect();
+            assert_eq!(verdicts(&c, b), expected);
+        };
+        // Level 1: "b" is out of reach, "q" is behind its quest.
+        is(&buyer(None, Some(1), None).unwrap(), [BestOnSale, Rare, Rare, Rare, Ordinary, Rare, Rare]);
+        is(&buyer(None, Some(3), None).unwrap(), [Ordinary, BestOnSale, Rare, Rare, Ordinary, Rare, Rare]);
+        is(&buyer(None, Some(3), Some(true)).unwrap(), [Ordinary, Ordinary, BestOnSale, Rare, Ordinary, Rare, Rare]);
+
+        // The tracker gives the same answers, and the corrections win over it.
+        let tracker = Progress { traders: [("p".to_owned(), 1)].into(), quests: ["quest".to_owned()].into(), intel_center_level: None };
+        assert_eq!(buyer(Some(&tracker), None, None), buyer(None, Some(1), Some(true)));
+        assert_eq!(buyer(Some(&tracker), Some(3), Some(false)), buyer(None, Some(3), None));
+
+        // Nothing known about the traders: no verdict at all.
+        assert_eq!(Buyer::new(&c, Some(&Progress::default()), Manual { traders: &no_level, quests: &no_quest }), None);
+        // An offer not unlocked yet is told, with what it asks.
+        let locked = |b: &Buyer, id: &str| judge(c.item_by_id(id).unwrap(), &c, b).unwrap().locked.map(|o| (o.level, o.quest.is_some()));
+        assert_eq!(locked(&buyer(None, Some(1), None).unwrap(), "b"), Some((3, false)));
+        assert_eq!(locked(&buyer(None, Some(3), None).unwrap(), "q"), Some((1, true)));
+        assert_eq!(locked(&buyer(None, Some(3), None).unwrap(), "b"), None);
+        assert_eq!(locked(&buyer(None, Some(3), None).unwrap(), "top"), None);
+
+        // The round to compare with is named.
+        let b = buyer(None, Some(3), None).unwrap();
+        assert_eq!(judge(c.item_by_id("pack").unwrap(), &c, &b).unwrap().best.unwrap().0.id, "b");
+        assert_eq!(judge(c.item_by_id("other").unwrap(), &c, &b).unwrap().best, None);
     }
 
     #[test]

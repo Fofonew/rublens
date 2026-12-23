@@ -513,6 +513,48 @@ A shortcut (F6) labels every item on screen with the best place to sell it and t
 
 Measured on 3440×1440 captures: 70 items in about 190 ms the first time, 60 ms once the names are known, 4 ms for a look with no change (plus the capture itself). The 252 captures of the hover scan give the same reads as before.
 
+## Rounds worth keeping (2026-12-23)
+
+Wanted: see at a glance, on a round or an ammo pack, whether to keep it. A good round is one the player cannot buy and that beats what they can buy, or the best one they can buy.
+
+**Data.** Only the quest names are a new download: `buyFromTrader` in the `items` file gives the trader, the loyalty level and the quest of each offer, and `containsItems` the round of each pack. On 2026-12-23, 185 rounds are compared, 12 offers need a quest, and all 229 packs hold a single kind of round. The cache format goes to version 4, for the same reason as version 2.
+
+**Rule** (`ts_core::ammo::judge`). Rounds of a caliber are ranked by penetration, then by the damage of a whole shot.
+
+| Trader levels, no quest done | Rounds marked, out of 185 |
+|---|---|
+| 1 | 123 |
+| 2 | 100 |
+| 3 | 85 |
+| 4 | 67 |
+
+Many rounds are marked, so the two reasons have two marks: ★ gold for a round that cannot be bought, ✓ green for the best one on sale, which can be bought again.
+
+Barters, crafts and flea packs do not count as "on sale": they cost items, time, or many times the price of a trader. Example: a pack of 50 M856A1 costs 69,999 ₽ on the flea, against 1,037 ₽ a round at Peacekeeper level 4.
+
+**Progress of the player.**
+
+| Option | Pros | Cons | Verdict |
+|---|---|---|---|
+| Player level only | One number | Trader levels also depend on reputation: often wrong | ❌ |
+| TarkovTracker only | Nothing to type | Wrong when the tracker is not up to date, needs an account | ❌ |
+| **TarkovTracker, corrected by hand** | Works with, without, or against the tracker | A few more settings | ✅ |
+
+- The API is `https://api.tarkovtracker.org/progress`. The old address `tarkovtracker.org/api/v2` answers 410.
+- Its answer holds the trader levels, the quests and the hideout. A token belongs to one game mode, named by its prefix; a token of the wrong mode is not sent.
+- One read every 5 min with an ETag, 288 a day at most (the free limit is 1,000).
+- The names of the quests come from the `tasks_<language>` file of tarkov.dev (68 KB, read again only when it changes), with an English copy in the executable.
+- The Intelligence Center level comes from the tracker when it is not set by hand.
+- Only the levels and the quests are stored in the cache folder, not the name of the player. The token is in `config.toml`, and never in the logs.
+- While no trader level is known, nothing is marked: with every trader at level 1, two rounds out of three would be.
+
+**Doubts.** Several calibers share the same short names (BP, PS, FMJ). A low-confidence read marks nothing, and a label is marked only if all its possible twins get the same verdict.
+
+**Tried in game** with a real token (2026-12-23).
+
+- Rounds got no mark because their name was misread, hence doubtful: "gx39rnm PAB-g gs" for "9x39mm PAB-9 gs", "7.62x51mrn Mea" for "7.62x51mm M80". The comparison of full names now merges 9 and "g", "m" and "rn", 8 and "e" or "B". None of the 5,239 English names becomes equal to another. On 252 captures, every item found stays the same. Short names do not merge 8 with letters: "M855" and "MBSS" would become equal.
+- The card said that no trader sells the M80, while Peacekeeper does after a quest. It now names the trader, the level and the quest left to do, so a tracker that is not up to date is noticed.
+
 ## Wiki page of an item (2026-12-22)
 
 A shortcut (F7) opens the wiki page of the pointed item, mostly to know what a key opens.

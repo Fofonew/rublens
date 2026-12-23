@@ -110,6 +110,7 @@ mod tests {
             background_color: None,
             wiki_page: None,
             ammo: None,
+            pack_of: None,
         }
     }
 

@@ -74,6 +74,23 @@ Point at an item and press F7: its page on the [Escape from Tarkov Wiki](https:/
 - An item without a known page opens a search for its name.
 - When several items share a name, Rublens asks you to wait for the tooltip rather than open the wrong page.
 
+### Rounds worth keeping
+
+Hover a round or an ammo pack: a colored band at the top of the card tells whether to keep it.
+
+- **★ gold**: your traders do not sell it, and it beats every round they sell you in that caliber. If a trader sells it once unlocked, the card names the level or the quest you miss.
+- **✓ green**: the best round your traders sell you.
+- No band: you can buy better. The Penetration row names the best round on sale.
+
+The same marks fill the labels of the prices on the items (F6).
+
+What you can buy depends on your trader levels and quests. Set them in the Ammo tab of the settings, in one of two ways:
+
+- With a [TarkovTracker](https://tarkovtracker.org/settings#api) token (read access is enough, one for PvP and one for PvE). Your Intelligence Center level is then read too.
+- By hand. A value set by hand always wins, so you can correct a tracker that is not up to date.
+
+Rounds are compared by penetration, then damage. Barters, crafts and flea market packs do not count as sold by your traders. The token stays on your computer, in `config.toml`, and is only sent to TarkovTracker.
+
 ### Ammo chart
 
 <p align="center"><img src="docs/img/ammo.png" alt="Ammo chart: damage and penetration of three calibers, with the statistics of one round"></p>
@@ -162,6 +179,7 @@ The app looks for a new version at start, then every 12 h. An available update s
 
 - Prices and reference icons come from [tarkov.dev](https://tarkov.dev). They are cached and stay available offline.
 - No account is needed. No personal data is sent.
+- If you enter a TarkovTracker token, it is sent to TarkovTracker, and nowhere else, to read your progress.
 - The app only reads the image of the game window, at the time of a scan, and the game's log files to know the mode. It does not read the game's memory, injects nothing and never simulates a key.
 - Screen captures are not saved. The card is left out of screen captures, so that a read never sees it over the game's text. Untick "Hide the card from captures" to see it in your screenshots and streams.
 

@@ -8,8 +8,9 @@ use ts_core::{FleaMarket, GameMode, Item, Locale, Trader};
 /// incompatible change: old files are then ignored.
 ///
 /// 2: ammunition statistics (without a new version, a 304 answer would keep
-/// old files that lack them). 3: wiki pages, for the same reason.
-pub const FORMAT_VERSION: u32 = 3;
+/// old files that lack them). 3: wiki pages, for the same reason. 4: traders
+/// who sell the rounds, content of the ammo packs.
+pub const FORMAT_VERSION: u32 = 4;
 
 /// A remote resource.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -21,12 +22,20 @@ pub enum ResourceKey {
     ItemNames(GameMode, Locale),
     /// Translations of trader names.
     TraderNames(GameMode, Locale),
+    /// Translations of quest names.
+    QuestNames(GameMode, Locale),
 }
 
 impl ResourceKey {
-    /// The 4 resources needed for a mode and a language.
-    pub fn set_for(mode: GameMode, locale: Locale) -> [ResourceKey; 4] {
-        [ResourceKey::Items(mode), ResourceKey::Traders(mode), ResourceKey::ItemNames(mode, locale), ResourceKey::TraderNames(mode, locale)]
+    /// The 5 resources needed for a mode and a language.
+    pub fn set_for(mode: GameMode, locale: Locale) -> [ResourceKey; 5] {
+        [
+            ResourceKey::Items(mode),
+            ResourceKey::Traders(mode),
+            ResourceKey::ItemNames(mode, locale),
+            ResourceKey::TraderNames(mode, locale),
+            ResourceKey::QuestNames(mode, locale),
+        ]
     }
 
     /// Path relative to the API root (`regular/items_fr`).
@@ -36,6 +45,7 @@ impl ResourceKey {
             ResourceKey::Traders(m) => format!("{}/traders", m.api_path()),
             ResourceKey::ItemNames(m, l) => format!("{}/items_{}", m.api_path(), l.code()),
             ResourceKey::TraderNames(m, l) => format!("{}/traders_{}", m.api_path(), l.code()),
+            ResourceKey::QuestNames(m, l) => format!("{}/tasks_{}", m.api_path(), l.code()),
         }
     }
 
@@ -82,7 +92,8 @@ pub struct TradersPayload {
 }
 
 /// Filtered translations: only the useful keys are kept
-/// (`<id> Name`, `<id> ShortName`, `<id> Nickname`).
+/// (`<id> Name`, `<id> ShortName`, `<id> Nickname`, and `<id> name` for the
+/// quests).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct NamesPayload {
     pub names: HashMap<String, String>,

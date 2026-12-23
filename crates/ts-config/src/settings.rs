@@ -7,8 +7,10 @@
 
 use crate::hotkey::Hotkey;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
-use ts_core::{FeeContext, FleaReference, GameMode, Locale, SellRules};
+use ts_core::progress::MAX_TRADER_LEVEL;
+use ts_core::{FeeContext, FleaReference, GameMode, Locale, Manual, Progress, SellRules};
 
 /// Configuration schema version, for future migrations.
 pub const SCHEMA_VERSION: u32 = 2;
@@ -21,6 +23,7 @@ pub struct Settings {
     pub data: DataSettings,
     pub fees: FeeSettings,
     pub sell: SellSettings,
+    pub progress: ProgressSettings,
     pub scan: ScanSettings,
     pub overlay: OverlaySettings,
     pub ammo: AmmoSettings,
@@ -39,6 +42,7 @@ impl Default for Settings {
             data: DataSettings::default(),
             fees: FeeSettings::default(),
             sell: SellSettings::default(),
+            progress: ProgressSettings::default(),
             scan: ScanSettings::default(),
             overlay: OverlaySettings::default(),
             ammo: AmmoSettings::default(),
@@ -213,6 +217,91 @@ impl Default for SellSettings {
     fn default() -> Self {
         let r = SellRules::default();
         SellSettings { flea_reference: r.reference, min_gain_percent: r.min_gain_percent, min_gain_rub: r.min_gain_rub }
+    }
+}
+
+/// Default address of the TarkovTracker API.
+pub const DEFAULT_TRACKER_URL: &str = "https://api.tarkovtracker.org";
+
+/// Progress of the player, to tell which rounds are worth keeping.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ProgressSettings {
+    /// TarkovTracker API (HTTPS).
+    pub tracker_url: String,
+    /// Interval between two reads (the tracker asks for 60 s or more, and
+    /// allows 1,000 reads a day).
+    pub refresh_interval_secs: u64,
+    pub pvp: ModeProgress,
+    pub pve: ModeProgress,
+}
+
+impl Default for ProgressSettings {
+    fn default() -> Self {
+        ProgressSettings {
+            tracker_url: DEFAULT_TRACKER_URL.into(),
+            refresh_interval_secs: 300,
+            pvp: ModeProgress::default(),
+            pve: ModeProgress::default(),
+        }
+    }
+}
+
+impl ProgressSettings {
+    pub fn mode(&self, mode: GameMode) -> &ModeProgress {
+        match mode {
+            GameMode::Regular => &self.pvp,
+            GameMode::Pve => &self.pve,
+        }
+    }
+
+    pub fn mode_mut(&mut self, mode: GameMode) -> &mut ModeProgress {
+        match mode {
+            GameMode::Regular => &mut self.pvp,
+            GameMode::Pve => &mut self.pve,
+        }
+    }
+}
+
+/// Progress in one game mode: PvP and PvE are two separate characters.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ModeProgress {
+    /// TarkovTracker token. Empty: no tracker.
+    pub token: Secret,
+    /// Trader levels set by hand (`prapor = 3`): they win over the tracker.
+    pub traders: BTreeMap<String, u8>,
+    /// Quests set by hand as completed or not, by identifier.
+    pub quests: BTreeMap<String, bool>,
+}
+
+impl ModeProgress {
+    pub fn manual(&self) -> Manual<'_> {
+        Manual { traders: &self.traders, quests: &self.quests }
+    }
+}
+
+/// Text that must not end up in the logs.
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Secret(pub String);
+
+impl std::fmt::Debug for Secret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(if self.0.is_empty() { "(empty)" } else { "(hidden)" })
+    }
+}
+
+impl Secret {
+    /// The token, if it can be one of `mode`. The tracker names the mode at the
+    /// start of its tokens; the seasonal character plays in PvP.
+    pub fn token_for(&self, mode: GameMode) -> Option<&str> {
+        let prefixes: &[&str] = match mode {
+            GameMode::Regular => &["PVP_", "SZN_"],
+            GameMode::Pve => &["PVE_"],
+        };
+        let valid = prefixes.iter().any(|p| self.0.starts_with(p)) && self.0.bytes().all(|b| b.is_ascii_graphic());
+        valid.then_some(self.0.as_str())
     }
 }
 
@@ -424,6 +513,8 @@ pub struct OverlayFields {
     pub flea_fee: bool,
     /// Advice: sell on the flea or to a trader.
     pub advice: bool,
+    /// Rounds and ammo packs worth keeping.
+    pub ammo_keep: bool,
     /// Subtitle: short name, size, mode.
     pub subtitle: bool,
     /// Price age and offline data.
@@ -440,6 +531,7 @@ impl Default for OverlayFields {
             per_slot: true,
             flea_fee: false,
             advice: true,
+            ammo_keep: true,
             subtitle: true,
             freshness: true,
         }
@@ -691,6 +783,20 @@ impl Settings {
         } else {
             self.update.manifest_url = url;
         }
+        let url = self.progress.tracker_url.trim().trim_end_matches('/').to_owned();
+        if !url.starts_with("https://") {
+            warnings.push(format!("progress.tracker_url \"{}\" must use https, default used", self.progress.tracker_url));
+            self.progress.tracker_url = DEFAULT_TRACKER_URL.into();
+        } else {
+            self.progress.tracker_url = url;
+        }
+        clamp_u64(&mut self.progress.refresh_interval_secs, 120, 86_400, "progress.refresh_interval_secs", &mut warnings);
+        for (name, mode) in [("pvp", &mut self.progress.pvp), ("pve", &mut self.progress.pve)] {
+            mode.token.0 = mode.token.0.trim().to_owned();
+            for (trader, level) in &mut mode.traders {
+                clamp_u8(level, 1, MAX_TRADER_LEVEL, &format!("progress.{name}.traders.{trader}"), &mut warnings);
+            }
+        }
         clamp_u64(&mut self.sell.min_gain_rub, 0, 100_000_000, "sell.min_gain_rub", &mut warnings);
         clamp_f32(&mut self.overlay.opacity, 0.2, 1.0, "overlay.opacity", &mut warnings);
         clamp_f32(&mut self.overlay.scale, 0.5, 3.0, "overlay.scale", &mut warnings);
@@ -808,6 +914,14 @@ impl Settings {
     /// The flea-or-trader advice needs the Intelligence Center level.
     pub fn advice_available(&self) -> bool {
         self.fees.intel_center_level.is_some()
+    }
+
+    /// These settings, with what they leave to the tracker filled in. The
+    /// result is for use, not for saving.
+    pub fn with_progress(&self, progress: Option<&Progress>) -> Settings {
+        let mut s = self.clone();
+        s.fees.intel_center_level = s.fees.intel_center_level.or(progress.and_then(|p| p.intel_center_level));
+        s
     }
 
     /// Rows to show: the advice needs the Intelligence Center level.
@@ -1054,6 +1168,34 @@ mod tests {
         let mut zero: Settings = toml::from_str("schema_version = 2\n[fees]\nintel_center_level = 0").unwrap();
         zero.validate();
         assert_eq!(zero.fees.intel_center_level, Some(0));
+    }
+
+    #[test]
+    fn progress_is_validated_and_the_token_stays_out_of_the_logs() {
+        let mut s: Settings = toml::from_str(
+            "[progress]\ntracker_url = \"http://x\"\nrefresh_interval_secs = 1\n[progress.pvp]\ntoken = \" PVP_abc \"\ntraders = { prapor = 9, jaeger = 0, skier = 2 }",
+        )
+        .unwrap();
+        assert_eq!(s.validate().len(), 4);
+        assert_eq!((s.progress.tracker_url.as_str(), s.progress.refresh_interval_secs), (DEFAULT_TRACKER_URL, 120));
+        let pvp = s.progress.mode(GameMode::Regular);
+        assert_eq!(pvp.traders.values().copied().collect::<Vec<_>>(), [1, 4, 2]);
+        assert_eq!(pvp.token.token_for(GameMode::Regular), Some("PVP_abc"));
+        assert_eq!(pvp.token.token_for(GameMode::Pve), None);
+        assert_eq!(Secret("PVP_a\r\nX: y".into()).token_for(GameMode::Regular), None);
+        assert!(!format!("{s:?}").contains("PVP_abc"));
+        let back: Settings = toml::from_str(&toml::to_string(&s).unwrap()).unwrap();
+        assert_eq!(back, s);
+    }
+
+    #[test]
+    fn the_level_set_by_hand_wins_over_the_tracker() {
+        let tracker = Progress { intel_center_level: Some(2), ..Progress::default() };
+        let mut s = Settings::default();
+        assert_eq!(s.with_progress(None).fees.intel_center_level, None);
+        assert_eq!(s.with_progress(Some(&tracker)).fees.intel_center_level, Some(2));
+        s.fees.intel_center_level = Some(3);
+        assert_eq!(s.with_progress(Some(&tracker)).fees.intel_center_level, Some(3));
     }
 
     #[test]

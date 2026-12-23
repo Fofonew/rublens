@@ -20,8 +20,8 @@ use ts_capture::{GdiCapturer, ScreenCapturer};
 use ts_config::{AppPaths, ConfigStore, DisplayMode, Hotkey, Settings};
 use ts_core::amount::undercut;
 use ts_core::pricing::summarize;
-use ts_core::{Catalog, GameMode, Locale, SellRules};
-use ts_data::{CatalogStore, DataConfig, DataService, IconConfig, IconStore};
+use ts_core::{AmmoAdvice, AmmoVerdict, Buyer, Catalog, GameMode, Item, Locale, Progress, SellRules};
+use ts_data::{CatalogStore, DataConfig, DataService, IconConfig, IconStore, TrackerConfig, TrackerService, TrackerState};
 use ts_input::{HotkeyEvent, HotkeyListener};
 use ts_ocr::WinOcr;
 use ts_overlay::{Card, Overlay, OverlayEvent, PanelRequest, ShowRequest, Style, TrayEntry, TrayMenu, external};
@@ -85,7 +85,11 @@ const INSPECT_CHECK: Duration = Duration::from_millis(500);
 struct App {
     paths: AppPaths,
     store: Arc<ConfigStore>,
+    /// Settings in use: the saved ones, completed by the tracker.
     settings: Arc<Settings>,
+    tracker: TrackerService,
+    /// Progress of the player in the current mode, from the tracker.
+    progress: Option<Progress>,
     detected_game_locale: Option<Locale>,
     locale: Locale,
     labels: &'static Labels,
@@ -228,12 +232,16 @@ struct StashView {
     found: bool,
     /// No item on screen since then.
     empty_since: Option<Instant>,
+    /// Last read, to draw the labels again without reading the screen.
+    items: Vec<StashItem>,
+    catalog: Arc<Catalog>,
 }
 
 pub fn run(paths: AppPaths, just_updated: bool) -> Result<()> {
     let (store, _) = ConfigStore::open(&paths.config_file).context("reading the configuration")?;
     let store = Arc::new(store);
-    let settings = store.get();
+    let progress = tracked_progress(&store.get(), &paths);
+    let settings = Arc::new(store.get().with_progress(progress.as_ref()));
 
     let game_settings = ts_platform::game_settings::read();
     if game_settings.fullscreen_mode.is_some_and(|m| !m.overlay_compatible()) {
@@ -253,6 +261,7 @@ pub fn run(paths: AppPaths, just_updated: bool) -> Result<()> {
     let (overlay, overlay_events) = Overlay::start(style(&settings), Some(TrayMenu::default())).context("creating the display")?;
 
     let icons = icon_store(&settings, &paths);
+    let tracker = TrackerService::start(tracker_config(&settings), paths.cache_dir.clone());
     let update_dir = paths.cache_dir.join("update");
     let mut app = App {
         hotkeys: Hotkeys::new(bindings(&settings)),
@@ -264,6 +273,8 @@ pub fn run(paths: AppPaths, just_updated: bool) -> Result<()> {
         paths,
         store,
         settings,
+        tracker,
+        progress,
         detected_game_locale,
         locale,
         labels,
@@ -297,6 +308,7 @@ pub fn run(paths: AppPaths, just_updated: bool) -> Result<()> {
     let config_updates = app.store.subscribe();
     let catalog_updates = app.catalogs.subscribe();
     let update_events = app.updates.events().clone();
+    let tracker_events = app.tracker.events().clone();
     let ticker = tick(TICK);
     app.on_tick();
     loop {
@@ -320,8 +332,9 @@ pub fn run(paths: AppPaths, just_updated: bool) -> Result<()> {
                 Ok(OverlayEvent::Menu(menu::QUIT)) | Err(_) => break,
                 Ok(ev) => app.on_overlay(ev),
             },
-            recv(config_updates) -> s => if let Ok(s) = s { app.apply(s) },
+            recv(config_updates) -> s => if let Ok(s) = s { app.use_settings(&s) },
             recv(catalog_updates) -> _ => app.on_catalog(),
+            recv(tracker_events) -> ev => if let Ok((mode, state)) = ev { app.on_progress(mode, state) },
             recv(update_events) -> ev => if let Ok(ev) = ev { app.on_update(ev) },
             recv(ticker) -> _ => app.on_tick(),
         }
@@ -544,6 +557,15 @@ impl App {
             a.cache.clear();
         }
         self.refresh_tray();
+    }
+
+    /// The tracker answered.
+    fn on_progress(&mut self, mode: GameMode, state: TrackerState) {
+        // The mode or the token may have changed since the read.
+        let config = tracker_config(&self.settings);
+        if mode == config.mode && state.is_from(config.token.as_deref()) && state.progress != self.progress {
+            self.use_progress(&self.store.get(), state.progress);
+        }
     }
 
     /// The game reported a mode (main menu choice): the prices follow it.
@@ -993,6 +1015,7 @@ impl App {
         let item = catalog.item(ident.item_index)?;
         let rules = self.settings.sell_rules();
         let summary = summarize(item, &catalog, &rules);
+        let buyer = buyer(&self.settings, &catalog, self.progress.as_ref());
         let card = cards::price_card(&PriceInput {
             item,
             summary: &summary,
@@ -1000,6 +1023,7 @@ impl App {
             catalog: &catalog,
             fields: self.settings.effective_fields(),
             rules: &rules,
+            ammo: verdict(item, &catalog, buyer.as_ref()),
             labels: self.labels,
             now: ts_core::time::now_unix(),
         });
@@ -1290,7 +1314,14 @@ impl App {
         match StashReader::start(self.locale) {
             Ok(reader) => {
                 let ticker = tick(Duration::from_millis(self.settings.stash.refresh_ms));
-                self.stash = Some(StashView { reader, ticker, found: false, empty_since: None });
+                self.stash = Some(StashView {
+                    reader,
+                    ticker,
+                    found: false,
+                    empty_since: None,
+                    items: Vec::new(),
+                    catalog: self.catalogs.catalog(),
+                });
                 self.on_stash_tick();
             }
             Err(e) => tracing::warn!("item prices unavailable: {e}"),
@@ -1336,7 +1367,8 @@ impl App {
                 return self.hide_stash();
             }
         };
-        if items.is_empty() {
+        (view.items, view.catalog) = (items, catalog);
+        if view.items.is_empty() {
             if !view.found {
                 self.hide_stash();
                 self.toast(Card::message(self.labels.stash_empty, None, ts_overlay::Tone::Error), Duration::from_secs(3));
@@ -1352,9 +1384,17 @@ impl App {
         view.empty_since = None;
         if !view.found {
             view.found = true;
-            tracing::info!("item prices: {} items", items.len());
+            tracing::info!("item prices: {} items", view.items.len());
         }
-        let tags = stash_tags(&items, &catalog, &self.settings.sell_rules(), self.labels);
+        self.draw_stash();
+    }
+
+    /// Draws the labels of the last read.
+    fn draw_stash(&self) {
+        let Some(view) = self.stash.as_ref().filter(|v| !v.items.is_empty()) else { return };
+        let shown = self.settings.overlay.fields.ammo_keep;
+        let buyer = shown.then(|| buyer(&self.settings, &view.catalog, self.progress.as_ref())).flatten();
+        let tags = stash_tags(&view.items, &view.catalog, &self.settings.sell_rules(), buyer.as_ref(), self.labels);
         let scale = self.game.as_ref().map_or(1.0, |g| g.ui_scale()) * self.settings.stash.size;
         self.overlay.tags(tags, scale);
     }
@@ -1392,10 +1432,26 @@ impl App {
         }
     }
 
+    /// Applies the saved settings, completed by the tracker.
+    fn use_settings(&mut self, saved: &Settings) {
+        let (new, old) = (tracker_config(saved), tracker_config(&self.settings));
+        // Another character: its last known progress, until the next read.
+        let other = (new.mode, &new.token) != (old.mode, &old.token);
+        let progress = if other { tracked_progress(saved, &self.paths) } else { self.progress.clone() };
+        self.tracker.set(new);
+        self.use_progress(saved, progress);
+    }
+
+    fn use_progress(&mut self, saved: &Settings, progress: Option<Progress>) {
+        let progress_changed = progress != self.progress;
+        self.progress = progress;
+        self.apply(Arc::new(saved.with_progress(self.progress.as_ref())), progress_changed);
+    }
+
     /// Applies new settings without restarting.
-    fn apply(&mut self, new: Arc<Settings>) {
+    fn apply(&mut self, new: Arc<Settings>, progress_changed: bool) {
         let old = std::mem::replace(&mut self.settings, new.clone());
-        if *old == *new {
+        if *old == *new && !progress_changed {
             return;
         }
         let locale = new.general.game_language.resolve(self.detected_game_locale);
@@ -1434,6 +1490,9 @@ impl App {
         if self.stash.is_some() && (sale(&new) != sale(&old) || new.scan.icons != old.scan.icons) {
             self.hide_stash();
             self.toggle_stash();
+        } else {
+            // The marks may have changed.
+            self.draw_stash();
         }
 
         // Auto scan.
@@ -1678,6 +1737,32 @@ fn icon_store(s: &Settings, paths: &AppPaths) -> Option<Arc<IconStore>> {
     })
 }
 
+fn tracker_config(s: &Settings) -> TrackerConfig {
+    let mode = s.general.game_mode;
+    TrackerConfig {
+        mode,
+        token: s.progress.mode(mode).token.token_for(mode).map(str::to_owned),
+        base_url: s.progress.tracker_url.clone(),
+        interval: Duration::from_secs(s.progress.refresh_interval_secs),
+        timeout: Duration::from_secs(s.data.request_timeout_secs),
+    }
+}
+
+/// Last progress read from the tracker in the current mode.
+pub fn tracked_progress(s: &Settings, paths: &AppPaths) -> Option<Progress> {
+    let mode = s.general.game_mode;
+    TrackerState::load(&paths.cache_dir, mode, s.progress.mode(mode).token.token_for(mode)).progress
+}
+
+/// What the player can buy, for the verdict on the rounds.
+pub fn buyer(s: &Settings, catalog: &Catalog, progress: Option<&Progress>) -> Option<Buyer> {
+    Buyer::new(catalog, progress, s.progress.mode(s.general.game_mode).manual())
+}
+
+pub fn verdict<'a>(item: &'a Item, catalog: &'a Catalog, buyer: Option<&Buyer>) -> Option<AmmoAdvice<'a>> {
+    ts_core::ammo::judge(item, catalog, buyer?)
+}
+
 fn data_config(s: &Settings, paths: &AppPaths, locale: Locale) -> DataConfig {
     DataConfig {
         mode: s.general.game_mode,
@@ -1772,13 +1857,16 @@ pub fn check(paths: &AppPaths) -> Result<()> {
 }
 
 /// Labels of the items read on screen.
-fn stash_tags(items: &[StashItem], catalog: &Catalog, rules: &SellRules, labels: &Labels) -> Vec<ts_overlay::Tag> {
+fn stash_tags(items: &[StashItem], catalog: &Catalog, rules: &SellRules, buyer: Option<&Buyer>, labels: &Labels) -> Vec<ts_overlay::Tag> {
     let price = |i: usize| catalog.item(i).map(|it| summarize(it, catalog, rules));
+    let judged = |i: usize| -> Option<AmmoVerdict> { Some(verdict(catalog.item(i)?, catalog, buyer)?.verdict) };
     items
         .iter()
         .filter_map(|i| {
+            // Marked only if all the items it may be get the same verdict.
+            let mark = judged(i.item).filter(|v| i.twins.iter().all(|&t| judged(t) == Some(*v))).and_then(cards::mark);
             let twins: Vec<_> = i.twins.iter().filter_map(|&t| price(t)).collect();
-            Some(cards::price_tag(i.cell, &price(i.item)?, &twins, labels))
+            Some(cards::price_tag(i.cell, &price(i.item)?, &twins, mark, labels))
         })
         .collect()
 }
@@ -1843,7 +1931,7 @@ pub fn stash_preview(paths: &AppPaths, png: &Path, out: &Path) -> Result<()> {
             if !i.twins.is_empty() { " ?" } else { "" }
         );
     }
-    let tags = stash_tags(&items, &job.catalog, &settings.sell_rules(), labels);
+    let tags = stash_tags(&items, &job.catalog, &settings.sell_rules(), buyer(&settings, &job.catalog, None).as_ref(), labels);
     let (w, h, bgra) = ts_overlay::render_tags(&tags, &style(&settings), ui_scale * settings.stash.size)?;
     if let Some(area) = ts_overlay::tags_area(&tags) {
         draw_over(&mut frame, Point::new(area.left, area.top), (w, h), &bgra);
@@ -1918,7 +2006,8 @@ pub fn scene_preview(paths: &AppPaths, png: &Path, cursor: Point, out: &Path) ->
 /// Off-screen preview of an item's card, with the local data.
 pub fn preview(paths: &AppPaths, query: &str, out: &Path) -> Result<()> {
     let (store, _) = ConfigStore::open(&paths.config_file).context("reading the configuration")?;
-    let settings = store.get();
+    let progress = tracked_progress(&store.get(), paths);
+    let settings = store.get().with_progress(progress.as_ref());
     let gs = ts_platform::game_settings::read();
     let locale = settings.general.game_language.resolve(gs.language.or_else(ts_platform::system::user_locale));
     let labels = labels::for_locale(settings.general.ui_language.resolve(ts_platform::system::user_locale()));
@@ -1935,6 +2024,7 @@ pub fn preview(paths: &AppPaths, query: &str, out: &Path) -> Result<()> {
         catalog: &catalog,
         fields: settings.effective_fields(),
         rules: &rules,
+        ammo: verdict(item, &catalog, buyer(&settings, &catalog, progress.as_ref()).as_ref()),
         labels,
         now: ts_core::time::now_unix(),
     });
@@ -1956,6 +2046,8 @@ fn documentation_settings(paths: &AppPaths) -> Result<Settings> {
     settings.overlay = ts_config::OverlaySettings::default();
     settings.price_copy = ts_config::PriceCopySettings::default();
     settings.fees.intel_center_level.get_or_insert(0);
+    // Neither the token nor the levels of this computer's player.
+    settings.progress = ts_config::ProgressSettings::default();
     Ok(settings)
 }
 
@@ -1978,6 +2070,7 @@ fn fresh_catalog(settings: &Settings, paths: &AppPaths) -> Arc<Catalog> {
 fn item_card(ident: &Identification, catalog: &Catalog, settings: &Settings, labels: &Labels) -> Result<Card> {
     let item = catalog.item(ident.item_index).context("item not found")?;
     let rules = settings.sell_rules();
+    let buyer = buyer(settings, catalog, None);
     Ok(cards::price_card(&PriceInput {
         item,
         summary: &summarize(item, catalog, &rules),
@@ -1985,6 +2078,7 @@ fn item_card(ident: &Identification, catalog: &Catalog, settings: &Settings, lab
         catalog,
         fields: settings.effective_fields(),
         rules: &rules,
+        ammo: verdict(item, catalog, buyer.as_ref()),
         labels,
         now: ts_core::time::now_unix(),
     }))
@@ -2036,6 +2130,30 @@ mod tests {
         assert_eq!(auto_read(Target::Tooltip, None, &p), AutoRead::Ignore);
         let sure = Identification { confidence: Confidence::High, ..low };
         assert_eq!(auto_read(Target::Cell, Some(&sure), &p), AutoRead::Show);
+    }
+
+    #[test]
+    fn a_label_is_marked_only_if_all_its_twins_agree() {
+        // Real rounds, from the embedded data.
+        let nowhere = std::env::temp_dir().join(format!("ts-marks-none-{}", std::process::id()));
+        let source = ts_data::HttpSource::new("https://localhost", Duration::from_secs(1), "test");
+        let catalog = ts_data::Loader::new(Arc::new(source), ts_data::DiskCache::new(nowhere))
+            .load_local(GameMode::Regular, Locale::En)
+            .expect("snapshot");
+        let index = |name: &str| catalog.items().iter().position(|i| i.normalized_name == name).unwrap();
+        let mut s = Settings::default();
+        s.progress.pvp.traders.insert("prapor".into(), 2);
+        let buyer = buyer(&s, &catalog, None);
+        let mark = |name: &str, twins: &[&str], buyer: Option<&Buyer>| {
+            let item = StashItem { cell: Rect::new(0, 0, 63, 63), item: index(name), twins: twins.iter().map(|t| index(t)).collect() };
+            stash_tags(&[item], &catalog, &s.sell_rules(), buyer, labels::for_locale(Locale::En))[0].mark
+        };
+        let (bs, pack, soft) = ("545x39mm-bs-gs", "545x39mm-bs-gs-ammo-pack-30-pcs", "545x39mm-hp");
+        assert_eq!(mark(bs, &[], buyer.as_ref()), Some(ts_overlay::Mark::Rare));
+        assert_eq!(mark(bs, &[pack], buyer.as_ref()), Some(ts_overlay::Mark::Rare));
+        assert_eq!(mark(bs, &[pack, soft], buyer.as_ref()), None);
+        assert_eq!(mark("545x39mm-ps-gs", &[], buyer.as_ref()), Some(ts_overlay::Mark::BestOnSale));
+        assert_eq!(mark(bs, &[], None), None);
     }
 
     #[test]

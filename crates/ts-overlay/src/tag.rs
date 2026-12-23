@@ -1,6 +1,6 @@
 //! Small price label drawn on an item: where to sell it, and for how much.
 
-use crate::{Color, Palette};
+use crate::{Color, Mark, Palette};
 use ts_platform::Rect;
 
 /// Meaning of a label, shown by its color.
@@ -25,6 +25,8 @@ pub struct Tag {
     /// Where to sell ("Flea", a trader).
     pub place: String,
     pub price: String,
+    /// Item worth keeping: the label is filled with the color of the mark.
+    pub mark: Option<Mark>,
 }
 
 impl TagKind {

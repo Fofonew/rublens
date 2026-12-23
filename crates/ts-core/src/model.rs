@@ -146,6 +146,9 @@ pub struct Item {
     /// Ammunition only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ammo: Option<crate::ammo::AmmoStats>,
+    /// Ammo packs only: identifier of the round inside.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pack_of: Option<String>,
 }
 
 impl Item {

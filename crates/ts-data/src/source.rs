@@ -31,13 +31,18 @@ pub struct HttpSource {
 
 impl HttpSource {
     pub fn new(base_url: &str, timeout: Duration, user_agent: &str) -> Self {
+        HttpSource { agent: Self::agent(timeout, user_agent), base_url: base_url.trim_end_matches('/').to_owned() }
+    }
+
+    /// HTTPS client with the settings shared by all our requests.
+    pub(crate) fn agent(timeout: Duration, user_agent: &str) -> ureq::Agent {
         // Native Windows TLS (SChannel) and the system certificate store:
         // no embedded crypto library, smaller binary.
         let tls = ureq::tls::TlsConfig::builder()
             .provider(ureq::tls::TlsProvider::NativeTls)
             .root_certs(ureq::tls::RootCerts::PlatformVerifier)
             .build();
-        let agent: ureq::Agent = ureq::Agent::config_builder()
+        ureq::Agent::config_builder()
             .tls_config(tls)
             .http_status_as_error(false)
             .https_only(true)
@@ -47,8 +52,7 @@ impl HttpSource {
             // The body can be large: the global budget is wider than the response one.
             .timeout_global(Some(timeout * 4))
             .build()
-            .into();
-        HttpSource { agent, base_url: base_url.trim_end_matches('/').to_owned() }
+            .into()
     }
 }
 

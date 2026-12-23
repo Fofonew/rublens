@@ -12,11 +12,13 @@
 //! | `GetItems()` copies everything on each call | shared immutable catalogue (`Arc`), published in one step (`ArcSwap`) |
 //!
 //! Layout:
-//! - [`resource`]: the 4 resources (items, traders, and their translations);
+//! - [`resource`]: the 5 resources (items, traders, and the translations of the items,
+//!   traders and quests);
 //! - [`source`]: HTTP fetching ([`RemoteSource`] trait, fake server in tests);
 //! - [`cache`] / [`snapshot`]: local storage, same format;
 //! - [`loader`]: builds a [`ts_core::Catalog`] from the resources;
-//! - [`service`]: refresh thread and shared [`CatalogStore`].
+//! - [`service`]: refresh thread and shared [`CatalogStore`];
+//! - [`tracker`]: progress of the player, from TarkovTracker.
 
 pub mod cache;
 pub mod icons;
@@ -26,6 +28,7 @@ pub mod resource;
 pub mod service;
 pub mod snapshot;
 pub mod source;
+pub mod tracker;
 
 pub use cache::DiskCache;
 pub use icons::{IconConfig, IconLookup, IconStore};
@@ -33,6 +36,7 @@ pub use loader::{Loader, RefreshReport, ResourceOutcome};
 pub use resource::ResourceKey;
 pub use service::{CatalogStore, DataConfig, DataService, DataStatus};
 pub use source::{HttpSource, RemoteSource};
+pub use tracker::{TrackerConfig, TrackerError, TrackerService, TrackerState};
 
 /// Errors of the data layer.
 #[derive(Debug, thiserror::Error)]

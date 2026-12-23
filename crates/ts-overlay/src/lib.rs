@@ -14,7 +14,7 @@ pub mod tag;
 #[cfg(windows)]
 mod win;
 
-pub use card::{Accent, Card, Row, Tone};
+pub use card::{Accent, Card, Mark, Row, Tone};
 pub use place::{Side, panel_fractions, panel_position, place};
 pub use style::{Color, Density, Palette, Style};
 pub use tag::{Tag, TagKind, tags_area};

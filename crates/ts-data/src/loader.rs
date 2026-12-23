@@ -1,4 +1,4 @@
-//! Builds a catalogue from the 4 resources, from the network, the disk cache
+//! Builds a catalogue from the 5 resources, from the network, the disk cache
 //! or the snapshot.
 
 use crate::cache::DiskCache;
@@ -31,6 +31,7 @@ struct Parts {
     traders: Option<Slot<TradersPayload>>,
     item_names: Option<Slot<NamesPayload>>,
     trader_names: Option<Slot<NamesPayload>>,
+    quest_names: Option<Slot<NamesPayload>>,
 }
 
 /// Result of refreshing one resource.
@@ -107,7 +108,7 @@ impl Loader {
         self.build(mode, locale)
     }
 
-    /// Revalidates / downloads the 4 resources, then builds the catalogue.
+    /// Revalidates / downloads the 5 resources, then builds the catalogue.
     ///
     /// A failed resource does not block the others: the local copy is kept.
     /// Error only if no item data is available.
@@ -116,7 +117,7 @@ impl Loader {
         if self.target != Some((mode, locale)) {
             self.switch_target(mode, locale);
         }
-        let mut reports = Vec::with_capacity(4);
+        let mut reports = Vec::with_capacity(5);
         let src = &*self.source;
         let cache = &self.cache;
         refresh_slot(
@@ -151,6 +152,14 @@ impl Loader {
             |r| serde_json::from_reader::<_, NamesFile>(r).map(NamesFile::into_payload),
             &mut reports,
         );
+        refresh_slot(
+            src,
+            cache,
+            ResourceKey::QuestNames(mode, locale),
+            &mut self.parts.quest_names,
+            |r| serde_json::from_reader::<_, NamesFile>(r).map(NamesFile::into_payload),
+            &mut reports,
+        );
 
         let b0 = Instant::now();
         let catalog = self.build(mode, locale).ok_or_else(|| {
@@ -177,6 +186,8 @@ impl Loader {
                 .or_else(|| load_slot(cache, snap, &ResourceKey::ItemNames(mode, Locale::En))),
             trader_names: load_slot(cache, snap, &ResourceKey::TraderNames(mode, locale))
                 .or_else(|| load_slot(cache, snap, &ResourceKey::TraderNames(mode, Locale::En))),
+            quest_names: load_slot(cache, snap, &ResourceKey::QuestNames(mode, locale))
+                .or_else(|| load_slot(cache, snap, &ResourceKey::QuestNames(mode, Locale::En))),
         };
         self.target = Some((mode, locale));
     }
@@ -195,6 +206,11 @@ impl Loader {
                 if let Some(n) = names.get(&it.id, "ShortName") {
                     it.short_name = n.to_owned();
                 }
+            }
+        }
+        if let Some(names) = self.parts.quest_names.as_ref().map(|s| &s.entry.payload) {
+            for offer in items.iter_mut().filter_map(|i| i.ammo.as_mut()).flat_map(|a| &mut a.offers) {
+                offer.quest_name = offer.quest.as_ref().and_then(|q| names.get(q, "name")).map(str::to_owned);
             }
         }
         let mut traders = self.parts.traders.as_ref().map(|s| s.entry.payload.traders.clone()).unwrap_or_default();
@@ -295,7 +311,7 @@ pub fn fetch_entry(source: &dyn RemoteSource, key: ResourceKey) -> Result<Vec<u8
             let payload = serde_json::from_reader::<_, TradersFile>(body).map_err(parse_err)?.into_payload();
             crate::cache::encode(&CacheEntry { format: FORMAT_VERSION, resource: path.clone(), validators, fetched_at: now, payload })?
         }
-        ResourceKey::ItemNames(..) | ResourceKey::TraderNames(..) => {
+        ResourceKey::ItemNames(..) | ResourceKey::TraderNames(..) | ResourceKey::QuestNames(..) => {
             let payload = serde_json::from_reader::<_, NamesFile>(body).map_err(parse_err)?.into_payload();
             crate::cache::encode(&CacheEntry { format: FORMAT_VERSION, resource: path.clone(), validators, fetched_at: now, payload })?
         }
@@ -357,6 +373,7 @@ pub(crate) mod tests {
         s.put("regular/items", "\"e1\"", &items_json(20000));
         s.put("regular/traders", "\"t\"", r#"{"data":{"t1":{"id":"t1","normalizedName":"therapist"}}}"#);
         s.put("regular/items_fr", "\"n\"", r#"{"data":{"i1 Name":"Trousse de secours Salewa","i1 ShortName":"Salewa","i2 Name":"Trousse médicale Grizzly","i2 ShortName":"Grizzly"}}"#);
+        s.put("regular/tasks_fr", "\"qn\"", r#"{"data":{"q1 name":"Réglage","q1 description":"…"}}"#);
         s.put("regular/traders_fr", "\"tn\"", r#"{"data":{"t1 Nickname":"La Toubib"}}"#);
         s
     }
@@ -385,7 +402,7 @@ pub(crate) mod tests {
         let (_, report) = loader.refresh(GameMode::Regular, Locale::Fr).unwrap();
         assert!(report.resources.iter().all(|r| r.outcome == ResourceOutcome::NotModified), "{report:?}");
         let calls = server.calls.lock().unwrap();
-        assert_eq!(calls[4], ("regular/items".into(), Some("\"e1\"".into())));
+        assert_eq!(calls[5], ("regular/items".into(), Some("\"e1\"".into())));
     }
 
     #[test]

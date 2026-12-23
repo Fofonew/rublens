@@ -52,8 +52,28 @@ pub enum Tone {
     Error,
 }
 
+/// Why an item stands out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mark {
+    /// Worth keeping: it cannot be bought (gold).
+    Rare,
+    /// Worth keeping: the best one on sale (green).
+    BestOnSale,
+}
+
+impl Mark {
+    pub fn color(self, p: &crate::Palette) -> crate::Color {
+        match self {
+            Mark::Rare => p.best,
+            Mark::BestOnSale => p.good,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Card {
+    /// Colored band at the very top, seen before anything is read.
+    pub banner: Option<(Mark, String)>,
     pub title: String,
     pub subtitle: Option<String>,
     pub rows: Vec<Row>,
@@ -64,6 +84,6 @@ pub struct Card {
 impl Card {
     /// One-line card for a message (error, information).
     pub fn message(title: impl Into<String>, footer: Option<String>, tone: Tone) -> Self {
-        Card { title: title.into(), subtitle: None, rows: Vec::new(), footer, tone }
+        Card { banner: None, title: title.into(), subtitle: None, rows: Vec::new(), footer, tone }
     }
 }

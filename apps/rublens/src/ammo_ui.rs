@@ -86,7 +86,7 @@ pub fn run(paths: AppPaths) -> Result<()> {
 }
 
 /// Items of the last refresh of the application (or the embedded copy).
-fn local_catalog(settings: &ts_config::Settings, paths: &AppPaths) -> Result<Catalog> {
+pub fn local_catalog(settings: &ts_config::Settings, paths: &AppPaths) -> Result<Catalog> {
     let source = ts_data::HttpSource::new(
         &settings.data.base_url,
         Duration::from_secs(settings.data.request_timeout_secs),

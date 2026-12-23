@@ -10,7 +10,7 @@ use serde::de::{self, Deserializer, IgnoredAny, MapAccess, Visitor};
 use std::collections::HashMap;
 use std::fmt;
 use std::marker::PhantomData;
-use ts_core::{AmmoStats, FleaMarket, Item, ItemFlags, Trader, TraderOffer};
+use ts_core::{AmmoOffer, AmmoStats, FleaMarket, Item, ItemFlags, Trader, TraderOffer};
 
 // ---------- Items ----------
 
@@ -69,6 +69,37 @@ struct RawItem {
     wiki_link: Option<String>,
     #[serde(default, rename = "properties", deserialize_with = "ammo_properties")]
     ammo: Option<AmmoStats>,
+    #[serde(default)]
+    buy_from_trader: Option<Vec<RawSale>>,
+    #[serde(default)]
+    contains_items: Option<Vec<RawContent>>,
+}
+
+/// Offer of a trader to the player.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawSale {
+    trader: String,
+    #[serde(default, deserialize_with = "lenient_u64")]
+    min_trader_level: Option<u64>,
+    #[serde(default)]
+    task_unlock: Option<String>,
+}
+
+impl RawSale {
+    fn into_offer(self) -> AmmoOffer {
+        AmmoOffer {
+            trader_id: self.trader,
+            level: self.min_trader_level.unwrap_or(1).min(255) as u8,
+            quest: self.task_unlock,
+            quest_name: None,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct RawContent {
+    item: String,
 }
 
 /// `properties` of a round. The other item kinds have other fields under the
@@ -108,6 +139,7 @@ impl RawAmmo {
             fragmentation: self.fragmentation_chance.filter(|v| v.is_finite()).unwrap_or(0.0).clamp(0.0, 1.0) as f32,
             speed: int(self.initial_speed),
             caliber: self.caliber,
+            offers: Vec::new(),
         })
     }
 }
@@ -173,8 +205,15 @@ impl ItemsFile {
 impl RawItem {
     fn into_item(self) -> Item {
         let nonzero = |v: Option<u64>| v.filter(|&p| p > 0);
+        let flags = ItemFlags::from_api_types(self.types.iter().map(String::as_str));
+        let sales = self.buy_from_trader.unwrap_or_default();
+        let ammo = self.ammo.map(|a| AmmoStats { offers: sales.into_iter().map(RawSale::into_offer).collect(), ..a });
+        let pack_of = match self.contains_items.unwrap_or_default().as_mut_slice() {
+            [only] if flags.contains(ItemFlags::AMMO_BOX) => Some(std::mem::take(&mut only.item)),
+            _ => None,
+        };
         Item {
-            flags: ItemFlags::from_api_types(self.types.iter().map(String::as_str)),
+            flags,
             name: String::new(),
             short_name: String::new(),
             normalized_name: self.normalized_name.unwrap_or_default(),
@@ -206,7 +245,8 @@ impl RawItem {
             icon_link: self.icon_link,
             background_color: self.background_color,
             wiki_page: self.wiki_link.as_deref().and_then(ts_core::wiki::page_of),
-            ammo: self.ammo,
+            ammo,
+            pack_of,
             id: self.id,
         }
     }
@@ -261,7 +301,7 @@ impl NamesFile {
 }
 
 /// Suffixes of the translation keys that are kept.
-const KEPT_SUFFIXES: [&str; 3] = [" Name", " ShortName", " Nickname"];
+const KEPT_SUFFIXES: [&str; 4] = [" Name", " ShortName", " Nickname", " name"];
 
 /// Keeps only the useful translations (descriptions, most of the volume, are
 /// skipped without being allocated).
@@ -412,7 +452,10 @@ mod tests {
         let json = r#"{"data": {"items": {
             "a": {"id": "a", "lastLowPrice": 10, "properties": {"propertiesType": "ItemPropertiesAmmo", "caliber": "Caliber12g",
                   "ammoType": "buckshot", "projectileCount": 8, "damage": 39, "penetrationPower": 3, "armorDamage": 26,
-                  "fragmentationChance": 0, "initialSpeed": 415}},
+                  "fragmentationChance": 0, "initialSpeed": 415},
+                  "buyFromTrader": [{"trader": "t", "price": 9, "minTraderLevel": 3, "taskUnlock": "q"}, {"trader": "u", "minTraderLevel": 1, "taskUnlock": null}]},
+            "pack": {"id": "pack", "types": ["ammoBox"], "containsItems": [{"item": "a", "count": 25, "attributes": {}}]},
+            "rig": {"id": "rig", "types": ["rig"], "containsItems": [{"item": "a", "count": 1}], "buyFromTrader": [{"trader": "t"}]},
             "bad": {"id": "bad", "lastLowPrice": 20, "properties": {"propertiesType": "ItemPropertiesAmmo", "caliber": ["x"], "damage": "?"}},
             "gl": {"id": "gl", "properties": {"propertiesType": "ItemPropertiesAmmo", "caliber": "Caliber40x46", "ammoType": "grenade", "damage": 199}},
             "gun": {"id": "gun", "properties": {"propertiesType": "ItemPropertiesWeapon", "caliber": "Caliber12g", "damage": [1]}},
@@ -422,6 +465,11 @@ mod tests {
         let item = |id: &str| p.items.iter().find(|i| i.id == id).unwrap();
         let a = item("a").ammo.as_ref().unwrap();
         assert_eq!((a.projectiles, a.damage, a.penetration, a.armor_damage, a.speed), (8, 39, 3, 26, 415));
+        let offer =
+            |t: &str, level, quest: Option<&str>| AmmoOffer { trader_id: t.into(), level, quest: quest.map(Into::into), quest_name: None };
+        assert_eq!(a.offers, [offer("t", 3, Some("q")), offer("u", 1, None)]);
+        assert_eq!(item("pack").pack_of.as_deref(), Some("a"));
+        assert_eq!(item("rig").pack_of, None);
         assert_eq!(item("bad").last_low_price, Some(20));
         assert!(["bad", "gl", "gun", "none"].iter().all(|id| item(id).ammo.is_none()));
     }
