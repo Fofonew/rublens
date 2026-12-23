@@ -819,9 +819,11 @@ impl SettingsApp {
 
         section(ui, self.t("updates"));
         ui.label(format!("{} {}", self.t("installed_version"), crate::update::CURRENT));
-        let label = self.t("check_automatically_never_installed");
+        let label = self.t("check_automatically");
         ui.checkbox(&mut self.edit.update.check, label);
+        let label = self.t("update_at_next_start");
         ui.add_enabled_ui(self.edit.update.check, |ui| {
+            ui.checkbox(&mut self.edit.update.auto_install, label);
             ui.horizontal(|ui| {
                 ui.label(self.t("every"));
                 ui.add(egui::Slider::new(&mut self.edit.update.interval_hours, 1..=48).suffix(" h"));

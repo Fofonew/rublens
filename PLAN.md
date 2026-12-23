@@ -362,6 +362,13 @@ On real prices, the fee sometimes reverses the decision. Example: the LEDX, 563,
 2. check of the size, the SHA-256 hash (Windows CNG, no embedded library) and the `MZ` header;
 3. since 0.3.0, silent run of the installer (see "Installed application"). Before, the executable was swapped by renaming.
 
+**Automatic install (2026-12-23).** Asked for by the user: an update must not wait for a click.
+- The first check is immediate. It used to wait 20 s, so a player who looked sooner thought there was none. The delay stays right after an update only, while its installer still runs.
+- The installer is downloaded at once, with its manifest next to it (`staged.json`), and runs at the next start, before anything is shown. Size and hash are checked again just before.
+- Installing at exit was left out: the application often exits with Windows, which would cut the installer.
+- The mark is removed before the installer runs. If it fails, it starts the old version again, which must not loop.
+- Only the installed copy does it (`unins000.exe` next to it). Setting `update.auto_install`, on by default.
+
 A pre-release is offered only to users who already run one. If the folder is not writable, the release page opens.
 
 **Name, repository and CI.** The application is now called **Rublens** (ruble + lens), a distinctive name with no namesake on GitHub. This change implies:

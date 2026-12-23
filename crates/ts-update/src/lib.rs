@@ -2,8 +2,9 @@
 //!
 //! Each release publishes the installer and a `latest.json` manifest
 //! (version, address, size, SHA-256 hash). The application reads the
-//! manifest of the latest release, offers the update, then, only on request,
-//! downloads the installer, checks its size and hash, and runs it silently.
+//! manifest of the latest release, downloads the installer, checks its size and
+//! hash, and runs it silently: on request, or at the next start for an update
+//! that was *staged* (downloaded in advance, with its manifest next to it).
 //!
 //! Everything goes over HTTPS (Windows TLS). The hash is computed by the
 //! Windows cryptography API (CNG), with no embedded library.
@@ -218,6 +219,16 @@ impl Updater {
         Ok(is_newer(current, m.parsed_version()?).then_some(m))
     }
 
+    /// Downloads the update for the next start, unless it is already there.
+    pub fn stage(&self, m: &Manifest, dir: &Path) -> Result<(), UpdateError> {
+        if staged(dir).as_ref() == Some(m) {
+            return Ok(());
+        }
+        remove_leftovers(dir);
+        self.download(m, &installer_path(dir))?;
+        mark_staged(dir, m)
+    }
+
     /// Downloads and checks the installer, then writes it to `dest`.
     pub fn download(&self, m: &Manifest, dest: &Path) -> Result<(), UpdateError> {
         let data = self.get(&m.url, m.size + 1)?;
@@ -237,6 +248,45 @@ pub fn installer_path(dir: &Path) -> PathBuf {
     dir.join("Rublens-Setup.exe")
 }
 
+/// Manifest of the staged update, next to its installer. Its presence is what
+/// makes the installer run at the next start.
+fn marker_path(dir: &Path) -> PathBuf {
+    dir.join("staged.json")
+}
+
+/// The update downloaded in advance in `dir`, if its installer is still intact.
+pub fn staged(dir: &Path) -> Option<Manifest> {
+    let m = Manifest::parse(&std::fs::read_to_string(marker_path(dir)).ok()?).ok()?;
+    let data = std::fs::read(installer_path(dir)).ok()?;
+    m.verify(&data).ok()?;
+    Some(m)
+}
+
+/// Marks the installer already in `dir` as the one to run at the next start.
+fn mark_staged(dir: &Path, m: &Manifest) -> Result<(), UpdateError> {
+    let marker = marker_path(dir);
+    let part = dir.join("staged.part");
+    let json = serde_json::to_string(m).map_err(|e| UpdateError::Manifest(e.to_string()))?;
+    std::fs::write(&part, json).map_err(io_err(&part))?;
+    std::fs::rename(&part, &marker).map_err(io_err(&marker))
+}
+
+/// Takes the staged installer, to run it now, if it is newer than `current`.
+///
+/// It is offered once: the mark goes first. An installer that fails starts the
+/// application again, which must not run it again and again.
+pub fn take_staged(dir: &Path, current: Version) -> Option<(PathBuf, Manifest)> {
+    let m = staged(dir)?;
+    if !is_newer(current, m.parsed_version().ok()?) {
+        return None;
+    }
+    if let Err(e) = std::fs::remove_file(marker_path(dir)) {
+        tracing::warn!("staged update left aside: {e}");
+        return None;
+    }
+    Some((installer_path(dir), m))
+}
+
 /// Arguments of the installer for an update: no window (the game may be in the
 /// foreground), and `/UPDATE=1` makes it restart the application at the end
 /// (see `installer/rublens.iss`).
@@ -248,14 +298,14 @@ pub fn start_installer(installer: &Path) -> Result<Child, UpdateError> {
     Command::new(installer).args(INSTALLER_ARGS).spawn().map_err(io_err(installer))
 }
 
-/// Removes the installer of a previous update. It may still be running just
+/// Removes the installer of a previous update, and its mark. It may still be running just
 /// after the update: a failure is not an error, the next call will do it.
 pub fn remove_leftovers(dir: &Path) {
     let installer = installer_path(dir);
-    for p in [installer.with_extension("part"), installer] {
+    for p in [marker_path(dir), installer.with_extension("part"), installer] {
         if p.exists() {
             match std::fs::remove_file(&p) {
-                Ok(()) => tracing::info!("installer removed: {}", p.display()),
+                Ok(()) => tracing::info!("update file removed: {}", p.display()),
                 Err(e) => tracing::debug!("{} not removed: {e}", p.display()),
             }
         }
@@ -373,6 +423,39 @@ mod tests {
         remove_leftovers(&dir);
         assert!(!installer.exists() && !installer.with_extension("part").exists());
         assert!(dir.join("other").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_staged_update_is_taken_once_and_only_if_intact_and_newer() {
+        let dir = std::env::temp_dir().join(format!("ts-staged-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let data = b"MZ installer";
+        let m = manifest(data);
+        let installer = installer_path(&dir);
+        let put = |data: &[u8]| {
+            std::fs::write(&installer, data).unwrap();
+            mark_staged(&dir, &m).unwrap();
+        };
+
+        // An installer without its mark (asked for by hand) is not staged.
+        std::fs::write(&installer, data).unwrap();
+        assert_eq!(take_staged(&dir, v("0.1.0")), None);
+
+        put(data);
+        assert_eq!(staged(&dir), Some(m.clone()));
+        assert_eq!(take_staged(&dir, v("0.2.0")), None, "already installed");
+        assert_eq!(take_staged(&dir, v("0.1.0")), Some((installer.clone(), m.clone())));
+        assert_eq!(take_staged(&dir, v("0.1.0")), None, "one try");
+
+        put(b"MZ tampered!");
+        assert_eq!(take_staged(&dir, v("0.1.0")), None);
+
+        put(data);
+        remove_leftovers(&dir);
+        assert_eq!(staged(&dir), None);
+        assert!(!installer.exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

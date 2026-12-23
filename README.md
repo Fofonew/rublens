@@ -173,7 +173,9 @@ Shortcuts only work while the game is in the foreground. A right click on the �
 
 ## Updates
 
-The app looks for a new version at start, then every 12 h. An available update shows at the top of the ₽ icon menu. Nothing is installed without your click. The downloaded file is checked (size, SHA-256), then the installer runs without a window: the app closes, is replaced and starts again.
+The app looks for a new version at start, then every 12 h. A new version is downloaded right away and installed the next time you start the app. To install it at once, use the top of the ₽ icon menu. The downloaded file is checked (size, SHA-256), then the installer runs without a window: the app closes, is replaced and starts again.
+
+To install updates only with a click, clear "Download, then install at the next start" in the General tab of the settings.
 
 ## Data and privacy
 

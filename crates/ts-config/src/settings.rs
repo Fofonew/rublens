@@ -185,9 +185,11 @@ pub const DEFAULT_UPDATE_URL: &str = "https://github.com/Fofonew/rublens/release
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct UpdateSettings {
-    /// Check for updates at startup, then regularly (they are never
-    /// installed without asking).
+    /// Check for updates at startup, then regularly.
     pub check: bool,
+    /// Download an update as soon as it is found, and install it at the next
+    /// start. Otherwise it waits for a click. Installed copy only.
+    pub auto_install: bool,
     pub interval_hours: u64,
     /// `latest.json` manifest of the latest release (HTTPS).
     pub manifest_url: String,
@@ -195,7 +197,7 @@ pub struct UpdateSettings {
 
 impl Default for UpdateSettings {
     fn default() -> Self {
-        UpdateSettings { check: true, interval_hours: 12, manifest_url: DEFAULT_UPDATE_URL.into() }
+        UpdateSettings { check: true, auto_install: true, interval_hours: 12, manifest_url: DEFAULT_UPDATE_URL.into() }
     }
 }
 

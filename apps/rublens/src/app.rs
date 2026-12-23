@@ -71,8 +71,9 @@ const TRAY_REFRESH: Duration = Duration::from_secs(60);
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(3);
 const READY_DURATION: Duration = Duration::from_secs(6);
 const PREVIEW_DURATION: Duration = Duration::from_secs(5);
-/// First update check, once startup is over.
-const FIRST_UPDATE_CHECK: Duration = Duration::from_secs(20);
+/// First check right after an update: its installer is still running, and its
+/// file cannot be removed yet. Otherwise the first check is immediate.
+const CHECK_AFTER_UPDATE: Duration = Duration::from_secs(20);
 /// Automatic reads kept in memory (name fingerprint → item).
 const AUTO_CACHE: usize = 512;
 /// When the auto scan no longer finds the item (a tooltip covering its name
@@ -122,6 +123,8 @@ struct App {
     update_checked: Option<Instant>,
     /// Newer published version.
     update_available: Option<ts_update::Manifest>,
+    /// Version downloaded for the next start.
+    update_staged: Option<String>,
     installing: bool,
     /// Installer of the update, while it runs. It asks us to quit when ready.
     installer: Option<Child>,
@@ -243,6 +246,11 @@ pub fn run(paths: AppPaths, just_updated: bool) -> Result<()> {
     let progress = tracked_progress(&store.get(), &paths);
     let settings = Arc::new(store.get().with_progress(progress.as_ref()));
 
+    let update_dir = paths.cache_dir.join("update");
+    if !just_updated && updates_itself(&settings) && update::install_staged(&update_dir) {
+        return Ok(());
+    }
+
     let game_settings = ts_platform::game_settings::read();
     if game_settings.fullscreen_mode.is_some_and(|m| !m.overlay_compatible()) {
         tracing::warn!("the game is in exclusive fullscreen: the card cannot be shown on top of it; switch to borderless windowed");
@@ -262,7 +270,6 @@ pub fn run(paths: AppPaths, just_updated: bool) -> Result<()> {
 
     let icons = icon_store(&settings, &paths);
     let tracker = TrackerService::start(tracker_config(&settings), paths.cache_dir.clone());
-    let update_dir = paths.cache_dir.join("update");
     let mut app = App {
         hotkeys: Hotkeys::new(bindings(&settings)),
         auto: settings.scan.auto.enabled.then(|| AutoScan::new(&settings)),
@@ -296,6 +303,7 @@ pub fn run(paths: AppPaths, just_updated: bool) -> Result<()> {
         updates: UpdateWorker::start(update_dir),
         update_checked: None,
         update_available: None,
+        update_staged: None,
         installing: false,
         installer: None,
         just_updated,
@@ -369,14 +377,14 @@ impl App {
         self.watch_installer();
     }
 
-    /// Periodic update check (updates are never installed without a request).
+    /// Update check at startup, then periodic.
     fn maybe_check_update(&mut self, now: Instant) {
         let u = &self.settings.update;
         if !u.check || self.installing {
             return;
         }
         let due = match self.update_checked {
-            None => now.duration_since(self.started) >= FIRST_UPDATE_CHECK,
+            None => !self.just_updated || now.duration_since(self.started) >= CHECK_AFTER_UPDATE,
             Some(t) => now.duration_since(t) >= Duration::from_secs(u.interval_hours * 3600),
         };
         if due {
@@ -385,7 +393,7 @@ impl App {
     }
 
     fn check_update(&mut self, manual: bool) {
-        // A check clears the download folder.
+        // A check may clear the download folder.
         if self.installing {
             return;
         }
@@ -412,12 +420,17 @@ impl App {
             update::Event::Available { manifest, manual } => {
                 let new = self.update_available.as_ref().is_none_or(|m| m.version != manifest.version);
                 tracing::info!("update available: {} (installed: {})", manifest.version, update::CURRENT);
+                let url = self.settings.update.manifest_url.clone();
+                let auto = updates_itself(&self.settings) && !self.installing;
+                if auto {
+                    self.updates.send(update::Request::Stage { url, manifest: manifest.clone(), manual });
+                }
                 // In game, it is only shown in the menu: no card pops up
-                // unrequested.
-                if manual || (new && !self.game_foreground()) {
+                // unrequested. An automatic download tells when it is ready.
+                if manual || (new && !auto && !self.game_foreground()) {
                     let card = Card::message(
                         l.pair(l.update_available, &format!("v{}", manifest.version)),
-                        Some(l.update_hint.to_owned()),
+                        Some(if auto { l.update_downloading } else { l.update_hint }.to_owned()),
                         ts_overlay::Tone::Normal,
                     );
                     self.toast(card, Duration::from_secs(8));
@@ -441,6 +454,28 @@ impl App {
                 if manual {
                     let (title, footer) = if not_found { (l.no_release, None) } else { (l.update_failed, Some(error)) };
                     self.toast(Card::message(title, footer, ts_overlay::Tone::Error), Duration::from_secs(6));
+                }
+            }
+            update::Event::Staged { version, manual } => {
+                let new = self.update_staged.as_ref() != Some(&version);
+                if new {
+                    tracing::info!("version {version} downloaded: installed at the next start");
+                }
+                if !self.installing && (manual || (new && !self.game_foreground())) {
+                    let card = Card::message(
+                        l.pair(l.update_ready, &format!("v{version}")),
+                        Some(l.update_ready_hint.to_owned()),
+                        ts_overlay::Tone::Normal,
+                    );
+                    self.toast(card, Duration::from_secs(8));
+                }
+                self.update_staged = Some(version);
+            }
+            // The update is still in the menu.
+            update::Event::StageFailed { manual, error } => {
+                tracing::warn!("update not downloaded: {error}");
+                if manual {
+                    self.toast(Card::message(l.update_failed, Some(error), ts_overlay::Tone::Error), Duration::from_secs(6));
                 }
             }
             update::Event::Downloaded { installer, version } => match ts_update::start_installer(&installer) {
@@ -1601,6 +1636,11 @@ impl App {
         };
         self.overlay.set_tray(TrayMenu { tooltip, entries });
     }
+}
+
+/// Are updates downloaded, then installed at the next start, without a click?
+fn updates_itself(s: &Settings) -> bool {
+    s.update.check && s.update.auto_install && update::is_installed_copy()
 }
 
 /// Shortcuts, registered only when useful (game in the foreground by default)

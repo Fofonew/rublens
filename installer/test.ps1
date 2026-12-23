@@ -52,6 +52,27 @@ if ($usable) {
     Assert-That ((Invoke-Setup $Setup ($silent + '/UPDATE=1')) -eq 0) "update while it runs"
     Assert-That $first.HasExited "old process closed"
     Assert-That (Wait-Until { (Get-Running).Count -eq 1 }) "started again after the update"
+
+    # An update downloaded earlier installs at the next start, once.
+    Get-Running | Stop-Process -Force
+    Assert-That (Wait-Until { (Get-Running).Count -eq 0 }) "stopped"
+    $data = if ($env:TS_PORTABLE) { "$app\data" } else { "$env:LOCALAPPDATA\Rublens" }
+    $staged = "$data\cache\update"
+    New-Item -ItemType Directory -Force $staged | Out-Null
+    Copy-Item $Setup "$staged\Rublens-Setup.exe" -Force
+    $manifest = @{
+        version = "99.0.0"; url = "https://localhost/Rublens-Setup.exe"
+        size = (Get-Item $Setup).Length; sha256 = (Get-FileHash $Setup -Algorithm SHA256).Hash
+    }
+    # No byte order mark: Windows PowerShell adds one with -Encoding utf8.
+    [IO.File]::WriteAllText("$staged\staged.json", ($manifest | ConvertTo-Json))
+    # Tells a replaced file from the old version started again after a failure.
+    (Get-Item $exe).LastWriteTime = "2020-01-01"
+    $old = Start-Process $exe -PassThru
+    Assert-That (Wait-Until { $old.HasExited }) "gives way to the installer"
+    Assert-That (-not (Test-Path "$staged\staged.json")) "installer run only once"
+    Assert-That (Wait-Until { (Get-Running).Count -eq 1 }) "started again after the staged update"
+    Assert-That ((Get-Item $exe).LastWriteTime.Year -gt 2020) "executable replaced by the staged update"
 } else {
     Write-Host "::warning::the application cannot run here: update of a running copy not tested"
 }
