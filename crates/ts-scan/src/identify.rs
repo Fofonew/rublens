@@ -60,6 +60,17 @@ pub struct Identification {
     pub alternatives: Vec<Match>,
 }
 
+impl Identification {
+    /// The round is known: the read is sure, or it only hesitates between ammo
+    /// packs of the same round ("(30 pcs)" or "(120 pcs)").
+    pub fn sure_round(&self, catalog: &Catalog) -> bool {
+        let round = |index: usize| catalog.item(index).and_then(|i| i.pack_of.as_deref());
+        self.confidence == Confidence::High
+            || (!self.alternatives.is_empty()
+                && round(self.item_index).is_some_and(|r| self.alternatives.iter().all(|m| round(m.item_index) == Some(r))))
+    }
+}
+
 /// Identifies the item whose full name was read, on one or several lines.
 ///
 /// The game adds lines under the name (price, "The trader cannot buy this
@@ -108,7 +119,10 @@ pub fn identify(catalog: &Catalog, text: &str, clipped: bool, policy: &MatchPoli
         return first;
     }
     // In doubt: compare again without what the OCR confuses in the game font.
-    closest_name(catalog, text, clipped, policy).or_else(|| shortened_name(catalog, text, clipped)).or(first)
+    pack_without_count(catalog, text, clipped)
+        .or_else(|| closest_name(catalog, text, clipped, policy))
+        .or_else(|| shortened_name(catalog, text, clipped))
+        .or(first)
 }
 
 /// Decision on the results of a search, best first (at least one).
@@ -136,6 +150,46 @@ fn decide(catalog: &Catalog, text: &str, clipped: bool, policy: &MatchPolicy, fo
     };
     let confidence = if doubt.is_none() { Confidence::High } else { Confidence::Low };
     Identification { item_index: best.item_index, score: best.score, confidence, doubt, alternatives }
+}
+
+/// Ammo pack whose number of rounds was not read: "PS gs ammo pack pcs)" for
+/// "PS gs ammo pack (30 pcs)". The rest of the name must be there. Sure when the
+/// round comes in one size of pack; otherwise the other sizes, and only them,
+/// are the alternatives.
+fn pack_without_count(catalog: &Catalog, text: &str, clipped: bool) -> Option<Identification> {
+    // A name may have its own parentheses: "MK 255 Mod 0 (RRLP) ammo pack".
+    let has_count = text.rsplit_once('(').is_some_and(|(_, end)| end.starts_with(|c: char| c.is_ascii_digit()));
+    if clipped || has_count {
+        return None;
+    }
+    let text = text.trim();
+    // What is left of "(30 pcs)", if anything: one word without a digit.
+    let without_end = text.rsplit_once(' ').filter(|(_, end)| !end.contains(|c: char| c.is_ascii_digit())).map(|(start, _)| start);
+    let read: Vec<String> = std::iter::once(text).chain(without_end).map(folded_name).collect();
+    let mut packs: Vec<usize> = Vec::new();
+    for (i, item) in catalog.items().iter().enumerate().filter(|(_, item)| item.pack_of.is_some()) {
+        let Some((name, _)) = item.name.rsplit_once('(') else { continue };
+        if read.contains(&folded_name(name)) {
+            packs.push(i);
+        }
+    }
+    let round = |i: usize| catalog.item(i).and_then(|item| item.pack_of.as_deref());
+    let &best = packs.first()?;
+    if packs.iter().any(|&i| round(i) != round(best)) {
+        return None;
+    }
+    let score = FOLDED_WEIGHT * read[0].chars().count() as f32 / folded_name(&catalog.item(best)?.name).chars().count() as f32;
+    let mut names = vec![normalized_name(catalog, best)];
+    let mut alternatives = Vec::new();
+    for &i in &packs[1..] {
+        let name = normalized_name(catalog, i);
+        if !names.contains(&name) {
+            names.push(name);
+            alternatives.push(Match { item_index: i, field: ts_core::matcher::NameField::Name, score });
+        }
+    }
+    let (confidence, doubt) = if alternatives.is_empty() { (Confidence::High, None) } else { (Confidence::Low, Some(Doubt::Ambiguous)) };
+    Some(Identification { item_index: best, score, confidence, doubt, alternatives })
 }
 
 /// Most characters a sure read may have wrong, as a share of the name.
@@ -433,6 +487,32 @@ mod tests {
         identify_lines(c, &lines, false, &MatchPolicy::default())
             .filter(|i| i.confidence == Confidence::High)
             .map(|i| c.item(i.item_index).unwrap().name.clone())
+    }
+
+    #[test]
+    fn a_pack_whose_count_is_lost_is_still_the_right_round() {
+        let pack = |name: &str, round: &str| Item { pack_of: Some(round.into()), ..item(name, name) };
+        let items = vec![
+            pack("5.45x39mm PS gs ammo pack (120 pcs)", "ps"),
+            pack("5.45x39mm PS gs ammo pack (30 pcs)", "ps"),
+            pack("5.45x39mm PRS gs ammo pack (30 pcs)", "prs"),
+            pack("5.45x39mm BS gs ammo pack (30 pcs)", "bs"),
+            pack("7.62x39mm SP ammo pack (20 pcs)", "sp"),
+            pack("7.62x39mm HP ammo pack (20 pcs)", "hp"),
+        ];
+        let c = Catalog::new(GameMode::Regular, Locale::En, DataOrigin::Network, 0, items, vec![], FleaMarket::default());
+        let read = |text: &str| identify_lines(&c, &[text.to_owned()], false, &MatchPolicy::default()).unwrap();
+        // Reads taken from a real log. Two sizes: the round is sure, not the pack.
+        let ps = read("5.45x3gmm PS gs ammo pack pcs)");
+        assert_eq!(c.item(ps.item_index).unwrap().pack_of.as_deref(), Some("ps"));
+        assert_eq!((ps.confidence, ps.alternatives.len()), (Confidence::Low, 1));
+        assert!(ps.score >= MatchPolicy::default().confident_score && ps.sure_round(&c));
+        // One size: nothing to hesitate about.
+        let sp = read("7.62x39mm SP ammo pack pcs)");
+        assert_eq!((sp.item_index, sp.confidence), (4, Confidence::High));
+        // The round itself is misread, or a count is read: nothing is assumed.
+        assert!(!read("5.45x39mm P gs ammo pack pcs)").sure_round(&c));
+        assert_eq!(read("5.45x39mm PS gs ammo pack (30 pcs)").confidence, Confidence::High);
     }
 
     #[test]

@@ -2216,6 +2216,34 @@ mod tests {
     }
 
     #[test]
+    fn a_pack_read_without_its_count_keeps_its_band() {
+        // Every real pack, from the embedded data.
+        let nowhere = std::env::temp_dir().join(format!("ts-packs-none-{}", std::process::id()));
+        let source = ts_data::HttpSource::new("https://localhost", Duration::from_secs(1), "test");
+        let catalog = ts_data::Loader::new(Arc::new(source), ts_data::DiskCache::new(nowhere))
+            .load_local(GameMode::Regular, Locale::En)
+            .expect("snapshot");
+        let mut s = Settings::default();
+        s.progress.pvp.traders.insert("prapor".into(), 2);
+        let (mut packs, mut unsure) = (0, 0);
+        for item in catalog.items().iter().filter(|i| i.pack_of.is_some()) {
+            let Some((name, _)) = item.name.rsplit_once('(') else { continue };
+            packs += 1;
+            let ident = identify(&catalog, &format!("{name}pcs)"), false, &MatchPolicy::default()).unwrap();
+            if !ident.sure_round(&catalog) {
+                unsure += 1;
+                continue;
+            }
+            let read = catalog.item(ident.item_index).unwrap();
+            assert_eq!(read.pack_of, item.pack_of, "{name}");
+            let card = item_card(&ident, &catalog, &s, labels::for_locale(Locale::En)).unwrap();
+            let whole = identify(&catalog, &item.name, false, &MatchPolicy::default()).unwrap();
+            assert_eq!(card.banner, item_card(&whole, &catalog, &s, labels::for_locale(Locale::En)).unwrap().banner, "{name}");
+        }
+        assert!(packs > 100 && unsure == 0, "{packs} packs, {unsure} unsure");
+    }
+
+    #[test]
     fn a_tooltip_with_a_near_twin_still_shows() {
         // The tooltip is the last thing to come: hiding what it says would
         // leave the loading bar run out with no card.

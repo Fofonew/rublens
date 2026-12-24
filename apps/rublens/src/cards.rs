@@ -45,9 +45,9 @@ pub fn price_card(p: &PriceInput) -> Card {
             rows.extend(locked_row(a, l));
         }
     }
-    // A doubtful read marks nothing: the same short name exists in several
-    // calibers.
-    let banner = ammo.filter(|_| p.ident.confidence == Confidence::High).and_then(|a| {
+    // A doubt on the round marks nothing: the same short name exists in several
+    // calibers. A doubt on the size of a pack does not matter here.
+    let banner = ammo.filter(|_| p.ident.sure_round(p.catalog)).and_then(|a| {
         let text = match (a.verdict, a.locked) {
             (AmmoVerdict::Rare, Some(_)) => l.ammo_keep_locked,
             (AmmoVerdict::Rare, None) => l.ammo_keep_rare,

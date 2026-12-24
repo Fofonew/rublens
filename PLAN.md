@@ -539,6 +539,8 @@ Many rounds are marked, so the two reasons have two marks: ★ gold for a round 
 
 Barters, crafts and flea packs do not count as "on sale": they cost items, time, or many times the price of a trader. Example: a pack of 50 M856A1 costs 69,999 ₽ on the flea, against 1,037 ₽ a round at Peacekeeper level 4.
 
+When the count of a pack is not read ("PS gs ammo pack pcs)"), the round is still known. The band stays, and only the price is marked as uncertain if the round comes in several sizes of pack. Checked on the 229 packs of the data.
+
 **Progress of the player.**
 
 | Option | Pros | Cons | Verdict |
@@ -589,7 +591,7 @@ Wanted: put a price just below the lowest one of the offer window in the amount 
 
 **Shortcut.** Ctrl+C is read by polling, like Shift+click: registered with `RegisterHotKey`, it would no longer reach the game nor the other applications. It only acts over the game, with the cursor free.
 
-**Reading.** Windows OCR misreads the slashed zeros of the game font: "22 000" gives "22 aaa" or "22", a price a thousand times too low. The digits are compared with ten templates instead (`ts_vision::digits`), made from real prices. An amount is refused when a digit is unsure, when the groups of three digits are wrong, or when another digit is close by.
+**Reading.** Windows OCR misreads the slashed zeros of the game font: "22 000" gives "22 aaa" or "22", a price a thousand times too low. The digits are compared with ten templates instead (`ts_vision::digits`), made from real prices. An amount is refused when a digit is unsure, when the groups of three digits are wrong, or when another digit is close by. From four digits on, each digit is also tried half a pixel off: a 6 of 13 pixels was too close to a 5.
 
 Checked on six captures (3440×1440): all the prices of the flea lists and of the two offer windows are right, about 0.3 ms each. The same captures scaled to 1080p and 4K give no wrong price, but one is refused at 1080p. Real captures at these sizes are still to be tried.
 

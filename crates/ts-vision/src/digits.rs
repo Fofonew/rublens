@@ -32,6 +32,12 @@ const SIGN_HEIGHT: f32 = 1.2;
 /// real prices, some of them scaled down to 1080p: 0.81 and 0.14 at worst.
 const MIN_LIKENESS: f32 = 0.8;
 const MIN_LEAD: f32 = 0.1;
+/// Shifts tried on each axis, in pixels. The frame of a digit is a whole number
+/// of pixels, the digit is not: on 13 pixels, half of one is enough to blur the
+/// difference between a 6 and a 5.
+const SHIFTS: [f32; 3] = [-0.5, 0.0, 0.5];
+/// Fewest digits of an amount read with these shifts.
+const ALIGNED_DIGITS: usize = 4;
 /// Levels that separate the text from the background, as a share of the
 /// brightest pixel. The second one separates digits that touch. Higher, thin
 /// strokes break and pieces of digits look like something else.
@@ -48,7 +54,8 @@ pub fn read_amount(frame: &Frame, cursor: Point, scale: f32) -> Option<(u64, Rec
     let (value, r) = LEVELS.iter().find_map(|&level| {
         let (line, neighbours) = line_at(&light.shapes(level), at, scale)?;
         // Another digit close by: this is only a part of the amount.
-        if neighbours.iter().any(|n| light.digit(*n).is_some()) {
+        let aligned = line.len() >= ALIGNED_DIGITS;
+        if neighbours.iter().any(|n| light.digit(*n, aligned).is_some()) {
             return None;
         }
         read_line(&light, &line)
@@ -65,11 +72,13 @@ fn line_at(shapes: &[Rect], at: Point, scale: f32) -> Option<(Vec<Rect>, Vec<Rec
     // Distance to the cursor, vertical first: lines are close together.
     let gap = |low: i32, high: i32, v: i32| (low - v).max(v - high + 1).max(0);
     let distance = |r: &Rect| (gap(r.top, r.bottom, at.y), gap(r.left, r.right, at.x));
-    let start = *letters.iter().min_by_key(|r| distance(r))?;
-    let (dy, dx) = distance(&start);
-    if dy.max(dx) as f32 > REACH * scale {
-        return None;
-    }
+    // Only what is in reach on both axes: under the amount, the currency sign,
+    // which goes lower, is the closest vertically but is far to the side.
+    let in_reach = |r: &&Rect| {
+        let (dy, dx) = distance(r);
+        dy.max(dx) as f32 <= REACH * scale
+    };
+    let start = *letters.iter().filter(in_reach).min_by_key(|r| distance(r))?;
     // Same line: about the same place and height.
     let height = start.height() as i32;
     let aligned = |r: &&Rect| (r.top - start.top).abs() * 5 <= height * 2 && (r.bottom - start.bottom).abs() * 5 <= height * 2;
@@ -120,6 +129,8 @@ fn read_line(light: &Light, line: &[Rect]) -> Option<(u64, Rect)> {
         return None;
     }
 
+    // Pieces of text look like short numbers: these get no second chance.
+    let aligned = line.len() >= ALIGNED_DIGITS;
     let mut value = 0u64;
     // Digits in each group, separated by the wide gaps.
     let mut groups = vec![0];
@@ -128,9 +139,9 @@ fn read_line(light: &Light, line: &[Rect]) -> Option<(u64, Rect)> {
             groups.push(0);
         }
         *groups.last_mut()? += 1;
-        value = value.checked_mul(10)?.checked_add(light.digit(*r)?)?;
+        value = value.checked_mul(10)?.checked_add(light.digit(*r, aligned)?)?;
     }
-    if groups[0] > 3 || groups[1..].iter().any(|&n| n != 3) || light.digit(*first) == Some(0) {
+    if groups[0] > 3 || groups[1..].iter().any(|&n| n != 3) || light.digit(*first, aligned) == Some(0) {
         return None;
     }
     let (top, bottom) = (line.iter().map(|r| r.top).min()?, line.iter().map(|r| r.bottom).max()?);
@@ -188,15 +199,18 @@ impl Light {
     }
 
     /// Digit that fills `r`, if one template clearly matches.
-    fn digit(&self, r: Rect) -> Option<u64> {
+    /// `aligned`: tries the [`SHIFTS`] too.
+    fn digit(&self, r: Rect, aligned: bool) -> Option<u64> {
         if !WIDTH.contains(&(r.width() as f32 / r.height() as f32)) {
             return None;
         }
-        let shape = self.sample(r);
+        let shifts: &[f32] = if aligned { &SHIFTS } else { &[0.0] };
+        let shapes: Vec<_> = shifts.iter().flat_map(|&x| shifts.iter().map(move |&y| self.sample(r, x, y))).collect();
         let mut best = (0, f32::MIN);
         let mut second = f32::MIN;
         for (digit, rows) in DIGITS.iter().enumerate() {
-            let likeness = correlation(&shape, &template(rows));
+            let template = template(rows);
+            let likeness = shapes.iter().map(|s| correlation(s, &template)).fold(f32::MIN, f32::max);
             if likeness > best.1 {
                 second = best.1;
                 best = (digit as u64, likeness);
@@ -208,12 +222,12 @@ impl Light {
     }
 
     /// The shape on the grid of the templates: its height fills the grid, its
-    /// proportions are kept.
-    fn sample(&self, r: Rect) -> [f32; COLS * ROWS] {
+    /// proportions are kept. `dx`, `dy`: shift in pixels.
+    fn sample(&self, r: Rect, dx: f32, dy: f32) -> [f32; COLS * ROWS] {
         const SUB: usize = 3;
         let height = r.height() as f32;
         let width = height * 0.8;
-        let left = r.left as f32 + (r.width() as f32 - width) / 2.0;
+        let left = r.left as f32 + (r.width() as f32 - width) / 2.0 + dx;
         // One pixel more on each side for the soft edges, no further: the
         // neighbours stay out of it.
         let kept =
@@ -228,7 +242,7 @@ impl Light {
             let mut sum = 0.0;
             for s in 0..SUB * SUB {
                 let x = left + step(col, s % SUB) * width / COLS as f32 - 0.5;
-                let y = r.top as f32 + step(row, s / SUB) * height / ROWS as f32 - 0.5;
+                let y = r.top as f32 + dy + step(row, s / SUB) * height / ROWS as f32 - 0.5;
                 let (x0, y0) = (x.floor(), y.floor());
                 let (fx, fy) = (x - x0, y - y0);
                 let (x0, y0) = (x0 as i32, y0 as i32);

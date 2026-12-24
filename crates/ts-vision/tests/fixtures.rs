@@ -44,6 +44,20 @@ fn prices_of_the_offer_window() {
     assert_eq!(read(75, 17), None);
 }
 
+/// The 6 of "68 000" looks almost as much like a 5 when its frame is half a
+/// pixel off.
+#[test]
+fn every_price_of_the_offer_window_from_anywhere_on_it() {
+    let f = load("offer_prices_min.png");
+    for (top, price) in [(13, 68_000), (38, 80_286), (64, 89_900)] {
+        // Down to the underline: the currency sign, lower, is not closer.
+        for (dy, x) in [0, 4, 8, 12, 14].into_iter().flat_map(|dy| (95..=160).step_by(13).map(move |x| (dy, x))) {
+            let read = read_amount(&f, Point::new(x, top + dy), SCALE).map(|r| r.0);
+            assert_eq!(read, Some(price), "({x}, {})", top + dy);
+        }
+    }
+}
+
 #[test]
 fn price_of_the_flea_list() {
     let f = load("flea_price.png");
