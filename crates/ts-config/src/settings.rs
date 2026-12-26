@@ -13,7 +13,7 @@ use ts_core::progress::MAX_TRADER_LEVEL;
 use ts_core::{FeeContext, FleaReference, GameMode, Locale, Manual, Progress, SellRules};
 
 /// Configuration schema version, for future migrations.
-pub const SCHEMA_VERSION: u32 = 3;
+pub const SCHEMA_VERSION: u32 = 4;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -146,10 +146,12 @@ impl Default for DataSettings {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct FeeSettings {
-    /// Intelligence Center level (0 to 3). `None` until the player sets it:
-    /// the flea-or-trader advice stays off meanwhile, since the fee depends
-    /// on it.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    /// Intelligence Center level (0 to 3) of the character in use, filled in
+    /// by [`Settings::with_progress`]. `None` while it is not known: the
+    /// flea-or-trader advice stays off meanwhile, since the fee depends on it.
+    /// Set per mode in [`ModeProgress`]; only read here from files older than
+    /// schema 4.
+    #[serde(skip_serializing)]
     pub intel_center_level: Option<u8>,
     /// Level of the "Hideout management" skill (0 to 51).
     pub hideout_management_level: u8,
@@ -275,6 +277,9 @@ impl ProgressSettings {
 pub struct ModeProgress {
     /// TarkovTracker token. Empty: no tracker.
     pub token: Secret,
+    /// Intelligence Center level set by hand (0 to 3): it wins over the tracker.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub intel_center_level: Option<u8>,
     /// Trader levels set by hand (`prapor = 3`): they win over the tracker.
     pub traders: BTreeMap<String, u8>,
     /// Quests set by hand as completed or not, by identifier.
@@ -817,11 +822,20 @@ impl Settings {
             self.fees.intel_center_level = None;
         }
         // Before schema 3, the seasonal character was entered as the PvP one.
-        if self.schema_version < 3
+        let was_seasonal = self.schema_version < 3
             && self.progress.pvp.token.0.trim().starts_with(Secret::prefix(GameMode::Season))
-            && self.progress.season == ModeProgress::default()
-        {
+            && self.progress.season == ModeProgress::default();
+        if was_seasonal {
             self.progress.season = std::mem::take(&mut self.progress.pvp);
+        }
+        // Before schema 4, one level counted for every mode. The seasonal
+        // character starts from nothing: its level has to be set, unless it
+        // was the one entered as PvP.
+        if let Some(level) = self.fees.intel_center_level.take() {
+            let first = if was_seasonal { &mut self.progress.season } else { &mut self.progress.pvp };
+            for mode in [first, &mut self.progress.pve] {
+                mode.intel_center_level.get_or_insert(level);
+            }
         }
         self.schema_version = SCHEMA_VERSION;
 
@@ -835,9 +849,6 @@ impl Settings {
 
         clamp_u64(&mut self.data.refresh_interval_secs, 60, 86_400, "data.refresh_interval_secs", &mut warnings);
         clamp_u64(&mut self.data.request_timeout_secs, 5, 300, "data.request_timeout_secs", &mut warnings);
-        if let Some(level) = self.fees.intel_center_level.as_mut() {
-            clamp_u8(level, 0, 3, "fees.intel_center_level", &mut warnings);
-        }
         let icons = self.data.icons_url.trim().trim_end_matches('/').to_owned();
         if !icons.starts_with("https://") {
             warnings.push(format!("data.icons_url \"{}\" must use https, default used", self.data.icons_url));
@@ -874,6 +885,9 @@ impl Settings {
         let progress = &mut self.progress;
         for (name, mode) in [("pvp", &mut progress.pvp), ("pve", &mut progress.pve), ("season", &mut progress.season)] {
             mode.token.0 = mode.token.0.trim().to_owned();
+            if let Some(level) = &mut mode.intel_center_level {
+                clamp_u8(level, 0, 3, &format!("progress.{name}.intel_center_level"), &mut warnings);
+            }
             for (trader, level) in &mut mode.traders {
                 clamp_u8(level, 1, MAX_TRADER_LEVEL, &format!("progress.{name}.traders.{trader}"), &mut warnings);
             }
@@ -1006,11 +1020,13 @@ impl Settings {
         self.fees.intel_center_level.is_some()
     }
 
-    /// These settings, with what they leave to the tracker filled in. The
-    /// result is for use, not for saving.
+    /// These settings, with the Intelligence Center level of the current mode:
+    /// set by hand, else read by the tracker. The result is for use, not for
+    /// saving.
     pub fn with_progress(&self, progress: Option<&Progress>) -> Settings {
         let mut s = self.clone();
-        s.fees.intel_center_level = s.fees.intel_center_level.or(progress.and_then(|p| p.intel_center_level));
+        let by_hand = s.progress.mode(s.general.game_mode).intel_center_level;
+        s.fees.intel_center_level = by_hand.or(progress.and_then(|p| p.intel_center_level));
         s
     }
 
@@ -1112,12 +1128,12 @@ mod tests {
         s.data.refresh_interval_secs = 1;
         s.data.base_url = "http://insecure".into();
         s.overlay.opacity = 7.0;
-        s.fees.intel_center_level = Some(9);
+        s.progress.pve.intel_center_level = Some(9);
         let w = s.validate();
         assert_eq!(s.data.refresh_interval_secs, 60);
         assert_eq!(s.data.base_url, "https://json.tarkov.dev");
         assert_eq!(s.overlay.opacity, 1.0);
-        assert_eq!(s.fees.intel_center_level, Some(3));
+        assert_eq!(s.progress.pve.intel_center_level, Some(3));
         assert_eq!(w.len(), 4, "{w:?}");
         // A valid configuration produces no warning.
         assert!(Settings::default().validate().is_empty());
@@ -1246,10 +1262,12 @@ mod tests {
         // Schema 1 wrote the old default 0 whether the player set it or not.
         let mut old: Settings = toml::from_str("schema_version = 1\n[fees]\nintel_center_level = 0").unwrap();
         old.validate();
+        let old = old.with_progress(None);
         assert_eq!(old.fees.intel_center_level, None);
         // A level the player chose is kept.
         let mut chosen: Settings = toml::from_str("schema_version = 1\n[fees]\nintel_center_level = 2").unwrap();
         chosen.validate();
+        let chosen = chosen.with_progress(None);
         assert_eq!(chosen.fees.intel_center_level, Some(2));
         assert!(chosen.advice_available());
         assert!(chosen.effective_fields().advice);
@@ -1257,7 +1275,37 @@ mod tests {
         // From schema 2 on, 0 is a real level.
         let mut zero: Settings = toml::from_str("schema_version = 2\n[fees]\nintel_center_level = 0").unwrap();
         zero.validate();
-        assert_eq!(zero.fees.intel_center_level, Some(0));
+        assert_eq!(zero.with_progress(None).fees.intel_center_level, Some(0));
+    }
+
+    #[test]
+    fn each_mode_has_its_intelligence_center_level() {
+        // The single level of the old files goes to the two characters it was
+        // set for. The seasonal one starts from nothing.
+        let mut s: Settings =
+            toml::from_str("schema_version = 3\n[fees]\nintel_center_level = 2\n[progress.pve]\nintel_center_level = 1").unwrap();
+        assert!(s.validate().is_empty());
+        let level = |s: &Settings, mode| {
+            let mut s = s.clone();
+            s.general.game_mode = mode;
+            s.with_progress(None).fees.intel_center_level
+        };
+        assert_eq!(GameMode::ALL.map(|m| level(&s, m)), [Some(2), Some(1), None]);
+        // The seasonal character entered as the PvP one keeps its level.
+        let mut old: Settings =
+            toml::from_str("schema_version = 2\n[fees]\nintel_center_level = 2\n[progress.pvp]\ntoken = \"SZN_abc\"").unwrap();
+        old.validate();
+        assert_eq!(GameMode::ALL.map(|m| level(&old, m)), [None, Some(2), Some(2)]);
+        // Written with the mode, and read back the same.
+        s.progress.season.intel_center_level = Some(0);
+        let mut back: Settings = toml::from_str(&toml::to_string(&s).unwrap()).unwrap();
+        assert!(back.validate().is_empty());
+        assert_eq!(back, s);
+        assert_eq!(GameMode::ALL.map(|m| level(&back, m)), [Some(2), Some(1), Some(0)]);
+        // What the tracker adds is not saved.
+        let tracker = Progress { intel_center_level: Some(3), ..Progress::default() };
+        let used = Settings::default().with_progress(Some(&tracker));
+        assert!(!toml::to_string(&used).unwrap().contains("intel_center_level"));
     }
 
     #[test]
@@ -1309,7 +1357,7 @@ mod tests {
         let mut s = Settings::default();
         assert_eq!(s.with_progress(None).fees.intel_center_level, None);
         assert_eq!(s.with_progress(Some(&tracker)).fees.intel_center_level, Some(2));
-        s.fees.intel_center_level = Some(3);
+        s.progress.pvp.intel_center_level = Some(3);
         assert_eq!(s.with_progress(Some(&tracker)).fees.intel_center_level, Some(3));
     }
 

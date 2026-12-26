@@ -106,14 +106,19 @@ pub struct LockedOffer<'a> {
     pub quest: Option<&'a str>,
 }
 
-/// Judges a round, or the round inside an ammo pack. `None` for other items
-/// and for the rounds that are not compared (flares, grenades).
-pub fn judge<'a>(item: &'a Item, catalog: &'a Catalog, buyer: &Buyer) -> Option<AmmoAdvice<'a>> {
+/// The round of an item: itself, or the one inside an ammo pack. `None` for
+/// other items and for the rounds that are not compared (flares, grenades).
+pub fn compared_round<'a>(item: &'a Item, catalog: &'a Catalog) -> Option<&'a AmmoStats> {
     let round = match &item.pack_of {
         Some(id) => catalog.item_by_id(id)?,
         None => item,
     };
-    let stats = round.ammo.as_ref().filter(|a| a.is_compared())?;
+    round.ammo.as_ref().filter(|a| a.is_compared())
+}
+
+/// Judges the [`compared_round`] of an item.
+pub fn judge<'a>(item: &'a Item, catalog: &'a Catalog, buyer: &Buyer) -> Option<AmmoAdvice<'a>> {
+    let stats = compared_round(item, catalog)?;
     let on_sale = |s: &AmmoStats| s.offers.iter().any(|o| buyer.can_buy(o));
     let caliber = || rounds(catalog.items()).filter(|(_, s)| s.caliber == stats.caliber);
     let best = caliber().filter(|(_, s)| on_sale(s)).max_by_key(|(_, s)| s.rank());

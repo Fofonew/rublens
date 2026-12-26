@@ -84,7 +84,7 @@ Hover a round or an ammo pack: a colored band at the top of the card tells wheth
 
 Around the penetration, ▲ is the round just better in the caliber and ▼ the one just worse, each in the color of its own band.
 
-Without a band, the round is not judged: no trader level is known yet, or its name was read with a doubt.
+Without a band, the round is not judged: no trader level is known yet in this game mode (the card says so), or its name was read with a doubt.
 
 The Ammo tab of the settings chooses what shows: each band and its text, the penetration, the rounds around it, who sells a locked round, and the marks on the item prices.
 
@@ -118,7 +118,7 @@ By default, the card shows up next to the item. In panel mode, prices always sho
 
 ### PvP, PvE and PvP Seasonal
 
-Prices follow the mode you pick in the game's main menu. Rublens reads it from the game's own log files, like TarkovMonitor. Each mode has its own prices, trader levels and quests. PvP Seasonal always follows the current season.
+Prices follow the mode you pick in the game's main menu. Rublens reads it from the game's own log files, like TarkovMonitor. Each mode has its own prices, trader levels, quests and Intelligence Center level. PvP Seasonal always follows the current season.
 
 You can still switch by hand with Ctrl+Alt+P, which goes to the next mode, or from the ₽ icon. A manual switch holds until you pick a mode in the game again.
 

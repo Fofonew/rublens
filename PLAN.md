@@ -601,9 +601,13 @@ Game version 1.4 comes with season 2 of the seasonal PvP. It is a third mode nex
 
 **Data.** json.tarkov.dev serves it under `pvp-season`, in the same format. On 2026-12-26 it has the same 5,462 items as PvP. 2,740 of them have a 24 h flea price, against 3,551 in PvP. The path has no season number: it is always the current season, so nothing changes in Rublens for season 3.
 
-**Game logs.** The mode follows `Session mode: PvpSeason`. `Seasonal` and `SZN` are accepted too, as in TarkovMonitor. Still to be checked on a real 1.4 log: the logs at hand stop at 1.3.5.1.
+**Game logs.** The mode follows `Session mode: PvpSeason`. `Seasonal` and `SZN` are accepted too, as in TarkovMonitor. Checked on a real log of 1.4.0.0.49581.
 
 **Progress.** The tracker gives `SZN_` tokens for the seasonal character. They used to be accepted in the PvP mode. They now have their own section, `[progress.season]`. Schema 3 moves a `SZN_` token entered in PvP, with the trader levels and quests set by hand next to it. This happens once: later, a token pasted in the wrong mode is refused with a message.
+
+**A round without a band.** After the first evening in season 2, the 9x19 Pst had no band: neither a token nor a trader level was set for the seasonal character. The card now says it at the bottom ("Round not judged: no trader level known (PvP Seasonal)").
+
+**Intelligence Center level.** It is now set per mode (`progress.<mode>.intel_center_level`, schema 4). The old single level goes to PvP and PvE. The seasonal character starts from nothing, so its level is asked for.
 
 **Switch.** The shortcut goes to the next mode (PvP, PvE, PvP Seasonal). The icon menu and the settings pick one directly.
 

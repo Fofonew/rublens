@@ -2098,12 +2098,13 @@ pub fn preview(paths: &AppPaths, query: &str, out: &Path) -> Result<()> {
 fn documentation_settings(paths: &AppPaths) -> Result<Settings> {
     let (store, _) = ConfigStore::open(&paths.config_file).context("reading the configuration")?;
     let mut settings = (*store.get()).clone();
+    settings.general.game_mode = GameMode::Regular;
     settings.sell = ts_config::SellSettings::default();
     settings.overlay = ts_config::OverlaySettings::default();
     settings.price_copy = ts_config::PriceCopySettings::default();
-    settings.fees.intel_center_level.get_or_insert(0);
     // Neither the token nor the levels of this computer's player.
     settings.progress = ts_config::ProgressSettings::default();
+    settings.fees.intel_center_level = Some(0);
     Ok(settings)
 }
 

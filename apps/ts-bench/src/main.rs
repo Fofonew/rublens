@@ -196,6 +196,10 @@ fn main() -> Result<()> {
         Some(l) => l.parse::<Locale>()?,
         None => settings.general.game_language.resolve(ts_platform::system::detect_game_locale()),
     };
+    // Intelligence Center level of the character of this mode.
+    let mut settings = (*settings).clone();
+    settings.general.game_mode = mode;
+    let settings = std::sync::Arc::new(settings.with_progress(None));
     let ctx = Ctx { settings, paths, mode, locale };
 
     match cli.cmd {

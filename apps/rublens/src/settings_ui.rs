@@ -194,7 +194,6 @@ impl SettingsApp {
         // is pending here.
         if self.file_checked.elapsed() >= FILE_POLL {
             self.file_checked = Instant::now();
-            self.tracker = tracker_state(&self.edit, &self.paths);
             if self.catalog_mtime != self.items_mtime() {
                 self.catalog = None;
                 if self.tab == Tab::Ammo {
@@ -209,6 +208,8 @@ impl SettingsApp {
                     self.edit = self.saved.clone();
                 }
             }
+            // After the file: the mode may have changed with it.
+            self.tracker = tracker_state(&self.edit, &self.paths);
         }
         ctx.request_repaint_after(FILE_POLL);
     }
@@ -607,9 +608,10 @@ impl SettingsApp {
         let ic3 = self.resolved().fees.intel_center_level.is_some_and(|l| l >= 3);
         let focus = std::mem::take(&mut self.focus_ic);
         egui::Grid::new("fees").num_columns(2).spacing([18.0, 8.0]).show(ui, |ui| {
-            ui.label(t("intelligence_center"));
+            let mode = self.edit.general.game_mode;
+            ui.label(format!("{} ({})", t("intelligence_center"), labels::for_locale(self.ui_locale()).game_mode(mode)));
             let row = ui.horizontal(|ui| {
-                let level = &mut self.edit.fees.intel_center_level;
+                let level = &mut self.edit.progress.mode_mut(mode).intel_center_level;
                 ui.selectable_value(level, None, tracked.map_or_else(|| t("not_set").to_owned(), |l| format!("TarkovTracker ({l})")));
                 for l in 0..=3u8 {
                     ui.selectable_value(level, Some(l), format!("{}{l}", t("level")));
@@ -861,6 +863,7 @@ impl SettingsApp {
 
     fn tab_general(&mut self, ui: &mut egui::Ui) {
         let l = labels::for_locale(self.ui_locale());
+        let mode = self.edit.general.game_mode;
         section(ui, self.t("game"));
         egui::Grid::new("general").num_columns(2).spacing([18.0, 8.0]).show(ui, |ui| {
             ui.label(self.t("mode"));
@@ -889,6 +892,10 @@ impl SettingsApp {
             }
             ui.end_row();
         });
+        if mode != self.edit.general.game_mode {
+            // Another character.
+            self.tracker = tracker_state(&self.edit, &self.paths);
+        }
 
         section(ui, self.t("updates"));
         ui.label(format!("{} {}", self.t("installed_version"), crate::update::CURRENT));
@@ -1261,7 +1268,7 @@ fn shots_of(
     let (store, _) = ConfigStore::open(&paths.config_file)?;
     let mut app = SettingsApp::new(store, paths, false);
     app.edit.general.ui_language = LanguageSetting::Fixed(ui);
-    app.edit.fees.intel_center_level = intel_center_level;
+    app.edit.progress.pvp.intel_center_level = intel_center_level;
     app.edit.fees.hideout_management_level = 20;
     if intel_center_level.is_some() {
         app.edit.progress.pvp.traders = [("prapor", 3), ("peacekeeper", 3), ("jaeger", 2)].map(|(t, l)| (t.to_owned(), l)).into();
@@ -1310,10 +1317,13 @@ mod tests {
         let (store, _) = ConfigStore::open(&paths.config_file).unwrap();
         let mut app = SettingsApp::new(store, paths, false);
         app.edit.general.ui_language = LanguageSetting::Fixed(Locale::En);
-        app.edit.fees.intel_center_level = None;
+        app.edit.progress.pvp.intel_center_level = None;
         assert!(app.preview_card().rows.iter().all(|r| r.label != "Sell"));
-        app.edit.fees.intel_center_level = Some(1);
+        app.edit.progress.pvp.intel_center_level = Some(1);
         assert!(app.preview_card().rows.iter().any(|r| r.label == "Sell"));
+        // The level of another character does not count.
+        app.edit.general.game_mode = GameMode::Season;
+        assert!(app.preview_card().rows.iter().all(|r| r.label != "Sell"));
     }
 
     #[test]

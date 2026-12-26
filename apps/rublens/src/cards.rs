@@ -20,7 +20,8 @@ pub struct PriceInput<'a> {
     pub fields: OverlayFields,
     /// Advice thresholds (to explain the advice when a threshold is not met).
     pub rules: &'a SellRules,
-    /// Verdict on a round or an ammo pack.
+    /// Verdict on a round or an ammo pack. `None` for a round: no trader level
+    /// is known, and the card says so.
     pub ammo: Option<AmmoAdvice<'a>>,
     pub ammo_card: &'a AmmoCardSettings,
     pub labels: &'a Labels,
@@ -135,6 +136,9 @@ pub fn price_card(p: &PriceInput) -> Card {
             line.push_str(&format!(" · {}", l.pair(l.others, &others.join(", "))));
         }
         footer.push(line);
+    }
+    if p.fields.ammo_keep && p.ammo.is_none() && p.ident.sure_round(p.catalog) && ts_core::ammo::compared_round(item, p.catalog).is_some() {
+        footer.push(format!("{} ({})", l.ammo_not_judged, l.game_mode(p.catalog.mode())));
     }
     let mut freshness = Vec::new();
     if p.fields.freshness
@@ -577,6 +581,28 @@ mod tests {
                 now: 1_000,
             })
         };
+        // No trader level known: the missing band is explained.
+        let unjudged = |fields, confidence| {
+            let c = catalog(vec![Item { ammo: Some(rare.clone()), ..item() }]);
+            let item = c.item(0).unwrap();
+            price_card(&PriceInput {
+                item,
+                summary: &ts_core::pricing::summarize(item, &c, &SellRules::default()),
+                ident: &ident(confidence, vec![]),
+                catalog: &c,
+                fields,
+                rules: &SellRules::default(),
+                ammo: None,
+                ammo_card: &AmmoCardSettings::default(),
+                labels: for_locale(Locale::Fr),
+                now: 1_000,
+            })
+        };
+        let says = |card: &Card| card.footer.as_deref().unwrap_or_default().contains("niveau de marchand inconnu (PvP)");
+        let silent = unjudged(OverlayFields::default(), Confidence::High);
+        assert!(silent.banner.is_none() && says(&silent), "{:?}", silent.footer);
+        assert!(!says(&unjudged(OverlayFields { ammo_keep: false, ..OverlayFields::default() }, Confidence::High)));
+
         let default = AmmoCardSettings::default();
         let card = |verdict, known, confidence, fields| custom(&default, verdict, known, confidence, fields);
         let all = OverlayFields::default();
