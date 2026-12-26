@@ -123,7 +123,7 @@ pub fn price_card(p: &PriceInput) -> Card {
             subtitle.push(item.short_name.clone());
         }
         subtitle.push(format!("{}×{}", item.width.max(1), item.height.max(1)));
-        subtitle.push(p.catalog.mode().label().to_owned());
+        subtitle.push(l.game_mode(p.catalog.mode()).to_owned());
     }
 
     let mut footer = Vec::new();
@@ -373,7 +373,7 @@ pub fn ready_card(r: &ReadyInput) -> Card {
         rows.push(Row::new(l.quick_key, k.clone()).accent(Accent::Best));
     }
     rows.push(Row::new(l.auto_scan, l.on_off(r.auto)).accent(if r.auto { Accent::Good } else { Accent::Muted }));
-    rows.push(Row::new(l.mode, r.mode.label()));
+    rows.push(Row::new(l.mode, l.game_mode(r.mode)));
     rows.push(Row::new(l.game_language, r.game_language.native_name()));
     let mut version = Row::new(l.version, r.version);
     if r.just_updated {
@@ -635,6 +635,22 @@ mod tests {
         });
         assert_eq!(card.title, "Salewa first aid kit");
         assert_eq!(card.subtitle.as_deref(), Some("Salewa · 1×2 · PvP"));
+        let seasonal = Catalog::empty(GameMode::Season, Locale::Fr);
+        let card_of = |labels| {
+            price_card(&PriceInput {
+                item: it,
+                summary: &summary,
+                ident: &id,
+                catalog: &seasonal,
+                fields: OverlayFields::default(),
+                rules: &SellRules::default(),
+                ammo: None,
+                ammo_card: &AmmoCardSettings::default(),
+                labels,
+                now: 1_000 + 360,
+            })
+        };
+        assert_eq!(card_of(for_locale(Locale::Fr)).subtitle.as_deref(), Some("Salewa · 1×2 · PvP saisonnier"));
         assert_eq!(card.tone, Tone::Normal);
         // Advice at the top: after the fee, the flea pays well above the 10 % threshold.
         let advice = &card.rows[0];
@@ -840,7 +856,7 @@ mod tests {
             };
             save(&ready(None), &settings, &format!("{code}-ready"));
             save(&ready(Some(&l.ocr_missing("fr-FR", "English"))), &settings, &format!("{code}-ready-warning"));
-            save(&Card::message(l.pair(l.mode, GameMode::Pve.label()), None, Tone::Normal), &settings, &format!("{code}-toast"));
+            save(&Card::message(l.pair(l.mode, l.game_mode(GameMode::Season)), None, Tone::Normal), &settings, &format!("{code}-toast"));
         }
     }
 }

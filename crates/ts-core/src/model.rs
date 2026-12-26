@@ -3,7 +3,8 @@
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
-/// Game mode: prices (and sometimes items) differ between PvP and PvE.
+/// Game mode: prices (and sometimes items) differ between them, and each one
+/// has its own character.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum GameMode {
@@ -11,30 +12,37 @@ pub enum GameMode {
     #[default]
     Regular,
     Pve,
+    /// Seasonal PvP, whatever the season: the API serves the current one.
+    Season,
 }
 
 impl GameMode {
-    pub const ALL: [GameMode; 2] = [GameMode::Regular, GameMode::Pve];
+    pub const ALL: [GameMode; 3] = [GameMode::Regular, GameMode::Pve, GameMode::Season];
 
     /// URL segment used by json.tarkov.dev.
     pub const fn api_path(self) -> &'static str {
         match self {
             GameMode::Regular => "regular",
             GameMode::Pve => "pve",
+            GameMode::Season => "pvp-season",
         }
     }
 
+    /// English name, for the logs and the tools.
     pub const fn label(self) -> &'static str {
         match self {
             GameMode::Regular => "PvP",
             GameMode::Pve => "PvE",
+            GameMode::Season => "PvP Seasonal",
         }
     }
 
-    pub const fn toggled(self) -> GameMode {
+    /// Next mode, in the order of [`GameMode::ALL`].
+    pub const fn next(self) -> GameMode {
         match self {
             GameMode::Regular => GameMode::Pve,
-            GameMode::Pve => GameMode::Regular,
+            GameMode::Pve => GameMode::Season,
+            GameMode::Season => GameMode::Regular,
         }
     }
 }
@@ -215,6 +223,16 @@ mod tests {
     fn game_mode_paths() {
         assert_eq!(GameMode::Regular.api_path(), "regular");
         assert_eq!(GameMode::Pve.api_path(), "pve");
-        assert_eq!(GameMode::Pve.toggled(), GameMode::Regular);
+        assert_eq!(GameMode::Season.api_path(), "pvp-season");
+    }
+
+    #[test]
+    fn the_switch_goes_through_every_mode() {
+        let mut mode = GameMode::ALL[0];
+        for expected in GameMode::ALL {
+            assert_eq!(mode, expected);
+            mode = mode.next();
+        }
+        assert_eq!(mode, GameMode::ALL[0]);
     }
 }

@@ -116,7 +116,7 @@ Architecture: the overlay card sits behind an `OverlayRenderer` trait, so that w
 ### 4.7 Data: we reuse the RatScanner approach and fix its flaws
 
 **What RatScanner does (`TarkovDevAPI.cs`), and what we keep:**
-- It uses the **static JSON dumps** `https://json.tarkov.dev/{regular|pve}/{items|traders|tasks|hideout|maps}` rather than GraphQL queries. One request per dataset is enough, and the CDN caches it.
+- It uses the **static JSON dumps** `https://json.tarkov.dev/{regular|pve|pvp-season}/{items|traders|tasks|hideout|maps}` rather than GraphQL queries. One request per dataset is enough, and the CDN caches it.
 - Translations come from a separate file `…/{endpoint}_{lang}` (e.g. `items_fr`), applied on top of the base data. 16 languages: cs, de, en, es, fr, hu, it, ja, ko, pl, pt, ro, ru, sk, tr, zh.
 - At startup, it loads the disk cache **marked as expired**, shows the data at once, then refreshes in the background (stale-while-revalidate).
 - Two identical simultaneous requests become a single one (single-flight, `PendingRequests`).
@@ -231,7 +231,7 @@ Architecture rule: **no environment value is hard-coded**. Each setting has a se
 |---|---|---|---|
 | **Game language** | The 16 tarkov.dev languages | Windows language, or read from the game config if it can be found reliably | `data` (`items_{lang}` file), `vision` (choice of OCR engine and model by script: Latin, Cyrillic, CJK), `core` (normalization: accents, transliteration) |
 | Interface language | Independent of the game language | Windows language | `ui` (i18n through Fluent files) |
-| Game mode | PvP (`regular`) / PvE (`pve`) | Manual switch by hotkey, autodetection through the game logs in v2 (RatScanner already does it) | `data` (separate cache per mode) |
+| Game mode | PvP (`regular`) / PvE (`pve`) / PvP Seasonal (`pvp-season`) | Manual switch by hotkey, autodetection through the game logs in v2 (RatScanner already does it) | `data` (separate cache per mode) |
 | Resolution, DPI, game monitor | — | Autodetected from the game window, **recomputed when it changes** (RatScanner does not do it, see #890) | `capture`, `vision` (UI scale) |
 | HDR | — | Autodetected on the game monitor | `capture` (FP16 → sRGB conversion) |
 | Hotkeys and scan modes | Hover + key, inspection, icon; each can be turned on or off | All three modes on, with default keys | `input` |
@@ -594,6 +594,18 @@ Wanted: put a price just below the lowest one of the offer window in the amount 
 **Reading.** Windows OCR misreads the slashed zeros of the game font: "22 000" gives "22 aaa" or "22", a price a thousand times too low. The digits are compared with ten templates instead (`ts_vision::digits`), made from real prices. An amount is refused when a digit is unsure, when the groups of three digits are wrong, or when another digit is close by. From four digits on, each digit is also tried half a pixel off: a 6 of 13 pixels was too close to a 5.
 
 Checked on six captures (3440×1440): all the prices of the flea lists and of the two offer windows are right, about 0.3 ms each. The same captures scaled to 1080p and 4K give no wrong price, but one is refused at 1080p. Real captures at these sizes are still to be tried.
+
+## PvP Seasonal (2026-12-26)
+
+Game version 1.4 comes with season 2 of the seasonal PvP. It is a third mode next to PvP and PvE, with its own character.
+
+**Data.** json.tarkov.dev serves it under `pvp-season`, in the same format. On 2026-12-26 it has the same 5,462 items as PvP. 2,740 of them have a 24 h flea price, against 3,551 in PvP. The path has no season number: it is always the current season, so nothing changes in Rublens for season 3.
+
+**Game logs.** The mode follows `Session mode: PvpSeason`. `Seasonal` and `SZN` are accepted too, as in TarkovMonitor. Still to be checked on a real 1.4 log: the logs at hand stop at 1.3.5.1.
+
+**Progress.** The tracker gives `SZN_` tokens for the seasonal character. They used to be accepted in the PvP mode. They now have their own section, `[progress.season]`. Schema 3 moves a `SZN_` token entered in PvP, with the trader levels and quests set by hand next to it. This happens once: later, a token pasted in the wrong mode is refused with a message.
+
+**Switch.** The shortcut goes to the next mode (PvP, PvE, PvP Seasonal). The icon menu and the settings pick one directly.
 
 ---
 

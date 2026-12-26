@@ -59,6 +59,7 @@ mod menu {
     pub const CHECK_UPDATE: u32 = 10;
     pub const INSTALL_UPDATE: u32 = 11;
     pub const AMMO: u32 = 12;
+    pub const SEASON: u32 = 13;
 }
 
 /// A scan request older than this (key repeated during a scan) is ignored.
@@ -543,7 +544,7 @@ impl App {
                 }
                 self.scan(kind);
             }
-            Action::ToggleMode => self.set_mode(self.settings.general.game_mode.toggled()),
+            Action::ToggleMode => self.set_mode(self.settings.general.game_mode.next()),
             Action::ToggleAuto => self.update_settings(|s| s.scan.auto.enabled = !s.scan.auto.enabled),
             Action::ToggleAmmo => self.toggle_ammo(),
             Action::ToggleStash => self.toggle_stash(),
@@ -556,6 +557,7 @@ impl App {
         match ev {
             OverlayEvent::Menu(menu::PVP) => self.set_mode(GameMode::Regular),
             OverlayEvent::Menu(menu::PVE) => self.set_mode(GameMode::Pve),
+            OverlayEvent::Menu(menu::SEASON) => self.set_mode(GameMode::Season),
             OverlayEvent::Menu(menu::REFRESH) => {
                 self.data.refresh_now();
                 self.tracker.refresh_now();
@@ -1568,7 +1570,11 @@ impl App {
 
         if mode_changed {
             tracing::info!("mode: {}", new.general.game_mode);
-            let card = Card::message(self.labels.pair(self.labels.mode, new.general.game_mode.label()), None, ts_overlay::Tone::Normal);
+            let card = Card::message(
+                self.labels.pair(self.labels.mode, self.labels.game_mode(new.general.game_mode)),
+                None,
+                ts_overlay::Tone::Normal,
+            );
             self.toast(card, Duration::from_millis(1500));
         }
         if new.scan.auto.enabled != old.scan.auto.enabled {
@@ -1600,7 +1606,7 @@ impl App {
         let s = &self.settings;
         let mode = s.general.game_mode;
         let status = self.catalogs.status();
-        let tooltip = format!("Rublens · {} · {}", mode.label(), cards::data_line(l, &status, ts_core::time::now_unix()));
+        let tooltip = format!("Rublens · {} · {}", l.game_mode(mode), cards::data_line(l, &status, ts_core::time::now_unix()));
         let item = |id: u32, label: &str, checked: bool| TrayEntry::Item { id, label: label.to_owned(), checked, enabled: true };
         let panel = s.overlay.display == DisplayMode::Panel;
         let mut entries = Vec::new();
@@ -1614,8 +1620,9 @@ impl App {
             entries.push(TrayEntry::Separator);
         }
         entries.extend([
-            item(menu::PVP, GameMode::Regular.label(), mode == GameMode::Regular),
-            item(menu::PVE, GameMode::Pve.label(), mode == GameMode::Pve),
+            item(menu::PVP, l.game_mode(GameMode::Regular), mode == GameMode::Regular),
+            item(menu::PVE, l.game_mode(GameMode::Pve), mode == GameMode::Pve),
+            item(menu::SEASON, l.game_mode(GameMode::Season), mode == GameMode::Season),
             TrayEntry::Separator,
             item(menu::AUTO, l.menu_auto, s.scan.auto.enabled),
             item(menu::PANEL, l.menu_panel, panel),
@@ -1884,7 +1891,7 @@ pub fn check(paths: &AppPaths) -> Result<()> {
     let s = &settings.scan;
     let opt = |h: Option<Hotkey>| h.map_or_else(|| "none".into(), |h| h.to_string());
     println!(
-        "Shortcuts: scan {}; quick read {}; inspect {}; PvP/PvE {}; auto scan {}; ammo chart {}; item prices {}; price copy {}; wiki {}; only in game: {}",
+        "Shortcuts: scan {}; quick read {}; inspect {}; game mode {}; auto scan {}; ammo chart {}; item prices {}; price copy {}; wiki {}; only in game: {}",
         s.hover.hotkey,
         if s.quick.enabled { s.quick.hotkey.to_string() } else { "disabled".into() },
         s.inspect.hotkey,

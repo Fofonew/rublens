@@ -10,7 +10,7 @@
 //! ts-bench icon                     draws the application icon files
 //! ts-bench log rublens.log          automatic reads of a log that showed no card
 //! ```
-//! Common options: `--mode regular|pve`, `--lang fr` (otherwise: settings, then detection).
+//! Common options: `--mode regular|pve|season`, `--lang fr` (otherwise: settings, then detection).
 
 mod icon;
 mod log_review;
@@ -49,6 +49,7 @@ struct Cli {
 enum GameModeArg {
     Regular,
     Pve,
+    Season,
 }
 
 #[derive(Subcommand)]
@@ -188,6 +189,7 @@ fn main() -> Result<()> {
     let mode = match cli.mode {
         Some(GameModeArg::Regular) => GameMode::Regular,
         Some(GameModeArg::Pve) => GameMode::Pve,
+        Some(GameModeArg::Season) => GameMode::Season,
         None => settings.general.game_mode,
     };
     let locale = match &cli.lang {

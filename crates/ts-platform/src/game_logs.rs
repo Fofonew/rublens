@@ -1,7 +1,7 @@
-//! The game's own logs: which mode (PvP or PvE) the player picked.
+//! The game's own logs: which mode (PvP, PvE or seasonal PvP) the player picked.
 //!
 //! When the player picks a mode in the main menu, the game writes
-//! `Session mode: Regular` or `Session mode: Pve` to its `application` log.
+//! `Session mode: Regular`, `Pve` or `PvpSeason` to its `application` log.
 //! Following that file (read only, a few kilobytes) keeps the prices in the
 //! player's mode without any action from them. TarkovMonitor does the same.
 
@@ -14,14 +14,15 @@ use ts_core::GameMode;
 /// recent, the rest is skipped.
 const MAX_READ: u64 = 4 * 1024 * 1024;
 
-/// Mode of a log line, if it is a "Session mode" line about PvP or PvE
-/// (other modes, such as seasons, are ignored).
+/// Mode of a log line, if it is a "Session mode" line about a known mode
+/// (others are ignored). The seasonal names are those TarkovMonitor accepts.
 pub fn session_mode(line: &str) -> Option<GameMode> {
     let (_, rest) = line.split_once("Session mode: ")?;
     let mode = rest.split(|c: char| c.is_whitespace() || c == '|').next()?;
     match mode.to_ascii_lowercase().as_str() {
         "pve" => Some(GameMode::Pve),
         "regular" | "pvp" => Some(GameMode::Regular),
+        "pvpseason" | "seasonal" | "szn" => Some(GameMode::Season),
         _ => None,
     }
 }
@@ -152,7 +153,8 @@ mod tests {
     fn reads_the_mode_lines_of_the_game() {
         assert_eq!(session_mode("2026-12-19 18:27:31.630|1.3.5.1.49322|Info|application|Session mode: Regular"), Some(GameMode::Regular));
         assert_eq!(session_mode("2026-12-19 18:27:31.630|1.3.5.1.49322|Info|application|Session mode: Pve"), Some(GameMode::Pve));
-        assert_eq!(session_mode("…|application|Session mode: PvpSeason"), None);
+        assert_eq!(session_mode("…|application|Session mode: PvpSeason"), Some(GameMode::Season));
+        assert_eq!(session_mode("…|application|Session mode: SomethingNew"), None);
         assert_eq!(session_mode("…|application|SelectProfile ProfileId:x"), None);
         let log = "a|Session mode: Regular\nb|other\nc|Session mode: Pve\nd|other\n";
         assert_eq!(last_session_mode(log), Some(GameMode::Pve));

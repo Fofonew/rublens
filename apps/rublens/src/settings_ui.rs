@@ -346,7 +346,7 @@ impl SettingsApp {
             let hk = self.edit.scan.inspect.hotkey;
             self.hotkey_button(ui, Slot::Inspect, Some(hk));
             ui.end_row();
-            ui.label(self.t("switch_pvp_pve"));
+            ui.label(self.t("switch_game_mode"));
             ui.horizontal(|ui| {
                 let hk = self.edit.scan.toggle_game_mode;
                 self.hotkey_button(ui, Slot::ToggleMode, hk);
@@ -666,7 +666,7 @@ impl SettingsApp {
         ui.horizontal(|ui| {
             ui.label(self.t("mode"));
             for m in GameMode::ALL {
-                ui.radio_value(&mut self.edit.general.game_mode, m, m.label());
+                ui.radio_value(&mut self.edit.general.game_mode, m, l.game_mode(m));
             }
         });
         if mode != self.edit.general.game_mode {
@@ -679,7 +679,7 @@ impl SettingsApp {
         hint(ui, self.t("tracker_hint"));
         ui.horizontal(|ui| {
             ui.label(l.pair(self.t("tracker_token"), "").trim_end());
-            let placeholder = if mode == GameMode::Pve { "PVE_…" } else { "PVP_…" };
+            let placeholder = format!("{}…", ts_config::Secret::prefix(mode));
             let token = &mut self.edit.progress.mode_mut(mode).token.0;
             if ui.add(egui::TextEdit::singleline(token).password(true).hint_text(placeholder).desired_width(260.0)).changed() {
                 *token = token.trim().to_owned();
@@ -815,7 +815,7 @@ impl SettingsApp {
             return None;
         }
         if token.token_for(mode).is_none() {
-            return Some((self.t("tracker_wrong_token").replace("{}", mode.label()), false));
+            return Some((self.t("tracker_wrong_token").replace("{}", labels::for_locale(self.ui_locale()).game_mode(mode)), false));
         }
         Some(match (self.tracker.error, self.tracker.read_at) {
             (Some(TrackerError::Token), _) => (self.t("tracker_refused").to_owned(), false),
@@ -860,12 +860,13 @@ impl SettingsApp {
     }
 
     fn tab_general(&mut self, ui: &mut egui::Ui) {
+        let l = labels::for_locale(self.ui_locale());
         section(ui, self.t("game"));
         egui::Grid::new("general").num_columns(2).spacing([18.0, 8.0]).show(ui, |ui| {
             ui.label(self.t("mode"));
             ui.horizontal(|ui| {
                 for m in GameMode::ALL {
-                    ui.radio_value(&mut self.edit.general.game_mode, m, m.label());
+                    ui.radio_value(&mut self.edit.general.game_mode, m, l.game_mode(m));
                 }
             });
             ui.end_row();
@@ -1445,6 +1446,11 @@ mod tests {
         assert!(app.tracker_status().unwrap().0.contains("PvP"));
         app.edit.progress.pvp.token.0 = "PVP_x".into();
         assert_eq!(app.tracker_status().unwrap().0, app.t("tracker_waiting"));
+        // Each mode has its own token.
+        app.edit.general.game_mode = GameMode::Season;
+        assert_eq!(app.tracker_status(), None);
+        app.edit.progress.season.token.0 = "PVP_x".into();
+        assert!(app.tracker_status().unwrap().0.contains(labels::for_locale(app.ui_locale()).mode_season));
     }
 
     #[test]

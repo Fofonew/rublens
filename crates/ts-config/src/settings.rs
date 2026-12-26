@@ -13,7 +13,7 @@ use ts_core::progress::MAX_TRADER_LEVEL;
 use ts_core::{FeeContext, FleaReference, GameMode, Locale, Manual, Progress, SellRules};
 
 /// Configuration schema version, for future migrations.
-pub const SCHEMA_VERSION: u32 = 2;
+pub const SCHEMA_VERSION: u32 = 3;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -120,7 +120,7 @@ impl Default for GeneralSettings {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct DataSettings {
-    /// Root of the JSON dumps (`{base_url}/{regular|pve}/{items|traders...}`).
+    /// Root of the JSON dumps (`{base_url}/{regular|pve|pvp-season}/{items|traders...}`).
     pub base_url: String,
     /// Interval between two price checks.
     pub refresh_interval_secs: u64,
@@ -236,6 +236,7 @@ pub struct ProgressSettings {
     pub refresh_interval_secs: u64,
     pub pvp: ModeProgress,
     pub pve: ModeProgress,
+    pub season: ModeProgress,
 }
 
 impl Default for ProgressSettings {
@@ -245,6 +246,7 @@ impl Default for ProgressSettings {
             refresh_interval_secs: 300,
             pvp: ModeProgress::default(),
             pve: ModeProgress::default(),
+            season: ModeProgress::default(),
         }
     }
 }
@@ -254,6 +256,7 @@ impl ProgressSettings {
         match mode {
             GameMode::Regular => &self.pvp,
             GameMode::Pve => &self.pve,
+            GameMode::Season => &self.season,
         }
     }
 
@@ -261,11 +264,12 @@ impl ProgressSettings {
         match mode {
             GameMode::Regular => &mut self.pvp,
             GameMode::Pve => &mut self.pve,
+            GameMode::Season => &mut self.season,
         }
     }
 }
 
-/// Progress in one game mode: PvP and PvE are two separate characters.
+/// Progress in one game mode: each mode has its own character.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ModeProgress {
@@ -296,14 +300,19 @@ impl std::fmt::Debug for Secret {
 
 impl Secret {
     /// The token, if it can be one of `mode`. The tracker names the mode at the
-    /// start of its tokens; the seasonal character plays in PvP.
+    /// start of its tokens.
     pub fn token_for(&self, mode: GameMode) -> Option<&str> {
-        let prefixes: &[&str] = match mode {
-            GameMode::Regular => &["PVP_", "SZN_"],
-            GameMode::Pve => &["PVE_"],
-        };
-        let valid = prefixes.iter().any(|p| self.0.starts_with(p)) && self.0.bytes().all(|b| b.is_ascii_graphic());
+        let valid = self.0.starts_with(Self::prefix(mode)) && self.0.bytes().all(|b| b.is_ascii_graphic());
         valid.then_some(self.0.as_str())
+    }
+
+    /// Start of the tokens of `mode`.
+    pub const fn prefix(mode: GameMode) -> &'static str {
+        match mode {
+            GameMode::Regular => "PVP_",
+            GameMode::Pve => "PVE_",
+            GameMode::Season => "SZN_",
+        }
     }
 }
 
@@ -399,7 +408,7 @@ pub struct ScanSettings {
     pub inspect: ScanBinding,
     /// Icon under the cursor + key: visual recognition.
     pub icon: ScanBinding,
-    /// PvP / PvE toggle.
+    /// Next game mode: PvP, PvE, seasonal PvP.
     pub toggle_game_mode: Option<Hotkey>,
     /// Registers the hotkeys only while the game is in the foreground:
     /// F4 and co. stay usable in other applications.
@@ -807,6 +816,13 @@ impl Settings {
         if self.schema_version < 2 && self.fees.intel_center_level == Some(0) {
             self.fees.intel_center_level = None;
         }
+        // Before schema 3, the seasonal character was entered as the PvP one.
+        if self.schema_version < 3
+            && self.progress.pvp.token.0.trim().starts_with(Secret::prefix(GameMode::Season))
+            && self.progress.season == ModeProgress::default()
+        {
+            self.progress.season = std::mem::take(&mut self.progress.pvp);
+        }
         self.schema_version = SCHEMA_VERSION;
 
         let url = self.data.base_url.trim().trim_end_matches('/').to_owned();
@@ -855,7 +871,8 @@ impl Settings {
             self.progress.tracker_url = url;
         }
         clamp_u64(&mut self.progress.refresh_interval_secs, 120, 86_400, "progress.refresh_interval_secs", &mut warnings);
-        for (name, mode) in [("pvp", &mut self.progress.pvp), ("pve", &mut self.progress.pve)] {
+        let progress = &mut self.progress;
+        for (name, mode) in [("pvp", &mut progress.pvp), ("pve", &mut progress.pve), ("season", &mut progress.season)] {
             mode.token.0 = mode.token.0.trim().to_owned();
             for (trader, level) in &mut mode.traders {
                 clamp_u8(level, 1, MAX_TRADER_LEVEL, &format!("progress.{name}.traders.{trader}"), &mut warnings);
@@ -1259,6 +1276,31 @@ mod tests {
         assert!(!format!("{s:?}").contains("PVP_abc"));
         let back: Settings = toml::from_str(&toml::to_string(&s).unwrap()).unwrap();
         assert_eq!(back, s);
+    }
+
+    #[test]
+    fn the_seasonal_character_has_its_own_progress() {
+        let read = |schema: u32, token: &str| {
+            let mut s: Settings =
+                toml::from_str(&format!("schema_version = {schema}\n[progress.pvp]\ntoken = \"{token}\"\ntraders = {{ prapor = 2 }}"))
+                    .unwrap();
+            s.validate();
+            s
+        };
+        // It used to be entered as the PvP one: moved once, corrections included.
+        let s = read(2, "SZN_abc");
+        assert_eq!(s.progress.pvp, ModeProgress::default());
+        assert_eq!(s.progress.season.token.token_for(GameMode::Season), Some("SZN_abc"));
+        assert_eq!(s.progress.season.traders["prapor"], 2);
+        assert_eq!(read(2, "PVP_abc").progress.season, ModeProgress::default());
+        // Later, a token pasted in the wrong mode is refused, not moved.
+        let s = read(3, "SZN_abc");
+        assert_eq!(s.progress.season, ModeProgress::default());
+        assert_eq!(s.progress.pvp.token.token_for(GameMode::Regular), None);
+
+        let mut s: Settings = toml::from_str("[general]\ngame_mode = \"season\"\n[progress.season]\ntraders = { prapor = 9 }").unwrap();
+        assert_eq!(s.validate().len(), 1);
+        assert_eq!((s.general.game_mode, s.progress.season.traders["prapor"]), (GameMode::Season, 4));
     }
 
     #[test]

@@ -92,7 +92,7 @@ The gold and green marks also fill the labels of the prices on the items (F6).
 
 What you can buy depends on your trader levels and quests. Set them in the Ammo tab of the settings, in one of two ways:
 
-- With a [TarkovTracker](https://tarkovtracker.org/settings#api) token (read access is enough, one for PvP and one for PvE). Your Intelligence Center level is then read too. Rublens reads it all again in the background, every 5 minutes by default.
+- With a [TarkovTracker](https://tarkovtracker.org/settings#api) token (read access is enough, one for each mode you play: PvP, PvE, PvP Seasonal). Your Intelligence Center level is then read too. Rublens reads it all again in the background, every 5 minutes by default.
 - By hand. A value set by hand always wins, so you can correct a tracker that is not up to date.
 
 Rounds are compared by penetration, then damage. Barters, crafts and flea market packs do not count as sold by your traders. The token stays on your computer, in `config.toml`, and is only sent to TarkovTracker.
@@ -116,9 +116,11 @@ Unlike the cards, this window takes the mouse and the keyboard while you use it.
 
 By default, the card shows up next to the item. In panel mode, prices always show at the same place on the screen. To place the panel, drag it on the map in the settings, or directly in game once unlocked. When locked, clicks go through it.
 
-### PvP and PvE
+### PvP, PvE and PvP Seasonal
 
-Prices follow the mode you pick in the game's main menu. Rublens reads it from the game's own log files, like TarkovMonitor. You can still switch by hand with Ctrl+Alt+P or from the ₽ icon. A manual switch holds until you pick a mode in the game again.
+Prices follow the mode you pick in the game's main menu. Rublens reads it from the game's own log files, like TarkovMonitor. Each mode has its own prices, trader levels and quests. PvP Seasonal always follows the current season.
+
+You can still switch by hand with Ctrl+Alt+P, which goes to the next mode, or from the ₽ icon. A manual switch holds until you pick a mode in the game again.
 
 ### Settings
 
@@ -132,7 +134,7 @@ Every change applies at once, without a restart. The preview shows the card at i
 | Display | card or panel, side, gap, duration, when the card goes, panel position, ammo chart size, size of the labels on the items, screenshots |
 | Look | size, opacity, font, spacing |
 | Content | rows shown, flea or trader threshold, flea fee |
-| General | PvP or PvE, languages, price refresh, updates |
+| General | PvP, PvE or PvP Seasonal, languages, price refresh, updates |
 
 The game language, the resolution and the interface scale are detected automatically. The interface is available in English and French. A new language is one file in [apps/rublens/locales](apps/rublens/locales).
 
@@ -159,7 +161,7 @@ Requirements: Windows 10 (version 2004 or later) or Windows 11, 64-bit. Text rec
 | Turn the automatic scan on or off | Ctrl+Alt+A |
 | Hovered item (tooltip) | F4 |
 | Inspect window | Shift+F4 |
-| Switch PvP / PvE | Ctrl+Alt+P |
+| Switch PvP / PvE / PvP Seasonal | Ctrl+Alt+P |
 | Open or close the ammo chart | F5 |
 | Show or hide the prices on the items | F6 |
 | Copy a price just below the pointed one | Ctrl+C |
@@ -174,7 +176,7 @@ Shortcuts only work while the game is in the foreground. A right click on the �
 |---|---|
 | No card at all | Set the game to Borderless windowed: Windows cannot draw over exclusive fullscreen. |
 | The ready card warns about OCR | Add the game's language in Windows Settings > Time & language > Language & region, with optical character recognition. |
-| Wrong prices (PvP instead of PvE) | Pick the mode in the game's main menu, or press Ctrl+Alt+P. |
+| Wrong prices (another game mode) | Pick the mode in the game's main menu, or press Ctrl+Alt+P. |
 | Something else | Run `%LOCALAPPDATA%\Programs\Rublens\rublens.exe --check` in a terminal and look at the log (see Files below). |
 
 ## Updates

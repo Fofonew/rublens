@@ -1,6 +1,6 @@
 //! Loading, saving and broadcasting of the settings.
 
-use crate::settings::Settings;
+use crate::settings::{SCHEMA_VERSION, Settings};
 use arc_swap::ArcSwap;
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use std::path::{Path, PathBuf};
@@ -50,6 +50,8 @@ impl ConfigStore {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => (Settings::default(), Vec::new(), true),
             Err(source) => return Err(ConfigError::Io { path, source }),
         };
+        // Migrations are written at once: they must not depend on a later change.
+        let migrated = settings.schema_version < SCHEMA_VERSION;
         let validation = settings.validate();
         let changed = !validation.is_empty();
         warnings.extend(validation);
@@ -57,7 +59,7 @@ impl ConfigStore {
             tracing::warn!("{w}");
         }
         let store = ConfigStore { path, current: ArcSwap::from_pointee(settings), subscribers: Mutex::new(Vec::new()) };
-        if needs_save || changed {
+        if needs_save || changed || migrated {
             store.save(&store.get())?;
         }
         Ok((store, warnings))
@@ -176,6 +178,18 @@ mod tests {
         assert_eq!(notified.general.game_mode, GameMode::Pve);
         let (reopened, _) = ConfigStore::open(&path).unwrap();
         assert_eq!(reopened.get().general.game_language, crate::LanguageSetting::Fixed(Locale::De));
+    }
+
+    #[test]
+    fn a_migration_is_written_at_once() {
+        let d = temp_dir("migration");
+        let path = d.join("config.toml");
+        std::fs::write(&path, "schema_version = 2\n[progress.pvp]\ntoken = \"SZN_abc\"\n").unwrap();
+        let (_, warnings) = ConfigStore::open(&path).unwrap();
+        assert!(warnings.is_empty());
+        let on_disk: Settings = toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(on_disk.schema_version, SCHEMA_VERSION);
+        assert_eq!((on_disk.progress.pvp.token.0.as_str(), on_disk.progress.season.token.0.as_str()), ("", "SZN_abc"));
     }
 
     #[test]

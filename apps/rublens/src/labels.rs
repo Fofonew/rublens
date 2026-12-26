@@ -4,7 +4,7 @@
 use crate::i18n::{self, Texts};
 use std::collections::HashMap;
 use std::sync::OnceLock;
-use ts_core::Locale;
+use ts_core::{GameMode, Locale};
 
 macro_rules! labels {
     ($($field:ident),* $(,)?) => {
@@ -91,6 +91,7 @@ labels!(
     ready,
     scan_key,
     mode,
+    mode_season,
     game_language,
     items,
     menu_refresh,
@@ -128,6 +129,14 @@ pub fn for_locale(locale: Locale) -> &'static Labels {
 }
 
 impl Labels {
+    /// Name of a game mode.
+    pub fn game_mode(&self, mode: GameMode) -> &'static str {
+        match mode {
+            GameMode::Regular | GameMode::Pve => mode.label(),
+            GameMode::Season => self.mode_season,
+        }
+    }
+
     /// Readable shortcut: "Shift+click" rather than "Shift+MouseLeft".
     pub fn key(&self, hotkey: &ts_config::Hotkey) -> String {
         hotkey
