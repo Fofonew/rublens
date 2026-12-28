@@ -79,6 +79,21 @@ fn hover_reads_the_tooltip_with_a_single_capture() {
 }
 
 #[test]
+fn an_item_to_sell_is_found_by_its_tooltip() {
+    // Its frame shows a price in place of the name.
+    let frame = fixture("tooltip_sell.png");
+    let c = ctx(&frame, Point::new(95, 145));
+    let mut screen = StillScreen(frame);
+    let mut scanner = Scanner::new(FakeOcr { text: "x", seen: vec![] }, ScannerConfig::default());
+    let mut locate = |targets: &[Target]| scanner.locate(&mut screen, &c, targets, &mut ScanTimings::default()).unwrap().unwrap();
+    let cell = locate(&[Target::Cell]);
+    assert_eq!((cell.target, cell.text_rect), (Target::Cell, None));
+    let found = locate(&[Target::Cell, Target::Tooltip]);
+    assert_eq!(found.target, Target::Tooltip);
+    assert!(found.text_rect.is_some());
+}
+
+#[test]
 fn hover_falls_back_to_the_inspect_title() {
     let frame = fixture("inspect_single.png");
     let c = ctx(&frame, Point::new(500, 80));

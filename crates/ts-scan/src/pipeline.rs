@@ -193,7 +193,9 @@ impl<R: TextRecognizer> Scanner<R> {
     }
 
     /// Locates without reading (automatic scan): the first element of
-    /// `targets` present near the cursor.
+    /// `targets` present near the cursor. One without a text comes last: the
+    /// items to sell to a trader show a price in place of their name, and only
+    /// their tooltip names them.
     pub fn locate(
         &mut self,
         capturer: &mut dyn ScreenCapturer,
@@ -202,16 +204,21 @@ impl<R: TextRecognizer> Scanner<R> {
         timings: &mut ScanTimings,
     ) -> Result<Option<Located>, ScanError> {
         let mut frame: Option<Frame> = None;
+        let mut nameless = None;
         for &target in targets {
             for rel in self.regions(target) {
                 let Some(region) = ctx.region(rel) else { continue };
                 let f = self.frame_for(&mut frame, capturer, region, timings)?;
                 if let Some(found) = self.locate_in(f, ctx, target, timings) {
-                    return Ok(Some(found));
+                    if found.text_rect.is_some() {
+                        return Ok(Some(found));
+                    }
+                    nameless = nameless.or(Some(found));
+                    break;
                 }
             }
         }
-        Ok(None)
+        Ok(nameless)
     }
 
     /// Locates every grid item of an already captured image. Each result only

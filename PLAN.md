@@ -630,6 +630,8 @@ Wanted: know at a glance whether an item is still needed, before selling it.
 
 **Cache.** The stored progress has a format number. A file from an older version is asked for again in full, else the tracker would answer "not modified" and the new fields would stay empty.
 
+**Items to sell to a trader** (0.11.1). Their frame shows a price in place of the short name. The automatic scan found the frame, saw no name, and stopped there without looking for the tooltip. The card only came for grayed items, whose frame is not detected. A frame without a name now gives way to the tooltip.
+
 ## Wiki page of a quest (2026-12-28)
 
 F7 also opens the page of the quest under the cursor, in the Tasks tab of the character and in the one of a trader.
@@ -644,6 +646,8 @@ F7 also opens the page of the quest under the cursor, in the Tasks tab of the ch
 **Which screen.** The trader screen is known by its light tab. The rows of the character screen are known by the dark lines between their columns, which the text of an open quest does not have. On that text, the quest is the light row above. When that row has scrolled out, nothing opens.
 
 **Which quest.** At most 15% of the name may be misread, and no other quest may be as close: "Part 1" and "Part 2" differ by one character. The names of the 1.4 operational tasks are not in the data. They open a search on the wiki. So does a name shared by several pages. Such a name only counts at the exact place where the names start.
+
+**A name cut at its dash** (0.11.1). In game, F7 on "Gunsmith - AKS-74U" opened the page "Gunsmith": Windows OCR gave the line in two parts, and only the first was kept. The parts of a line are now joined. What follows the dash allows 20% of errors, so none for "AKM": it is all that tells two quests of a series apart. The start of a series alone opens nothing. Checked on 84 reads of eight Gunsmith names drawn on the captures with three fonts, at 1440p and 1080p: all are right.
 
 **Measured** on five captures (3440×1440, English): every quest pointed at is right, in 10 to 113 ms. An empty spot of the list takes 214 ms, as it is read at two sizes. The same captures scaled to 1080p or cropped to 16:9 give the same quests. A capture of the stash gives none. Still to be tried: other languages, real captures at other sizes.
 

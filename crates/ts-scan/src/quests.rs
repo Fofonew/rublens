@@ -40,8 +40,13 @@ const HALF_ROW: f32 = 51.0;
 const SEPARATORS: [f32; 3] = [764.5, 914.5, 1065.5];
 /// Median level of a light area: 148 and more when selected, 43 at most when not.
 const LIGHT: u8 = 100;
+/// Between the middles of two parts of one line. Lines of text are 18 apart.
+const SAME_LINE: f32 = 7.0;
 /// Share of a name that may be misread.
 const MAX_WRONG: f32 = 0.15;
+/// Same for what follows the dash, which tells the quests of a series apart:
+/// "Gunsmith - AKM" allows no error, "Gunsmith - AKS-74U" one.
+const MAX_WRONG_END: f32 = 0.2;
 
 /// What F7 found.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -64,7 +69,16 @@ struct Line {
 /// Quest with this name. `None` when no name is close, or when two are:
 /// "Part 1" and "Part 2" differ by one character.
 pub fn identify_quest(quests: &[Quest], text: &str) -> Option<usize> {
-    let read: Vec<char> = folded_name(text).chars().collect();
+    let read = folded_name(text);
+    // A "U" of the game font may be read "1J": "AKS-741J".
+    closest(quests, &read).or_else(|| {
+        let u = ["1j", "ij", "lj"].iter().fold(read.clone(), |r, pair| r.replace(pair, "u"));
+        if u == read { None } else { closest(quests, &u) }
+    })
+}
+
+fn closest(quests: &[Quest], read: &str) -> Option<usize> {
+    let read: Vec<char> = read.chars().collect();
     if read.len() < 3 {
         return None;
     }
@@ -82,7 +96,11 @@ pub fn identify_quest(quests: &[Quest], text: &str) -> Option<usize> {
             }
         }
     }
-    best.filter(|&(_, wrong)| wrong < second && wrong as f32 <= MAX_WRONG * read.len() as f32).map(|(i, _)| i)
+    let allowed = |i: usize| {
+        let end = quests[i].name.rsplit_once(" - ").map_or(f32::MAX, |(_, end)| MAX_WRONG_END * folded_name(end).chars().count() as f32);
+        end.min(MAX_WRONG * read.len() as f32)
+    };
+    best.filter(|&(i, wrong)| wrong < second && wrong as f32 <= allowed(i)).map(|(i, _)| i)
 }
 
 fn distance(read: &[char], name: &str) -> usize {
@@ -114,6 +132,7 @@ impl<R: TextRecognizer> Scanner<R> {
                 let Some(l) = line else { continue };
                 match named(quests, &l.text) {
                     QuestRead::Unknown(_) if (l.left - left).abs() > 9.0 => {}
+                    QuestRead::Unknown(name) if is_cut(quests, &name) => {}
                     QuestRead::Unknown(name) => unknown = unknown.or(Some(QuestRead::Unknown(name))),
                     known => return Ok(Some(known)),
                 }
@@ -124,25 +143,43 @@ impl<R: TextRecognizer> Scanner<R> {
             return Ok(None);
         }
         let is_row = |y: f32| screen.is_row(frame, y);
-        let lines = self.lines(frame, &screen, NAMES, 1)?;
-        let names: Vec<Line> = lines.into_iter().filter(|l| (l.left - NAMES_LEFT).abs() <= 5.0 && is_row(l.middle)).collect();
-        let line = match nearest(&names, y, HALF_ROW) {
-            Some(l) => Some(l),
-            // A row whose name was not read.
-            None if is_row(y) => None,
-            // The text of the open quest, right under its row, which is light.
-            None => names.iter().rev().find(|l| l.middle < y).filter(|l| light((640.0, l.middle - 12.0, 745.0, l.middle + 12.0))),
-        };
-        let read = line.map(|l| named(quests, &l.text));
-        // Without the tab to prove it, other text could be taken for a new quest.
-        Ok(read.filter(|r| matches!(r, QuestRead::Known(_)) || light(CHARACTER_TAB)))
+        let mut unknown = None;
+        let mut area = NAMES;
+        for upscale in [1, 2] {
+            let lines = self.lines(frame, &screen, area, upscale)?;
+            let names: Vec<Line> = lines.into_iter().filter(|l| (l.left - NAMES_LEFT).abs() <= 5.0 && is_row(l.middle)).collect();
+            let line = match nearest(&names, y, HALF_ROW) {
+                Some(l) => Some(l),
+                // A row whose name was not read.
+                None if is_row(y) => None,
+                // The text of the open quest, right under its row, which is light.
+                None => names.iter().rev().find(|l| l.middle < y).filter(|l| light((640.0, l.middle - 12.0, 745.0, l.middle + 12.0))),
+            };
+            // Read again larger: this name only.
+            let (middle, half) = match line {
+                Some(l) => (l.middle, 24.0),
+                None if is_row(y) => (y, HALF_ROW),
+                None => break,
+            };
+            area = (NAMES.0, (middle - half).max(NAMES.1), NAMES.2, (middle + half).min(NAMES.3));
+            // Without the tab to prove it, other text could be taken for a new quest.
+            match line.map(|l| named(quests, &l.text)) {
+                Some(QuestRead::Known(i)) => return Ok(Some(QuestRead::Known(i))),
+                Some(QuestRead::Unknown(name)) if light(CHARACTER_TAB) && !is_cut(quests, &name) => {
+                    unknown = unknown.or(Some(QuestRead::Unknown(name)));
+                }
+                _ if !light(CHARACTER_TAB) => break,
+                _ => {}
+            }
+        }
+        Ok(unknown)
     }
 
     /// Lines of text of an area, from top to bottom.
     fn lines(&mut self, frame: &Frame, screen: &Screen, area: Area, upscale: u32) -> Result<Vec<Line>, ScanError> {
         let Some(rect) = screen.rect(area).intersect(&frame.rect()) else { return Ok(Vec::new()) };
         let opts = Prepare { upscale, invert: true, padding: 0, min_channel: false };
-        let mut lines: Vec<Line> = self
+        let parts: Vec<Line> = self
             .recognize_area(frame, rect, opts)?
             .into_iter()
             .map(|l| {
@@ -150,15 +187,37 @@ impl<R: TextRecognizer> Scanner<R> {
                 let (left, middle) = screen.to_ui(rect.left as f32 + l.left / k, rect.top as f32 + (l.top + l.height / 2.0) / k);
                 Line { text: ts_ocr::clean_text(&l.text), left, middle }
             })
-            .filter(|l| l.text.chars().filter(|c| c.is_alphanumeric()).count() >= 3)
             .collect();
-        lines.sort_by(|a, b| a.middle.total_cmp(&b.middle));
+        let mut lines = joined(parts);
+        lines.retain(|l| l.text.chars().filter(|c| c.is_alphanumeric()).count() >= 3);
         Ok(lines)
     }
 }
 
 fn named(quests: &[Quest], text: &str) -> QuestRead {
     identify_quest(quests, text).map_or_else(|| QuestRead::Unknown(text.to_owned()), QuestRead::Known)
+}
+
+/// Lines from top to bottom, whole: the engine may cut one at a dash,
+/// "Gunsmith" then "- AKS-74U".
+fn joined(mut parts: Vec<Line>) -> Vec<Line> {
+    parts.sort_by(|a, b| a.left.total_cmp(&b.left));
+    let mut lines: Vec<Line> = Vec::new();
+    for part in parts {
+        match lines.iter_mut().find(|l| (l.middle - part.middle).abs() <= SAME_LINE) {
+            Some(l) => l.text = format!("{} {}", l.text, part.text),
+            None => lines.push(part),
+        }
+    }
+    lines.sort_by(|a, b| a.middle.total_cmp(&b.middle));
+    lines
+}
+
+/// Is it only the beginning of quest names, as "Gunsmith" or "Textile"? The
+/// rest was not read, and a search would open the page of another quest.
+fn is_cut(quests: &[Quest], text: &str) -> bool {
+    let read = folded_name(text);
+    quests.iter().any(|q| q.name.split_once(" - ").is_some_and(|(start, _)| folded_name(start) == read))
 }
 
 /// Line of the row at height `y`.
@@ -247,6 +306,12 @@ mod tests {
         assert_eq!((found("Surprise"), found("Surprise [PVP ZONE]")), (Some(4), Some(4)));
         // Same name, different pages; same name, same page.
         assert_eq!((found("New Beginning"), found("Battery Change")), (None, Some(7)));
+        // The end of a name of a series is what matters.
+        let gun = quests(&[("Gunsmith - AKM", "m"), ("Gunsmith - AKS-74U", "u"), ("Gunsmith - AK-105", "a")]);
+        let gun = |text: &str| identify_quest(&gun, text);
+        assert_eq!((gun("Gunsmith - AKS"), gun("Gunsmith - AKN"), gun("Gunsmith")), (None, None, None));
+        assert_eq!((gun("Gunsmlth - • AKS-741J"), gun("Gunsmith AKS ¯ 741_J")), (Some(1), Some(1)));
+        assert_eq!((gun("Gunsmith - AKS-74J"), gun("Gunsmith AKM")), (Some(1), Some(0)));
         assert_eq!((found("Lay the Cable"), found("ab"), found("")), (None, None, None));
     }
 
@@ -324,6 +389,21 @@ mod tests {
         assert_eq!(read(&f, &new, 600, 190), Some(QuestRead::Unknown("Lay the Cable".into())));
         fill(&mut f, CHARACTER_TAB, 24);
         assert_eq!(read(&f, &new, 600, 190), None);
+    }
+
+    #[test]
+    fn a_name_cut_at_its_dash_is_whole_again() {
+        let mut f = screen();
+        fill(&mut f, TRADER_TAB, 190);
+        let gun = quests(&[("Gunsmith - AKS-74U", "u"), ("Gunsmith - AKS-74N", "n"), ("Gunsmith - AKM", "m")]);
+        let read = |lines: &[(&'static str, f32, f32)]| {
+            let ctx = ScanContext { cursor: Point::new(300, 392), bounds: f.rect(), ui_scale: 1.0 };
+            Scanner::new(Lines(lines.to_vec()), ScannerConfig::default()).quest(&f, &ctx, &gun).unwrap()
+        };
+        let (start, next_row) = (("Gunsmith", 5.0, 47.0), ("Gunsmith - AKM", 5.0, 300.0));
+        assert_eq!(read(&[("AKS-74U", 120.0, 46.0), start, ("-", 100.0, 49.0), next_row]), Some(QuestRead::Known(0)));
+        // The end is lost: no search, it would open another page.
+        assert_eq!(read(&[start, next_row]), None);
     }
 
     #[test]
