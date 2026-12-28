@@ -15,6 +15,24 @@ pub enum Accent {
     Muted,
 }
 
+/// Pictogram in front of a row, or on a label.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Icon {
+    /// Needed in the hideout: a house.
+    Hideout,
+    /// Needed for a quest: an exclamation mark in a disc.
+    Quest,
+}
+
+impl Icon {
+    pub fn color(self) -> crate::Color {
+        match self {
+            Icon::Hideout => crate::Color::hex(0x5CC8C0),
+            Icon::Quest => crate::Color::hex(0xF0944A),
+        }
+    }
+}
+
 /// "label · value · detail" row.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Row {
@@ -25,6 +43,7 @@ pub struct Row {
     pub colored: bool,
     /// Discreet extra on the right of the value (₽/slot, trend…).
     pub detail: Option<String>,
+    pub icon: Option<Icon>,
 }
 
 impl Row {
@@ -34,6 +53,11 @@ impl Row {
 
     pub fn accent(mut self, accent: Accent) -> Self {
         self.accent = accent;
+        self
+    }
+
+    pub fn icon(mut self, icon: Icon) -> Self {
+        self.icon = Some(icon);
         self
     }
 

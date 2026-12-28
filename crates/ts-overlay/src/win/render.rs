@@ -1,12 +1,14 @@
 //! Drawing of the card with Direct2D/DirectWrite into a 32-bit DIB
 //! (premultiplied alpha), ready for `UpdateLayeredWindow`.
 
-use crate::{Accent, Card, Color, Style, Tag, Tone};
+use crate::{Accent, Card, Color, Icon, Style, Tag, Tone};
 use ts_platform::Rect;
 use windows::Win32::Foundation::{D2DERR_RECREATE_TARGET, RECT};
-use windows::Win32::Graphics::Direct2D::Common::{D2D_RECT_F, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_PIXEL_FORMAT};
+use windows::Win32::Graphics::Direct2D::Common::{
+    D2D_RECT_F, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_END_CLOSED, D2D1_PIXEL_FORMAT,
+};
 use windows::Win32::Graphics::Direct2D::{
-    D2D1_ANTIALIAS_MODE_ALIASED, D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_FEATURE_LEVEL_DEFAULT,
+    D2D1_ANTIALIAS_MODE_ALIASED, D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_ELLIPSE, D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_FEATURE_LEVEL_DEFAULT,
     D2D1_RENDER_TARGET_PROPERTIES, D2D1_RENDER_TARGET_TYPE_SOFTWARE, D2D1_RENDER_TARGET_USAGE_NONE, D2D1_ROUNDED_RECT,
     D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE, D2D1CreateFactory, ID2D1DCRenderTarget, ID2D1Factory, ID2D1SolidColorBrush,
 };
@@ -186,12 +188,14 @@ impl Renderer {
             target.Clear(Some(&color(Color::hex(0).with_alpha(0.0))));
             let brush = target.CreateSolidColorBrush(&color(p.background), None)?;
             let (pad, stripe) = ((3.0 * k).round(), (2.0 * k).round());
+            let icon = (9.5 * k).round();
             for (tag, (place, price)) in tags.iter().zip(&texts) {
                 let (left, bottom) = ((tag.cell.left - area.left) as f32 + 1.0, (tag.cell.bottom - area.top) as f32 - 1.0);
                 // The two lines are close together: the item stays visible.
                 let price_y = place.height - 1.5 * k;
                 let height = (price_y + price.height).ceil();
-                let width = (stripe + pad * 2.0 + place.width.max(price.width)).min(tag.cell.width() as f32 - 2.0);
+                let icons_w = tag.icons.len() as f32 * (icon + 2.0 * k);
+                let width = (stripe + pad * 2.0 + (icons_w + place.width).max(price.width)).min(tag.cell.width() as f32 - 2.0);
                 let frame = rect_f(left, bottom - height, left + width, bottom);
                 target.PushAxisAlignedClip(&frame, D2D1_ANTIALIAS_MODE_ALIASED);
                 let fill = tag.mark.map_or(p.background.with_alpha(0.88), |m| m.color(p));
@@ -199,11 +203,16 @@ impl Renderer {
                 target.FillRectangle(&frame, &brush);
                 brush.SetColor(&color(tag.kind.color(p)));
                 target.FillRectangle(&rect_f(left, bottom - height, left + stripe, bottom), &brush);
-                if tag.mark.is_some() {
-                    brush.SetColor(&color(p.background));
-                }
                 let x = left + stripe + pad;
-                target.DrawTextLayout(Vector2::new(x, bottom - height), &place.layout, &brush, D2D1_DRAW_TEXT_OPTIONS_NONE);
+                // Before the place: a narrow label cuts the text, not the icons.
+                for (i, &kind) in tag.icons.iter().enumerate() {
+                    let at = Vector2::new(x + i as f32 * (icon + 2.0 * k), bottom - height + (place.height - icon) / 2.0 + 0.5 * k);
+                    let (ink, hole) = if tag.mark.is_some() { (p.background, fill) } else { (kind.color(), p.background) };
+                    draw_icon(&self.d2d, &target, &brush, kind, at, icon, ink, hole)?;
+                }
+                let text = if tag.mark.is_some() { p.background } else { tag.kind.color(p) };
+                brush.SetColor(&color(text));
+                target.DrawTextLayout(Vector2::new(x + icons_w, bottom - height), &place.layout, &brush, D2D1_DRAW_TEXT_OPTIONS_NONE);
                 brush.SetColor(&color(if tag.mark.is_some() { p.background } else { p.title }));
                 target.DrawTextLayout(Vector2::new(x, bottom - height + price_y), &price.layout, &brush, D2D1_DRAW_TEXT_OPTIONS_NONE);
                 target.PopAxisAlignedClip();
@@ -337,11 +346,12 @@ impl Renderer {
             let label = measure(dw, &r.label, &f.label, max_w, false)?;
             let value = measure(dw, &r.value, &f.value, max_w, false)?;
             let detail = r.detail.as_deref().map(|d| measure(dw, d, &f.detail, max_w, false)).transpose()?;
-            rows.push(RowText { label, value, detail, y: 0.0 });
+            let icon_w = if r.icon.is_some() { ICON * k + 5.0 * k } else { 0.0 };
+            rows.push(RowText { label, value, detail, icon_w, y: 0.0 });
         }
 
         let m = Metrics::new(k, spacing);
-        let label_w = rows.iter().map(|r| r.label.width).fold(0.0, f32::max);
+        let label_w = rows.iter().map(|r| r.icon_w + r.label.width).fold(0.0, f32::max);
         let value_w = rows.iter().map(|r| r.value.width).fold(0.0, f32::max);
         let detail_w = rows.iter().filter_map(|r| r.detail.as_ref().map(|d| d.width)).fold(0.0, f32::max);
         let rows_w =
@@ -466,9 +476,14 @@ impl Renderer {
                     Accent::Bad => p.bad,
                     Accent::Muted => p.muted,
                 };
+                if let Some(icon) = row.icon {
+                    let size = ICON * k;
+                    let at = Vector2::new(x, y + (row_h - size) / 2.0 + 0.5 * k);
+                    draw_icon(&self.d2d, &target, &brush, icon, at, size, icon.color(), p.background)?;
+                }
                 set(if row.colored { color } else { p.muted });
                 target.DrawTextLayout(
-                    Vector2::new(x, y + (row_h - r.label.height) / 2.0),
+                    Vector2::new(x + r.icon_w, y + (row_h - r.label.height) / 2.0),
                     &r.label.layout,
                     &brush,
                     D2D1_DRAW_TEXT_OPTIONS_NONE,
@@ -497,6 +512,51 @@ impl Renderer {
             target.EndDraw(None, None)
         }
     }
+}
+
+/// Side of the pictogram of a row, before scaling.
+const ICON: f32 = 12.0;
+
+/// Draws a pictogram as shapes: no font has to provide it. `hole` is the color
+/// of what is cut out of it.
+#[allow(clippy::too_many_arguments)]
+unsafe fn draw_icon(
+    d2d: &ID2D1Factory,
+    target: &ID2D1DCRenderTarget,
+    brush: &ID2D1SolidColorBrush,
+    icon: Icon,
+    at: Vector2,
+    size: f32,
+    ink: Color,
+    hole: Color,
+) -> Result<()> {
+    let (x, y) = (|v: f32| at.x + v * size, |v: f32| at.y + v * size);
+    // SAFETY: called while `target` is drawing, with objects of its factory.
+    unsafe {
+        brush.SetColor(&color(ink));
+        match icon {
+            Icon::Hideout => {
+                let house = d2d.CreatePathGeometry()?;
+                let sink = house.Open()?;
+                sink.BeginFigure(Vector2::new(x(0.5), y(0.02)), D2D1_FIGURE_BEGIN_FILLED);
+                for (px, py) in [(1.0, 0.5), (0.86, 0.5), (0.86, 0.96), (0.14, 0.96), (0.14, 0.5), (0.0, 0.5)] {
+                    sink.AddLine(Vector2::new(x(px), y(py)));
+                }
+                sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+                sink.Close()?;
+                target.FillGeometry(&house, brush, None);
+                brush.SetColor(&color(hole));
+                target.FillRectangle(&rect_f(x(0.4), y(0.58), x(0.6), y(0.96)), brush);
+            }
+            Icon::Quest => {
+                target.FillEllipse(&D2D1_ELLIPSE { point: Vector2::new(x(0.5), y(0.5)), radiusX: size / 2.0, radiusY: size / 2.0 }, brush);
+                brush.SetColor(&color(hole));
+                target.FillRectangle(&rect_f(x(0.42), y(0.18), x(0.58), y(0.58)), brush);
+                target.FillRectangle(&rect_f(x(0.42), y(0.67), x(0.58), y(0.83)), brush);
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Spacing, proportional to the scale.
@@ -556,6 +616,8 @@ struct CardLayout {
 
 /// Laid out row, and its y coordinate once placed.
 struct RowText {
+    /// Room taken by the pictogram, 0 without one.
+    icon_w: f32,
     label: Text,
     value: Text,
     detail: Option<Text>,

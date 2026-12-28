@@ -10,7 +10,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use ts_core::progress::MAX_TRADER_LEVEL;
-use ts_core::{FeeContext, FleaReference, GameMode, Locale, Manual, Progress, SellRules};
+use ts_core::{FeeContext, FleaReference, GameMode, Locale, Manual, NeedMode, Progress, SellRules};
 
 /// Configuration schema version, for future migrations.
 pub const SCHEMA_VERSION: u32 = 4;
@@ -30,6 +30,7 @@ pub struct Settings {
     pub stash: StashSettings,
     pub price_copy: PriceCopySettings,
     pub wiki: WikiSettings,
+    pub needs: NeedSettings,
     pub update: UpdateSettings,
     pub collector: CollectorSettings,
 }
@@ -49,6 +50,7 @@ impl Default for Settings {
             stash: StashSettings::default(),
             price_copy: PriceCopySettings::default(),
             wiki: WikiSettings::default(),
+            needs: NeedSettings::default(),
             update: UpdateSettings::default(),
             collector: CollectorSettings::default(),
         }
@@ -376,6 +378,23 @@ pub struct PriceCopySettings {
 impl Default for PriceCopySettings {
     fn default() -> Self {
         PriceCopySettings { hotkey: Some(Hotkey::must("Ctrl+C")), step: 100 }
+    }
+}
+
+/// What an item is needed for: `off`, `always` (every quest or level) or
+/// `tracker` (only what TarkovTracker says is left).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NeedSettings {
+    pub hideout: NeedMode,
+    pub quests: NeedMode,
+    /// Icons on the item prices too, not only on the card.
+    pub labels: bool,
+}
+
+impl Default for NeedSettings {
+    fn default() -> Self {
+        NeedSettings { hideout: NeedMode::default(), quests: NeedMode::default(), labels: true }
     }
 }
 

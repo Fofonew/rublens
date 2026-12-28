@@ -4,12 +4,13 @@
 //! streaming (weapon properties, descriptions…), without ever building a full
 //! JSON tree in memory.
 
-use crate::resource::{ItemsPayload, NamesPayload, TradersPayload};
+use crate::resource::{HideoutPayload, ItemsPayload, NamesPayload, QuestsPayload, TradersPayload};
 use serde::Deserialize;
 use serde::de::{self, Deserializer, IgnoredAny, MapAccess, Visitor};
 use std::collections::HashMap;
 use std::fmt;
 use std::marker::PhantomData;
+use ts_core::needs::{HideoutLevel, LevelNeed, Quest, QuestNeed};
 use ts_core::{AmmoOffer, AmmoStats, FleaMarket, Item, ItemFlags, Trader, TraderOffer};
 
 // ---------- Items ----------
@@ -287,6 +288,186 @@ impl TradersFile {
     }
 }
 
+// ---------- Quests ----------
+
+#[derive(Deserialize)]
+pub(crate) struct QuestsFile {
+    data: QuestsData,
+}
+
+#[derive(Deserialize)]
+struct QuestsData {
+    tasks: MapValues<RawQuest>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawQuest {
+    id: String,
+    #[serde(default)]
+    normalized_name: Option<String>,
+    #[serde(default)]
+    wiki_link: Option<String>,
+    #[serde(default)]
+    faction_name: Option<String>,
+    #[serde(default, deserialize_with = "lenient_u64")]
+    min_player_level: Option<u64>,
+    #[serde(default)]
+    objectives: Vec<RawObjective>,
+    #[serde(default)]
+    needed_keys: Option<Vec<RawKeys>>,
+}
+
+#[derive(Deserialize)]
+struct RawKeys {
+    #[serde(default)]
+    keys: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawObjective {
+    id: String,
+    #[serde(default, rename = "type")]
+    kind: String,
+    #[serde(default, deserialize_with = "lenient_u64")]
+    count: Option<u64>,
+    #[serde(default)]
+    optional: bool,
+    #[serde(default)]
+    items: Option<Vec<String>>,
+    /// Weapon to build.
+    #[serde(default)]
+    item: Option<String>,
+    #[serde(default)]
+    marker_item: Option<String>,
+    #[serde(default)]
+    use_any: Option<Vec<String>>,
+    #[serde(default)]
+    found_in_raid: Option<bool>,
+}
+
+impl RawObjective {
+    /// Items to bring, if the objective asks for some.
+    fn into_need(self) -> Option<QuestNeed> {
+        let items = match self.kind.as_str() {
+            "giveItem" | "findItem" | "plantItem" => self.items?,
+            "mark" => vec![self.marker_item?],
+            "buildWeapon" => vec![self.item?],
+            "useItem" => self.use_any?,
+            _ => return None,
+        };
+        let count = self.count.unwrap_or(1).clamp(1, 1_000_000) as u32;
+        (!items.is_empty() && !self.optional).then(|| QuestNeed {
+            objective: Some(self.id),
+            items,
+            count,
+            found_in_raid: self.found_in_raid.unwrap_or(false),
+        })
+    }
+}
+
+impl RawQuest {
+    fn into_quest(self) -> Quest {
+        let (found, others): (Vec<_>, Vec<_>) = self.objectives.into_iter().partition(|o| o.kind == "findItem");
+        let mut needs: Vec<QuestNeed> = others.into_iter().filter_map(RawObjective::into_need).collect();
+        // "Find 3" then "hand over 3" are the same three items.
+        for find in found.into_iter().filter_map(RawObjective::into_need) {
+            if !needs.iter().any(|n| n.items.iter().any(|i| find.items.contains(i))) {
+                needs.push(find);
+            }
+        }
+        let keys = self.needed_keys.unwrap_or_default().into_iter().map(|k| k.keys).filter(|k| !k.is_empty());
+        needs.extend(keys.map(|items| QuestNeed { objective: None, items, count: 1, found_in_raid: false }));
+        Quest {
+            id: self.id,
+            name: String::new(),
+            normalized_name: self.normalized_name.unwrap_or_default(),
+            wiki_page: self.wiki_link.as_deref().and_then(ts_core::wiki::page_of),
+            faction: self.faction_name.filter(|f| f != "Any"),
+            min_level: self.min_player_level.unwrap_or(0).min(255) as u8,
+            needs,
+        }
+    }
+}
+
+impl QuestsFile {
+    pub(crate) fn into_payload(self) -> QuestsPayload {
+        QuestsPayload { quests: self.data.tasks.0.into_iter().map(RawQuest::into_quest).collect() }
+    }
+}
+
+// ---------- Hideout ----------
+
+#[derive(Deserialize)]
+pub(crate) struct HideoutFile {
+    data: MapValues<RawStation>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawStation {
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    normalized_name: String,
+    #[serde(default)]
+    levels: Vec<RawLevel>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawLevel {
+    id: String,
+    #[serde(default, deserialize_with = "lenient_u64")]
+    level: Option<u64>,
+    #[serde(default)]
+    item_requirements: Vec<RawPart>,
+}
+
+#[derive(Deserialize)]
+struct RawPart {
+    id: String,
+    item: String,
+    #[serde(default, deserialize_with = "lenient_u64")]
+    count: Option<u64>,
+    #[serde(default)]
+    attributes: RawPartAttributes,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+struct RawPartAttributes {
+    found_in_raid: Option<bool>,
+}
+
+impl HideoutFile {
+    pub(crate) fn into_payload(self) -> HideoutPayload {
+        let mut levels = Vec::new();
+        for station in self.data.0 {
+            for l in station.levels {
+                levels.push(HideoutLevel {
+                    id: l.id,
+                    station_key: station.name.clone(),
+                    station: station.normalized_name.replace('-', " "),
+                    level: l.level.unwrap_or(1).min(255) as u8,
+                    needs: l
+                        .item_requirements
+                        .into_iter()
+                        .map(|p| LevelNeed {
+                            id: p.id,
+                            item: p.item,
+                            count: p.count.unwrap_or(1).min(u64::from(u32::MAX)) as u32,
+                            found_in_raid: p.attributes.found_in_raid.unwrap_or(false),
+                        })
+                        .collect(),
+                });
+            }
+        }
+        HideoutPayload { levels }
+    }
+}
+
 // ---------- Translations ----------
 
 #[derive(Deserialize)]
@@ -301,7 +482,7 @@ impl NamesFile {
 }
 
 /// Suffixes of the translation keys that are kept.
-const KEPT_SUFFIXES: [&str; 4] = [" Name", " ShortName", " Nickname", " name"];
+const KEPT_SUFFIXES: [&str; 5] = [" Name", " ShortName", " Nickname", " name", "_name"];
 
 /// Keeps only the useful translations (descriptions, most of the volume, are
 /// skipped without being allocated).
@@ -419,6 +600,37 @@ mod tests {
       },
       "translations": ["$.data.items.*.name"]
     }"#;
+
+    #[test]
+    fn quests_and_hideout_keep_the_items_they_need() {
+        let json = r#"{"data": {"tasks": {
+            "q": {"id": "q", "normalizedName": "supplies", "wikiLink": "https://escapefromtarkov.fandom.com/wiki/Supplies",
+                  "factionName": "Any", "minPlayerLevel": 5, "neededKeys": [{"map": "m", "keys": ["k"]}], "objectives": [
+                {"id": "f", "type": "findItem", "count": 3, "items": ["a"], "foundInRaid": true},
+                {"id": "g", "type": "giveItem", "count": 3, "items": ["a"], "foundInRaid": true, "optional": false},
+                {"id": "x", "type": "giveItem", "count": 1, "items": ["b"], "optional": true},
+                {"id": "w", "type": "buildWeapon", "count": 1, "item": "gun"},
+                {"id": "m", "type": "mark", "count": 1, "items": [], "markerItem": "marker"},
+                {"id": "s", "type": "shoot", "count": 5}]},
+            "side": {"id": "side", "factionName": "BEAR"}}, "questItems": {}}}"#;
+        let quests = serde_json::from_str::<QuestsFile>(json).unwrap().into_payload().quests;
+        let q = quests.iter().find(|q| q.id == "q").unwrap();
+        // "Find" and "hand over" are one need; the optional one is left out.
+        let needs: Vec<_> = q.needs.iter().map(|n| (n.objective.as_deref(), n.items[0].as_str(), n.count, n.found_in_raid)).collect();
+        assert_eq!(
+            needs,
+            [(Some("g"), "a", 3, true), (Some("w"), "gun", 1, false), (Some("m"), "marker", 1, false), (None, "k", 1, false)]
+        );
+        assert_eq!((q.wiki_page.as_deref(), q.faction.as_deref(), q.min_level), (Some("Supplies"), None, 5));
+        assert_eq!(quests.iter().find(|q| q.id == "side").unwrap().faction.as_deref(), Some("BEAR"));
+
+        let json = r#"{"data": {"s": {"id": "s", "name": "hideout_area_7_name", "normalizedName": "rest-space", "levels": [
+            {"id": "s-1", "level": 1, "itemRequirements": [{"id": "s-1-0", "item": "a", "count": 2, "attributes": {"foundInRaid": true}}]},
+            {"id": "s-2", "level": 2}]}}}"#;
+        let levels = serde_json::from_str::<HideoutFile>(json).unwrap().into_payload().levels;
+        assert_eq!((levels.len(), levels[0].station.as_str(), levels[0].needs[0].count), (2, "rest space", 2));
+        assert!(levels[0].needs[0].found_in_raid);
+    }
 
     #[test]
     fn parses_items_and_skips_unknown_fields() {

@@ -375,7 +375,7 @@ fn folded(s: &str) -> String {
 /// Same for a full name, where an 8 read as an "e" or a "B" is merged too:
 /// "7.62x51mm M80" comes out as "7.62x51mrn Mea". No two full names become equal
 /// this way; some short names would ("M855" and "MBSS").
-fn folded_name(s: &str) -> String {
+pub(crate) fn folded_name(s: &str) -> String {
     folded(s).replace(['b', 'e'], "8")
 }
 
@@ -403,7 +403,7 @@ fn similarity(a: &str, b: &str) -> f32 {
 }
 
 /// Number of characters to change, add or remove to go from `a` to `b`.
-fn edit_distance(a: &[char], b: &[char]) -> usize {
+pub(crate) fn edit_distance(a: &[char], b: &[char]) -> usize {
     let mut prev: Vec<usize> = (0..=b.len()).collect();
     let mut cur = vec![0; b.len() + 1];
     for (i, ca) in a.iter().enumerate() {

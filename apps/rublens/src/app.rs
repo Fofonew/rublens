@@ -5,7 +5,7 @@
 //! other threads (shortcuts, data, display) only talk to it through channels.
 //! No shared lock, no global state.
 
-use crate::cards::{self, Failure, PriceInput, ReadyInput};
+use crate::cards::{self, Failure, PriceInput, ReadyInput, Wanted};
 use crate::labels::{self, Labels};
 use crate::stash::{Engine, Job, Outcome, StashItem, StashReader, compare_icons};
 use crate::update::{self, UpdateWorker};
@@ -29,8 +29,8 @@ use ts_platform::game::{find_game_window, refresh_game_window, ui_scale_for};
 use ts_platform::game_logs::ModeWatcher;
 use ts_platform::{GameWindow, Point, Rect};
 use ts_scan::{
-    AutoTiming, Confidence, Dwell, IconPolicy, IconSample, Identification, InspectLooks, Located, MatchPolicy, OcrMismatch, Reading,
-    ScanContext, ScanError, ScanKind, ScanTimings, Scanner, ScannerConfig, Step, Target, cursor_locked, icon_candidates, identify,
+    AutoTiming, Confidence, Dwell, IconPolicy, IconSample, Identification, InspectLooks, Located, MatchPolicy, OcrMismatch, QuestRead,
+    Reading, ScanContext, ScanError, ScanKind, ScanTimings, Scanner, ScannerConfig, Step, Target, cursor_locked, icon_candidates, identify,
     identify_lines, identify_short, resolve_with_icons,
 };
 
@@ -1066,6 +1066,7 @@ impl App {
             rules: &rules,
             ammo: verdict(item, &catalog, buyer.as_ref()),
             ammo_card: &self.settings.overlay.ammo,
+            wanted: &wanted(&item.id, &catalog, &self.settings, self.progress.as_ref()),
             labels: self.labels,
             now: ts_core::time::now_unix(),
         });
@@ -1308,8 +1309,26 @@ impl App {
                 tracing::info!("wiki: {} → {url}", item.display_name());
                 ts_platform::system::open_url(&url);
             }
-            Err(failure) => self.show_failure(&failure, cursor, ctx.bounds, ctx.ui_scale),
+            Err(failure) => match self.pointed_quest(&ctx) {
+                Some(url) => ts_platform::system::open_url(&url),
+                None => self.show_failure(&failure, cursor, ctx.bounds, ctx.ui_scale),
+            },
         }
+    }
+
+    /// Wiki address of the quest under the cursor.
+    fn pointed_quest(&mut self, ctx: &ScanContext) -> Option<String> {
+        let started = Instant::now();
+        let frame = self.capturer.capture(ctx.bounds).map_err(|e| tracing::warn!("wiki: {e}")).ok()?;
+        let catalog = self.catalogs.catalog();
+        let quests = catalog.needs().quests();
+        let read = self.scanner.quest(&frame, ctx, quests).map_err(|e| tracing::warn!("wiki: {e}")).ok()??;
+        let (name, url) = match &read {
+            QuestRead::Known(i) => (quests[*i].display_name(), ts_core::wiki::quest_url(&quests[*i])?),
+            QuestRead::Unknown(name) => (format!("{name:?} (not in the data)"), ts_core::wiki::search_url(name)?),
+        };
+        tracing::info!("wiki: quest {name} → {url} ({} ms)", started.elapsed().as_millis());
+        Some(url)
     }
 
     /// Item under the cursor, when there is no doubt: the one of the card on
@@ -1435,7 +1454,7 @@ impl App {
     fn draw_stash(&self) {
         let Some(view) = self.stash.as_ref().filter(|v| !v.items.is_empty()) else { return };
         let buyer = buyer(&self.settings, &view.catalog, self.progress.as_ref());
-        let tags = stash_tags(&view.items, &view.catalog, &self.settings, buyer.as_ref(), self.labels);
+        let tags = stash_tags(&view.items, &view.catalog, &self.settings, buyer.as_ref(), self.progress.as_ref(), self.labels);
         let scale = self.game.as_ref().map_or(1.0, |g| g.ui_scale()) * self.settings.stash.size;
         self.overlay.tags(tags, scale);
     }
@@ -1814,6 +1833,15 @@ pub fn verdict<'a>(item: &'a Item, catalog: &'a Catalog, buyer: Option<&Buyer>) 
     ts_core::ammo::judge(item, catalog, buyer?)
 }
 
+/// What an item is still needed for, as the settings ask.
+pub fn wanted(item: &str, catalog: &Catalog, s: &Settings, progress: Option<&Progress>) -> Wanted {
+    let manual = &s.progress.mode(s.general.game_mode).quests;
+    Wanted {
+        hideout: catalog.needs().for_hideout(item, s.needs.hideout, progress),
+        quests: catalog.needs().for_quests(item, s.needs.quests, progress, manual),
+    }
+}
+
 fn data_config(s: &Settings, paths: &AppPaths, locale: Locale) -> DataConfig {
     DataConfig {
         mode: s.general.game_mode,
@@ -1908,8 +1936,16 @@ pub fn check(paths: &AppPaths) -> Result<()> {
 }
 
 /// Labels of the items read on screen.
-fn stash_tags(items: &[StashItem], catalog: &Catalog, s: &Settings, buyer: Option<&Buyer>, labels: &Labels) -> Vec<ts_overlay::Tag> {
+fn stash_tags(
+    items: &[StashItem],
+    catalog: &Catalog,
+    s: &Settings,
+    buyer: Option<&Buyer>,
+    progress: Option<&Progress>,
+    labels: &Labels,
+) -> Vec<ts_overlay::Tag> {
     let rules = s.sell_rules();
+    let icons = |i: usize| catalog.item(i).map(|it| wanted(&it.id, catalog, s, progress).icons()).unwrap_or_default();
     let price = |i: usize| catalog.item(i).map(|it| summarize(it, catalog, &rules));
     let ammo = &s.overlay.ammo;
     let marked = s.overlay.fields.ammo_keep && ammo.labels;
@@ -1921,7 +1957,10 @@ fn stash_tags(items: &[StashItem], catalog: &Catalog, s: &Settings, buyer: Optio
             let mark = judged(i.item).filter(|v| i.twins.iter().all(|&t| judged(t) == Some(*v)));
             let mark = mark.filter(|&v| marked && cards::band(ammo, v).show).and_then(cards::mark);
             let twins: Vec<_> = i.twins.iter().filter_map(|&t| price(t)).collect();
-            Some(cards::price_tag(i.cell, &price(i.item)?, &twins, mark, labels))
+            // Same caution as for the marks: only what all its twins share.
+            let mut needed = if s.needs.labels { icons(i.item) } else { Vec::new() };
+            needed.retain(|n| i.twins.iter().all(|&t| icons(t).contains(n)));
+            Some(cards::price_tag(i.cell, &price(i.item)?, &twins, mark, needed, labels))
         })
         .collect()
 }
@@ -1986,7 +2025,7 @@ pub fn stash_preview(paths: &AppPaths, png: &Path, out: &Path) -> Result<()> {
             if !i.twins.is_empty() { " ?" } else { "" }
         );
     }
-    let tags = stash_tags(&items, &job.catalog, &settings, buyer(&settings, &job.catalog, None).as_ref(), labels);
+    let tags = stash_tags(&items, &job.catalog, &settings, buyer(&settings, &job.catalog, None).as_ref(), None, labels);
     let (w, h, bgra) = ts_overlay::render_tags(&tags, &style(&settings), ui_scale * settings.stash.size)?;
     if let Some(area) = ts_overlay::tags_area(&tags) {
         draw_over(&mut frame, Point::new(area.left, area.top), (w, h), &bgra);
@@ -2081,6 +2120,7 @@ pub fn preview(paths: &AppPaths, query: &str, out: &Path) -> Result<()> {
         rules: &rules,
         ammo: verdict(item, &catalog, buyer(&settings, &catalog, progress.as_ref()).as_ref()),
         ammo_card: &settings.overlay.ammo,
+        wanted: &wanted(&item.id, &catalog, &settings, progress.as_ref()),
         labels,
         now: ts_core::time::now_unix(),
     });
@@ -2137,6 +2177,7 @@ fn item_card(ident: &Identification, catalog: &Catalog, settings: &Settings, lab
         rules: &rules,
         ammo: verdict(item, catalog, buyer.as_ref()),
         ammo_card: &settings.overlay.ammo,
+        wanted: &wanted(&item.id, catalog, settings, None),
         labels,
         now: ts_core::time::now_unix(),
     }))
@@ -2204,7 +2245,7 @@ mod tests {
         let buyer = buyer(&s, &catalog, None);
         let mark_with = |s: &Settings, name: &str, twins: &[&str], buyer: Option<&Buyer>| {
             let item = StashItem { cell: Rect::new(0, 0, 63, 63), item: index(name), twins: twins.iter().map(|t| index(t)).collect() };
-            stash_tags(&[item], &catalog, s, buyer, labels::for_locale(Locale::En))[0].mark
+            stash_tags(&[item], &catalog, s, buyer, None, labels::for_locale(Locale::En))[0].mark
         };
         let mark = |name: &str, twins: &[&str], buyer: Option<&Buyer>| mark_with(&s, name, twins, buyer);
         let (bs, pack, soft) = ("545x39mm-bs-gs", "545x39mm-bs-gs-ammo-pack-30-pcs", "545x39mm-hp");
@@ -2221,6 +2262,43 @@ mod tests {
         off.overlay.ammo.rare.show = false;
         assert_eq!(mark_with(&off, bs, &[], buyer.as_ref()), None);
         assert_eq!(mark_with(&off, "545x39mm-ps-gs", &[], buyer.as_ref()), Some(ts_overlay::Mark::BestOnSale));
+    }
+
+    #[test]
+    fn a_needed_item_says_so_until_the_tracker_knows_better() {
+        let nowhere = std::env::temp_dir().join(format!("ts-needs-none-{}", std::process::id()));
+        let source: Arc<dyn ts_data::RemoteSource> =
+            Arc::new(ts_data::HttpSource::new("https://localhost", Duration::from_secs(1), "test"));
+        let labels = labels::for_locale(Locale::En);
+        for mode in GameMode::ALL {
+            // The embedded data of every mode has the quests and the hideout.
+            let catalog = ts_data::Loader::new(source.clone(), ts_data::DiskCache::new(nowhere.clone()))
+                .load_local(mode, Locale::En)
+                .expect("snapshot");
+            let needs = catalog.needs();
+            assert!(needs.quests().len() > 300 && needs.hideout().len() > 50, "{mode:?}");
+            assert!(needs.quests().iter().all(|q| !q.name.is_empty() && q.wiki_page.is_some()));
+            let index = catalog.items().iter().position(|i| i.normalized_name == "spark-plug").unwrap();
+            let id = &catalog.item(index).unwrap().id;
+            let mut s = Settings::default();
+            s.general.game_mode = mode;
+            let all = wanted(id, &catalog, &s, None);
+            assert_eq!(all.icons(), [ts_overlay::Icon::Hideout, ts_overlay::Icon::Quest], "{mode:?}");
+            let cell = StashItem { cell: Rect::new(0, 0, 84, 84), item: index, twins: vec![] };
+            let icons = |s: &Settings, p: Option<&Progress>, item: &StashItem| {
+                stash_tags(std::slice::from_ref(item), &catalog, s, None, p, labels)[0].icons.clone()
+            };
+            assert_eq!(icons(&s, None, &cell).len(), 2);
+            // Every level built: only the quests are left.
+            let built = Progress { modules: needs.hideout().iter().map(|l| l.id.clone()).collect(), ..Progress::default() };
+            assert_eq!(icons(&s, Some(&built), &cell), [ts_overlay::Icon::Quest]);
+            // It may be an item nobody needs: nothing is claimed.
+            let useless =
+                (0..catalog.items().len()).find(|&i| wanted(&catalog.item(i).unwrap().id, &catalog, &s, None) == Wanted::default());
+            assert!(icons(&s, None, &StashItem { twins: vec![useless.unwrap()], ..cell.clone() }).is_empty());
+            s.needs.labels = false;
+            assert!(icons(&s, None, &cell).is_empty());
+        }
     }
 
     #[test]

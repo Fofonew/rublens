@@ -22,6 +22,32 @@ pub struct Progress {
     pub quests: BTreeSet<String>,
     /// `None` when the hideout was never filled in.
     pub intel_center_level: Option<u8>,
+    /// Quests that can no longer be done: failed, or closed by another choice.
+    pub closed_quests: BTreeSet<String>,
+    /// Quest objectives: done, or items already handed over.
+    pub objectives: Counts,
+    /// Hideout levels built.
+    pub modules: BTreeSet<String>,
+    /// Items already set aside for the hideout levels.
+    pub parts: Counts,
+    /// `BEAR` or `USEC`.
+    pub faction: Option<String>,
+}
+
+/// Things that are gathered one by one, by identifier.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Counts {
+    pub done: BTreeSet<String>,
+    /// Number so far, for those not done.
+    pub counts: BTreeMap<String, u32>,
+}
+
+impl Counts {
+    /// How many are left out of `needed`.
+    pub fn left(&self, id: &str, needed: u32) -> u32 {
+        if self.done.contains(id) { 0 } else { needed.saturating_sub(self.counts.get(id).copied().unwrap_or(0)) }
+    }
 }
 
 /// Corrections made by hand.

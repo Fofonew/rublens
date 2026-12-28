@@ -57,6 +57,7 @@ fn marked_labels_are_filled() {
         place: "★ Keep".into(),
         price: "1,2k".into(),
         mark,
+        icons: Vec::new(),
     };
     let tags = [tag(0, None), tag(1, Some(ts_overlay::Mark::Rare)), tag(2, Some(ts_overlay::Mark::BestOnSale))];
     let (w, h, bgra) = ts_overlay::render_tags(&tags, &style, 1.0).unwrap();
@@ -66,6 +67,35 @@ fn marked_labels_are_filled() {
     assert_eq!(filled(&tags[0], style.palette.best), 0);
     assert!(filled(&tags[1], style.palette.best) > 300);
     assert!(filled(&tags[2], style.palette.good) > filled(&tags[0], style.palette.good) + 300);
+}
+
+#[test]
+fn what_an_item_is_needed_for_has_a_pictogram() {
+    use ts_overlay::{Card, Icon, Row, Tag, TagKind};
+    let style = Style::default();
+    let both = [Icon::Hideout, Icon::Quest];
+    let row = |icon: Option<Icon>| Row { icon, ..Row::new("Hideout", "×6").detail("Medstation 2") };
+    let card = |rows| Card { title: "Bolts".into(), rows, ..Card::default() };
+    let (w, h, plain) = render_preview(&card(vec![row(None)]), &style, 2.0).unwrap();
+    for icon in both {
+        let (iw, ih, bgra) = render_preview(&card(vec![row(Some(icon))]), &style, 2.0).unwrap();
+        assert!(iw >= w && ih == h);
+        assert!(count(&bgra, icon.color()) > count(&plain, icon.color()) + 100, "{icon:?}");
+    }
+    let tag = |icons: &[Icon], mark| Tag {
+        cell: ts_platform::Rect::from_xywh(0, 0, 84, 84),
+        kind: TagKind::Flea,
+        place: "Flea".into(),
+        price: "21k".into(),
+        mark,
+        icons: icons.to_vec(),
+    };
+    let (w, h, bgra) = ts_overlay::render_tags(&[tag(&both, None)], &style, 4.0 / 3.0).unwrap();
+    save("needs.png", w, h, &bgra);
+    let without = ts_overlay::render_tags(&[tag(&[], None)], &style, 4.0 / 3.0).unwrap().2;
+    for icon in both {
+        assert!(count(&bgra, icon.color()) > count(&without, icon.color()) + 20, "{icon:?}");
+    }
 }
 
 #[test]

@@ -208,7 +208,7 @@ Grid detection, embedding fine-tuning on synthetic data, fusion with the OCR of 
 Settings window (keys, overlay position and opacity, displayed fields), polished theme and light animations, multilingual support, automatic update, price history.
 
 ### Later (optional)
-Quest/hideout needs (TarkovTracker integration), total value of a selection.
+Total value of a selection.
 
 ---
 
@@ -610,6 +610,42 @@ Game version 1.4 comes with season 2 of the seasonal PvP. It is a third mode nex
 **Intelligence Center level.** It is now set per mode (`progress.<mode>.intel_center_level`, schema 4). The old single level goes to PvP and PvE. The seasonal character starts from nothing, so its level is asked for.
 
 **Switch.** The shortcut goes to the next mode (PvP, PvE, PvP Seasonal). The icon menu and the settings pick one directly.
+
+## Items needed for the hideout and the quests (2026-12-28)
+
+Wanted: know at a glance whether an item is still needed, before selling it.
+
+| Option | Pros | Cons | Verdict |
+|---|---|---|---|
+| Ask TarkovTracker for the needs | Nothing to compute | It only gives the progress, not the list of items | ❌ |
+| **`tasks` and `hideout` files of tarkov.dev, minus the progress of the tracker** | Same source and cache as the prices, works without a token | Three more files per mode | ✅ |
+
+**Data.** The embedded snapshot is 2.60 MB in all, with the quests and the hideout of the three modes.
+
+**What counts.** Finding an item and handing it over are one need. Money, optional objectives and objectives that accept more than 12 items are left out: they would mark half of the stash. Quests of the other faction, failed ones, and the variants of a quest already done count as closed.
+
+**Without a token** everything shows, and the settings say so.
+
+**Checked** on real progress (2026-12-28). Seasonal character, 5 quests done: 53 bolts left of 63, 4 Salewa kits of 7. PvP character, 245 quests done: no spark plug left of 25, 31 CPU fans of 60 for the hideout.
+
+**Cache.** The stored progress has a format number. A file from an older version is asked for again in full, else the tracker would answer "not modified" and the new fields would stay empty.
+
+## Wiki page of a quest (2026-12-28)
+
+F7 also opens the page of the quest under the cursor, in the Tasks tab of the character and in the one of a trader.
+
+| Option | Pros | Cons | Verdict |
+|---|---|---|---|
+| Read the text around the cursor | No layout to know | The text of a quest names items, places and other quests | ❌ |
+| **Read the names where the game writes them** (`ts_scan::quests`) | A name is never taken from a description | Layout to measure again if the game changes it | ✅ |
+
+**Order.** The item under the cursor comes first. The quest is only read when there is none.
+
+**Which screen.** The trader screen is known by its light tab. The rows of the character screen are known by the dark lines between their columns, which the text of an open quest does not have. On that text, the quest is the light row above. When that row has scrolled out, nothing opens.
+
+**Which quest.** At most 15% of the name may be misread, and no other quest may be as close: "Part 1" and "Part 2" differ by one character. The names of the 1.4 operational tasks are not in the data. They open a search on the wiki. So does a name shared by several pages. Such a name only counts at the exact place where the names start.
+
+**Measured** on five captures (3440×1440, English): every quest pointed at is right, in 10 to 113 ms. An empty spot of the list takes 214 ms, as it is read at two sizes. The same captures scaled to 1080p or cropped to 16:9 give the same quests. A capture of the stash gives none. Still to be tried: other languages, real captures at other sizes.
 
 ---
 

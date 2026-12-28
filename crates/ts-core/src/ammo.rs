@@ -288,7 +288,7 @@ mod tests {
         is(&buyer(None, Some(3), Some(true)).unwrap(), [Ordinary, Ordinary, BestOnSale, Rare, Ordinary, Rare, Rare]);
 
         // The tracker gives the same answers, and the corrections win over it.
-        let tracker = Progress { traders: [("p".to_owned(), 1)].into(), quests: ["quest".to_owned()].into(), intel_center_level: None };
+        let tracker = Progress { traders: [("p".to_owned(), 1)].into(), quests: ["quest".to_owned()].into(), ..Progress::default() };
         assert_eq!(buyer(Some(&tracker), None, None), buyer(None, Some(1), Some(true)));
         assert_eq!(buyer(Some(&tracker), Some(3), Some(false)), buyer(None, Some(3), None));
 

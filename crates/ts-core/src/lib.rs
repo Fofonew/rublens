@@ -10,6 +10,7 @@
 //! - ammunition statistics, and which rounds are worth keeping ([`ammo`]);
 //! - what the traders sell to the player ([`progress`]);
 //! - price just below another offer ([`amount`]);
+//! - what an item is still needed for, in the hideout and the quests ([`needs`]);
 //! - wiki pages of the items ([`wiki`]).
 
 pub mod ammo;
@@ -20,6 +21,7 @@ pub mod image;
 pub mod locale;
 pub mod matcher;
 pub mod model;
+pub mod needs;
 pub mod pricing;
 pub mod progress;
 pub mod text;
@@ -32,5 +34,6 @@ pub use image::RgbImage;
 pub use locale::{Locale, Script};
 pub use matcher::{Match, NameField, NameIndex, SearchOptions};
 pub use model::{FleaMarket, GameMode, Item, ItemFlags, Trader, TraderOffer};
+pub use needs::{NeedMode, Needs, Want};
 pub use pricing::{AdviceReason, BestSale, FeeContext, FleaQuote, FleaReference, PriceSummary, SellAdvice, SellRules, TraderQuote, advise};
-pub use progress::{Buyer, Manual, Progress};
+pub use progress::{Buyer, Counts, Manual, Progress};

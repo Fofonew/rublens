@@ -1,9 +1,11 @@
-//! Builds a catalogue from the 5 resources, from the network, the disk cache
+//! Builds a catalogue from the 8 resources, from the network, the disk cache
 //! or the snapshot.
 
 use crate::cache::DiskCache;
-use crate::raw::{ItemsFile, NamesFile, TradersFile};
-use crate::resource::{CacheEntry, FORMAT_VERSION, ItemsPayload, NamesPayload, ResourceKey, TradersPayload, Validators};
+use crate::raw::{HideoutFile, ItemsFile, NamesFile, QuestsFile, TradersFile};
+use crate::resource::{
+    CacheEntry, FORMAT_VERSION, HideoutPayload, ItemsPayload, NamesPayload, QuestsPayload, ResourceKey, TradersPayload, Validators,
+};
 use crate::source::{Fetched, RemoteSource};
 use crate::{DataError, snapshot};
 use serde::Serialize;
@@ -11,6 +13,7 @@ use serde::de::DeserializeOwned;
 use std::io::Read;
 use std::sync::Arc;
 use std::time::Instant;
+use ts_core::needs::Needs;
 use ts_core::{Catalog, DataOrigin, GameMode, Locale};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -32,6 +35,9 @@ struct Parts {
     item_names: Option<Slot<NamesPayload>>,
     trader_names: Option<Slot<NamesPayload>>,
     quest_names: Option<Slot<NamesPayload>>,
+    quests: Option<Slot<QuestsPayload>>,
+    hideout: Option<Slot<HideoutPayload>>,
+    station_names: Option<Slot<NamesPayload>>,
 }
 
 /// Result of refreshing one resource.
@@ -108,7 +114,7 @@ impl Loader {
         self.build(mode, locale)
     }
 
-    /// Revalidates / downloads the 5 resources, then builds the catalogue.
+    /// Revalidates / downloads the 8 resources, then builds the catalogue.
     ///
     /// A failed resource does not block the others: the local copy is kept.
     /// Error only if no item data is available.
@@ -117,7 +123,7 @@ impl Loader {
         if self.target != Some((mode, locale)) {
             self.switch_target(mode, locale);
         }
-        let mut reports = Vec::with_capacity(5);
+        let mut reports = Vec::with_capacity(8);
         let src = &*self.source;
         let cache = &self.cache;
         refresh_slot(
@@ -160,6 +166,30 @@ impl Loader {
             |r| serde_json::from_reader::<_, NamesFile>(r).map(NamesFile::into_payload),
             &mut reports,
         );
+        refresh_slot(
+            src,
+            cache,
+            ResourceKey::Quests(mode),
+            &mut self.parts.quests,
+            |r| serde_json::from_reader::<_, QuestsFile>(r).map(QuestsFile::into_payload),
+            &mut reports,
+        );
+        refresh_slot(
+            src,
+            cache,
+            ResourceKey::Hideout(mode),
+            &mut self.parts.hideout,
+            |r| serde_json::from_reader::<_, HideoutFile>(r).map(HideoutFile::into_payload),
+            &mut reports,
+        );
+        refresh_slot(
+            src,
+            cache,
+            ResourceKey::StationNames(mode, locale),
+            &mut self.parts.station_names,
+            |r| serde_json::from_reader::<_, NamesFile>(r).map(NamesFile::into_payload),
+            &mut reports,
+        );
 
         let b0 = Instant::now();
         let catalog = self.build(mode, locale).ok_or_else(|| {
@@ -188,6 +218,10 @@ impl Loader {
                 .or_else(|| load_slot(cache, snap, &ResourceKey::TraderNames(mode, Locale::En))),
             quest_names: load_slot(cache, snap, &ResourceKey::QuestNames(mode, locale))
                 .or_else(|| load_slot(cache, snap, &ResourceKey::QuestNames(mode, Locale::En))),
+            quests: load_slot(cache, snap, &ResourceKey::Quests(mode)),
+            hideout: load_slot(cache, snap, &ResourceKey::Hideout(mode)),
+            station_names: load_slot(cache, snap, &ResourceKey::StationNames(mode, locale))
+                .or_else(|| load_slot(cache, snap, &ResourceKey::StationNames(mode, Locale::En))),
         };
         self.target = Some((mode, locale));
     }
@@ -234,7 +268,28 @@ impl Loader {
             Some(s) if s.entry.resource == wanted => locale,
             _ => Locale::En,
         };
-        Some(Catalog::new(mode, actual_locale, origin, items_slot.entry.fetched_at, items, traders, items_slot.entry.payload.flea.clone()))
+        let flea = items_slot.entry.payload.flea.clone();
+        let catalog = Catalog::new(mode, actual_locale, origin, items_slot.entry.fetched_at, items, traders, flea);
+        Some(catalog.with_needs(self.needs()))
+    }
+
+    /// Quests and hideout levels, named in the language of the catalogue.
+    fn needs(&self) -> Needs {
+        let mut quests = self.parts.quests.as_ref().map(|s| s.entry.payload.quests.clone()).unwrap_or_default();
+        if let Some(names) = self.parts.quest_names.as_ref().map(|s| &s.entry.payload) {
+            for q in &mut quests {
+                q.name = names.get(&q.id, "name").unwrap_or_default().to_owned();
+            }
+        }
+        let mut hideout = self.parts.hideout.as_ref().map(|s| s.entry.payload.levels.clone()).unwrap_or_default();
+        if let Some(names) = self.parts.station_names.as_ref().map(|s| &s.entry.payload.names) {
+            for l in &mut hideout {
+                if let Some(n) = names.get(&l.station_key) {
+                    l.station.clone_from(n);
+                }
+            }
+        }
+        Needs::new(quests, hideout)
     }
 }
 
@@ -311,7 +366,15 @@ pub fn fetch_entry(source: &dyn RemoteSource, key: ResourceKey) -> Result<Vec<u8
             let payload = serde_json::from_reader::<_, TradersFile>(body).map_err(parse_err)?.into_payload();
             crate::cache::encode(&CacheEntry { format: FORMAT_VERSION, resource: path.clone(), validators, fetched_at: now, payload })?
         }
-        ResourceKey::ItemNames(..) | ResourceKey::TraderNames(..) | ResourceKey::QuestNames(..) => {
+        ResourceKey::Quests(_) => {
+            let payload = serde_json::from_reader::<_, QuestsFile>(body).map_err(parse_err)?.into_payload();
+            crate::cache::encode(&CacheEntry { format: FORMAT_VERSION, resource: path.clone(), validators, fetched_at: now, payload })?
+        }
+        ResourceKey::Hideout(_) => {
+            let payload = serde_json::from_reader::<_, HideoutFile>(body).map_err(parse_err)?.into_payload();
+            crate::cache::encode(&CacheEntry { format: FORMAT_VERSION, resource: path.clone(), validators, fetched_at: now, payload })?
+        }
+        ResourceKey::ItemNames(..) | ResourceKey::TraderNames(..) | ResourceKey::QuestNames(..) | ResourceKey::StationNames(..) => {
             let payload = serde_json::from_reader::<_, NamesFile>(body).map_err(parse_err)?.into_payload();
             crate::cache::encode(&CacheEntry { format: FORMAT_VERSION, resource: path.clone(), validators, fetched_at: now, payload })?
         }
@@ -374,6 +437,18 @@ pub(crate) mod tests {
         s.put("regular/traders", "\"t\"", r#"{"data":{"t1":{"id":"t1","normalizedName":"therapist"}}}"#);
         s.put("regular/items_fr", "\"n\"", r#"{"data":{"i1 Name":"Trousse de secours Salewa","i1 ShortName":"Salewa","i2 Name":"Trousse médicale Grizzly","i2 ShortName":"Grizzly"}}"#);
         s.put("regular/tasks_fr", "\"qn\"", r#"{"data":{"q1 name":"Réglage","q1 description":"…"}}"#);
+        s.put(
+            "regular/tasks",
+            "\"q\"",
+            r#"{"data":{"tasks":{"q1":{"id":"q1","objectives":[{"id":"o","type":"giveItem","count":2,"items":["i1"]}]}}}}"#,
+        );
+        s.put(
+            "regular/hideout",
+            "\"h\"",
+            r#"{"data":{"s":{"name":"hideout_area_7_name","normalizedName":"medstation","levels":[
+                {"id":"s-1","level":1,"itemRequirements":[{"id":"s-1-0","item":"i1","count":3}]}]}}}"#,
+        );
+        s.put("regular/hideout_fr", "\"hn\"", r#"{"data":{"hideout_area_7_name":"Unité de soins"}}"#);
         s.put("regular/traders_fr", "\"tn\"", r#"{"data":{"t1 Nickname":"La Toubib"}}"#);
         s
     }
@@ -398,11 +473,15 @@ pub(crate) mod tests {
         let m = cat.search("Trousse de secour Salewa", &Default::default());
         assert_eq!(cat.item(m[0].item_index).unwrap().id, "i1");
 
+        use ts_core::NeedMode::Always;
+        assert_eq!(cat.needs().for_quests("i1", Always, None, &Default::default())[0].name, "Réglage");
+        assert_eq!(cat.needs().for_hideout("i1", Always, None)[0].name, "Unité de soins 1");
+
         // Second pass: everything is revalidated by ETag (304), nothing is downloaded again.
         let (_, report) = loader.refresh(GameMode::Regular, Locale::Fr).unwrap();
         assert!(report.resources.iter().all(|r| r.outcome == ResourceOutcome::NotModified), "{report:?}");
         let calls = server.calls.lock().unwrap();
-        assert_eq!(calls[5], ("regular/items".into(), Some("\"e1\"".into())));
+        assert_eq!(calls[8], ("regular/items".into(), Some("\"e1\"".into())));
     }
 
     #[test]

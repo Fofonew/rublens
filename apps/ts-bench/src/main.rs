@@ -141,6 +141,9 @@ enum Cmd {
         #[arg(long)]
         scale: Option<f32>,
     },
+    /// Reads the quest at the given points (`x,y`) of a full-screen capture,
+    /// like F7 in the application.
+    Quest { png: PathBuf, points: Vec<String> },
     /// Generates the embedded snapshot files.
     Snapshot {
         #[arg(long, default_value = "crates/ts-data/snapshot")]
@@ -215,6 +218,7 @@ fn main() -> Result<()> {
         Cmd::Scan { dir } => scan_replay(&ctx, &dir),
         Cmd::Cells { png, points, scale, dump, icons, prep } => cells(&ctx, &png, &points, scale, dump.as_deref(), icons, &prep),
         Cmd::Amount { png, points, scale } => amount(&png, &points, scale),
+        Cmd::Quest { png, points } => quest(&ctx, &png, &points),
         Cmd::Stash { png, scale } => stash(&ctx, &png, scale),
         Cmd::Probe { secs } => probe(secs),
         Cmd::Ocr { dir, ocr_lang } => ocr_bench(&ctx, &dir, ocr_lang.as_deref()),
@@ -466,11 +470,12 @@ fn snapshot(ctx: &Ctx, out: &PathBuf, langs: &str) -> Result<()> {
     let src = source(ctx);
     let mut total = 0usize;
     for mode in GameMode::ALL {
-        let mut keys = vec![ResourceKey::Items(mode), ResourceKey::Traders(mode)];
+        let mut keys = vec![ResourceKey::Items(mode), ResourceKey::Traders(mode), ResourceKey::Quests(mode), ResourceKey::Hideout(mode)];
         for &l in &locales {
             keys.push(ResourceKey::ItemNames(mode, l));
             keys.push(ResourceKey::TraderNames(mode, l));
             keys.push(ResourceKey::QuestNames(mode, l));
+            keys.push(ResourceKey::StationNames(mode, l));
         }
         for key in keys {
             let t = Instant::now();
@@ -482,6 +487,29 @@ fn snapshot(ctx: &Ctx, out: &PathBuf, langs: &str) -> Result<()> {
     }
     println!("snapshot: {:.2} MB in {}", total as f64 / 1e6, out.display());
     println!("rebuild to embed it (cargo build --release).");
+    Ok(())
+}
+
+fn quest(ctx: &Ctx, png: &std::path::Path, points: &[String]) -> Result<()> {
+    let catalog = catalog(ctx)?;
+    let quests = catalog.needs().quests();
+    let frame = ts_capture::Frame::load_png(png, ts_platform::Point::new(0, 0))?;
+    let mut scanner = ts_scan::Scanner::new(ts_scan::open_ocr(ctx.locale)?.engine, ts_scan::ScannerConfig::default());
+    for p in points {
+        let (x, y) = p.split_once(',').context("expected x,y")?;
+        let cursor = ts_platform::Point::new(x.trim().parse()?, y.trim().parse()?);
+        let scan =
+            ts_scan::ScanContext { cursor, bounds: frame.rect(), ui_scale: ts_platform::game::ui_scale_for(frame.width, frame.height) };
+        let t = Instant::now();
+        let read = scanner.quest(&frame, &scan, quests)?;
+        let ms = t.elapsed().as_millis();
+        let text = match read {
+            Some(ts_scan::QuestRead::Known(i)) => format!("{} → {}", quests[i].name, quests[i].wiki_page.as_deref().unwrap_or("-")),
+            Some(ts_scan::QuestRead::Unknown(name)) => format!("not in the data: {name:?}"),
+            None => "—".into(),
+        };
+        println!("({x:>4},{y:>4}) {ms:>4} ms  {text}");
+    }
     Ok(())
 }
 

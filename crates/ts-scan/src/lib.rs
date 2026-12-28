@@ -7,6 +7,8 @@
 //! 3. [`identify`]: matching the read text against the catalogue, with a
 //!    confidence level and the other candidates in case of doubt.
 //!
+//! [`quests`] reads the quest under the cursor on the screens that list them.
+//!
 //! Everything is configurable (geometry, OCR preparation, thresholds), with
 //! defaults measured on real 1.3.5 captures.
 
@@ -14,12 +16,14 @@ pub mod auto;
 pub mod icons;
 pub mod identify;
 pub mod pipeline;
+pub mod quests;
 pub mod region;
 
 pub use auto::{AutoTiming, Dwell, INSPECT_LOOKS, InspectLooks, Step, cursor_locked};
 pub use icons::{IconPolicy, icon_candidates, resolve_with_icons};
 pub use identify::{Confidence, Identification, MatchPolicy, identify, identify_lines, identify_short};
 pub use pipeline::{Located, Reading, ScanError, ScanKind, ScanTimings, Scanner, ScannerConfig, Target};
+pub use quests::QuestRead;
 pub use region::{RelRect, ScanContext, ScanGeometry};
 pub use ts_vision::{IconSample, signature as text_signature};
 

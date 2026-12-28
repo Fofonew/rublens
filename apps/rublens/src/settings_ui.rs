@@ -15,7 +15,7 @@ use eframe::egui::{self, Color32, RichText, Sense, Stroke, StrokeKind, Vec2};
 use std::time::{Duration, Instant, SystemTime};
 use ts_config::{AppPaths, ConfigStore, Density, DisplayMode, Hotkey, LanguageSetting, MAX_BAND_TEXT, Settings, Side};
 use ts_core::progress::MAX_TRADER_LEVEL;
-use ts_core::{AmmoVerdict, Catalog, FleaReference, GameMode, Locale};
+use ts_core::{AmmoVerdict, Catalog, FleaReference, GameMode, Locale, NeedMode};
 use ts_data::{TrackerError, TrackerState};
 use ts_overlay::{Card, external};
 use ts_platform::Rect;
@@ -73,6 +73,9 @@ pub fn run(paths: AppPaths) -> Result<()> {
     .map_err(|e| anyhow!("settings window: {e}"))
 }
 
+/// What the preview was made from: made again when any of it changes.
+type Previewed = (Settings, Option<GameMode>, Option<ts_core::Progress>, AmmoVerdict, Option<Tab>);
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Tab {
     Scan,
@@ -80,6 +83,7 @@ enum Tab {
     Look,
     Content,
     Ammo,
+    Tracker,
     General,
 }
 
@@ -114,7 +118,7 @@ struct SettingsApp {
     game_scale: f32,
     game_size: (u32, u32),
     preview: Option<(egui::TextureHandle, (u32, u32))>,
-    preview_of: Option<(Settings, Option<GameMode>, Option<ts_core::Progress>, AmmoVerdict)>,
+    preview_of: Option<Previewed>,
     /// Band of the previewed round: the last one touched.
     band: AmmoVerdict,
     /// Items, loaded when the ammo tab opens.
@@ -196,7 +200,7 @@ impl SettingsApp {
             self.file_checked = Instant::now();
             if self.catalog_mtime != self.items_mtime() {
                 self.catalog = None;
-                if self.tab == Tab::Ammo {
+                if self.real_preview() {
                     self.load_catalog();
                 }
             }
@@ -665,54 +669,8 @@ impl SettingsApp {
         let label = self.t("keep_show");
         ui.checkbox(&mut self.edit.overlay.fields.ammo_keep, label);
         self.ammo_bands(ui);
-        ui.horizontal(|ui| {
-            ui.label(self.t("mode"));
-            for m in GameMode::ALL {
-                ui.radio_value(&mut self.edit.general.game_mode, m, l.game_mode(m));
-            }
-        });
-        if mode != self.edit.general.game_mode {
-            // The rest of the tab is about the other character.
-            self.tracker = tracker_state(&self.edit, &self.paths);
+        if !self.mode_row(ui) {
             return;
-        }
-
-        section(ui, "TarkovTracker");
-        hint(ui, self.t("tracker_hint"));
-        ui.horizontal(|ui| {
-            ui.label(l.pair(self.t("tracker_token"), "").trim_end());
-            let placeholder = format!("{}…", ts_config::Secret::prefix(mode));
-            let token = &mut self.edit.progress.mode_mut(mode).token.0;
-            if ui.add(egui::TextEdit::singleline(token).password(true).hint_text(placeholder).desired_width(260.0)).changed() {
-                *token = token.trim().to_owned();
-                self.tracker = tracker_state(&self.edit, &self.paths);
-            }
-            if ui.button(self.t("tracker_create")).clicked() {
-                ts_platform::system::open_url(TRACKER_PAGE);
-            }
-        });
-        if let Some((text, good)) = self.tracker_status() {
-            ui.label(RichText::new(text).color(if good {
-                Color32::from_rgb(0x86, 0xC9, 0x8A)
-            } else {
-                Color32::from_rgb(0xE6, 0xA0, 0x4A)
-            }));
-        }
-
-        if self.edit.progress.mode(mode).token.token_for(mode).is_some() {
-            ui.horizontal(|ui| {
-                ui.label(self.t("tracker_every"));
-                let secs = &mut self.edit.progress.refresh_interval_secs;
-                let mut min = (*secs / 60).max(2);
-                if ui.add(egui::Slider::new(&mut min, 2..=60).suffix(" min")).changed() {
-                    *secs = min * 60;
-                }
-                if ui.button(self.t("tracker_refresh")).clicked()
-                    && !(self.notify && ts_overlay::notify_running(external::REFRESH_PROGRESS))
-                {
-                    self.say(self.t("rublens_is_not_running"));
-                }
-            });
         }
 
         let texts = self.texts();
@@ -773,6 +731,92 @@ impl SettingsApp {
         });
     }
 
+    /// Choice of the game mode. `false` when it just changed: the rest of the
+    /// tab is about the other character.
+    fn mode_row(&mut self, ui: &mut egui::Ui) -> bool {
+        let mode = self.edit.general.game_mode;
+        let l = labels::for_locale(self.ui_locale());
+        ui.horizontal(|ui| {
+            ui.label(self.t("mode"));
+            for m in GameMode::ALL {
+                ui.radio_value(&mut self.edit.general.game_mode, m, l.game_mode(m));
+            }
+        });
+        if mode != self.edit.general.game_mode {
+            self.tracker = tracker_state(&self.edit, &self.paths);
+        }
+        mode == self.edit.general.game_mode
+    }
+
+    fn tab_tracker(&mut self, ui: &mut egui::Ui) {
+        self.load_catalog();
+        let mode = self.edit.general.game_mode;
+        let l = labels::for_locale(self.ui_locale());
+        section(ui, "TarkovTracker");
+        hint(ui, self.t("tracker_hint"));
+        if !self.mode_row(ui) {
+            return;
+        }
+        ui.horizontal(|ui| {
+            ui.label(l.pair(self.t("tracker_token"), "").trim_end());
+            let placeholder = format!("{}…", ts_config::Secret::prefix(mode));
+            let token = &mut self.edit.progress.mode_mut(mode).token.0;
+            if ui.add(egui::TextEdit::singleline(token).password(true).hint_text(placeholder).desired_width(260.0)).changed() {
+                *token = token.trim().to_owned();
+                self.tracker = tracker_state(&self.edit, &self.paths);
+            }
+            if ui.button(self.t("tracker_create")).clicked() {
+                ts_platform::system::open_url(TRACKER_PAGE);
+            }
+        });
+        if let Some((text, good)) = self.tracker_status() {
+            ui.label(RichText::new(text).color(if good {
+                Color32::from_rgb(0x86, 0xC9, 0x8A)
+            } else {
+                Color32::from_rgb(0xE6, 0xA0, 0x4A)
+            }));
+        }
+
+        if self.edit.progress.mode(mode).token.token_for(mode).is_some() {
+            ui.horizontal(|ui| {
+                ui.label(self.t("tracker_every"));
+                let secs = &mut self.edit.progress.refresh_interval_secs;
+                let mut min = (*secs / 60).max(2);
+                if ui.add(egui::Slider::new(&mut min, 2..=60).suffix(" min")).changed() {
+                    *secs = min * 60;
+                }
+                if ui.button(self.t("tracker_refresh")).clicked()
+                    && !(self.notify && ts_overlay::notify_running(external::REFRESH_PROGRESS))
+                {
+                    self.say(self.t("rublens_is_not_running"));
+                }
+            });
+        }
+
+        section(ui, self.t("needs_title"));
+        hint(ui, self.t("needs_hint"));
+        let texts = self.texts();
+        let t = |key: &str| texts.get(&format!("settings.{key}"));
+        let needs = &mut self.edit.needs;
+        egui::Grid::new("needs").num_columns(2).spacing([18.0, 8.0]).show(ui, |ui| {
+            for (name, value) in [(l.need_hideout, &mut needs.hideout), (l.need_quests, &mut needs.quests)] {
+                ui.label(name);
+                ui.horizontal(|ui| {
+                    ui.selectable_value(value, NeedMode::Tracker, t("needs_tracker")).on_hover_text(t("needs_tracker_hint"));
+                    ui.selectable_value(value, NeedMode::Always, t("needs_always")).on_hover_text(t("needs_always_hint"));
+                    ui.selectable_value(value, NeedMode::Off, t("needs_off"));
+                });
+                ui.end_row();
+            }
+        });
+        let shown = needs.hideout != NeedMode::Off || needs.quests != NeedMode::Off;
+        ui.add_enabled(shown, egui::Checkbox::new(&mut needs.labels, t("needs_labels")));
+        let follows = needs.hideout == NeedMode::Tracker || needs.quests == NeedMode::Tracker;
+        if follows && self.tracker.progress.is_none() {
+            ui.label(RichText::new(format!("⚠ {}", t("needs_no_tracker"))).color(Color32::from_rgb(0xE6, 0xA0, 0x4A)));
+        }
+    }
+
     /// What the card says of a round: its bands, their texts, and the rows.
     fn ammo_bands(&mut self, ui: &mut egui::Ui) {
         let l = labels::for_locale(self.ui_locale());
@@ -831,14 +875,30 @@ impl SettingsApp {
         })
     }
 
-    /// A real round with the band being edited, for the preview of the ammo tab.
-    fn preview_round(&self) -> Option<Card> {
-        let catalog = self.catalog.as_ref().filter(|_| self.tab == Tab::Ammo)?;
+    /// The preview of these tabs shows a real item.
+    fn real_preview(&self) -> bool {
+        matches!(self.tab, Tab::Ammo | Tab::Tracker)
+    }
+
+    /// A real item for the preview: a round with the band being edited in the
+    /// ammo tab, an item needed in the hideout and for quests in the tracker tab.
+    fn preview_real(&self) -> Option<Card> {
+        let catalog = self.catalog.as_ref().filter(|_| self.real_preview())?;
         let s = self.resolved();
-        let buyer = crate::app::buyer(&s, catalog, self.tracker.progress.as_ref());
-        let rounds = || ts_core::ammo::rounds(catalog.items()).filter(|(_, a)| a.caliber == PREVIEW_CALIBER);
-        let fits = |i: &ts_core::Item| crate::app::verdict(i, catalog, buyer.as_ref()).is_some_and(|v| v.verdict == self.band);
-        let (item, _) = rounds().filter(|(i, _)| fits(i)).max_by_key(|(_, a)| a.penetration).or_else(|| rounds().next())?;
+        let progress = self.tracker.progress.as_ref();
+        let buyer = crate::app::buyer(&s, catalog, progress);
+        let item = if self.tab == Tab::Ammo {
+            let rounds =
+                || ts_core::ammo::rounds(catalog.items()).filter(|(_, a)| a.caliber == PREVIEW_CALIBER).map(|(i, a)| (i, a.penetration));
+            let fits = |i: &ts_core::Item| crate::app::verdict(i, catalog, buyer.as_ref()).is_some_and(|v| v.verdict == self.band);
+            rounds().filter(|(i, _)| fits(i)).max_by_key(|(_, pen)| *pen).or_else(|| rounds().next())?.0
+        } else {
+            let icons = |i: &ts_core::Item| crate::app::wanted(&i.id, catalog, &s, progress).icons().len();
+            // The usual example, unless the player is done with it.
+            let kinds = [s.needs.hideout, s.needs.quests].iter().filter(|&&m| m != ts_core::NeedMode::Off).count();
+            let usual = catalog.items().iter().find(|i| i.normalized_name == PREVIEW_NEEDED);
+            usual.filter(|i| icons(i) == kinds).or_else(|| catalog.items().iter().max_by_key(|i| icons(i)))?
+        };
         let item_index = catalog.items().iter().position(|i| i.id == item.id)?;
         let rules = s.sell_rules();
         Some(cards::price_card(&cards::PriceInput {
@@ -856,6 +916,7 @@ impl SettingsApp {
             rules: &rules,
             ammo: crate::app::verdict(item, catalog, buyer.as_ref()),
             ammo_card: &s.overlay.ammo,
+            wanted: &crate::app::wanted(&item.id, catalog, &s, progress),
             labels: labels::for_locale(self.ui_locale()),
             now: ts_core::time::now_unix(),
         }))
@@ -944,7 +1005,7 @@ impl SettingsApp {
         let l = labels::for_locale(self.ui_locale());
         let s = self.resolved();
         let mut card =
-            self.preview_round().unwrap_or_else(|| cards::sample_card(s.effective_fields(), &s.sell_rules(), l, s.general.game_mode));
+            self.preview_real().unwrap_or_else(|| cards::sample_card(s.effective_fields(), &s.sell_rules(), l, s.general.game_mode));
         if self.edit.overlay.display == DisplayMode::Panel && !self.edit.overlay.panel.locked {
             card.footer = Some(format!("{}\n{}", card.footer.take().unwrap_or_default(), l.panel_hint).trim().to_owned());
         }
@@ -952,8 +1013,8 @@ impl SettingsApp {
     }
 
     fn refresh_preview(&mut self, ctx: &egui::Context) {
-        let mode = self.catalog.as_ref().filter(|_| self.tab == Tab::Ammo).map(|c| c.mode());
-        let shown = (self.edit.clone(), mode, self.tracker.progress.clone(), self.band);
+        let mode = self.catalog.as_ref().filter(|_| self.real_preview()).map(|c| c.mode());
+        let shown = (self.edit.clone(), mode, self.tracker.progress.clone(), self.band, self.real_preview().then_some(self.tab));
         if self.preview_of.as_ref() == Some(&shown) {
             return;
         }
@@ -1103,6 +1164,7 @@ impl SettingsApp {
                     (Tab::Look, "tab_look"),
                     (Tab::Content, "tab_content"),
                     (Tab::Ammo, "tab_ammo"),
+                    (Tab::Tracker, "tab_tracker"),
                     (Tab::General, "tab_general"),
                 ] {
                     let label = self.t(key);
@@ -1121,6 +1183,7 @@ impl SettingsApp {
                     Tab::Look => self.tab_look(ui),
                     Tab::Content => self.tab_content(ui),
                     Tab::Ammo => self.tab_ammo(ui),
+                    Tab::Tracker => self.tab_tracker(ui),
                     Tab::General => self.tab_general(ui),
                 }
                 ui.add_space(16.0);
@@ -1161,6 +1224,8 @@ impl SettingsApp {
 const TRACKER_PAGE: &str = "https://tarkovtracker.org/settings#api";
 /// Caliber of the round shown in the preview.
 const PREVIEW_CALIBER: &str = "Caliber556x45NATO";
+/// Item shown in the preview of the tracker tab.
+const PREVIEW_NEEDED: &str = "spark-plug";
 
 fn tracker_state(s: &Settings, paths: &AppPaths) -> TrackerState {
     let mode = s.general.game_mode;
@@ -1348,6 +1413,7 @@ mod tests {
             (Tab::Look, DisplayMode::Card, "look.png"),
             (Tab::Content, DisplayMode::Card, "content.png"),
             (Tab::Ammo, DisplayMode::Card, "ammo.png"),
+            (Tab::Tracker, DisplayMode::Card, "tracker.png"),
             (Tab::General, DisplayMode::Card, "general.png"),
         ];
         shots_of(&dir, intel_center_level, ui, prefix, &all).unwrap();
@@ -1419,7 +1485,7 @@ mod tests {
         let dir = TempDir::new("tabs");
         let mut app = app(dir.path());
         let ctx = egui::Context::default();
-        for tab in [Tab::Scan, Tab::Display, Tab::Look, Tab::Content, Tab::Ammo, Tab::General] {
+        for tab in [Tab::Scan, Tab::Display, Tab::Look, Tab::Content, Tab::Ammo, Tab::Tracker, Tab::General] {
             app.tab = tab;
             for display in [DisplayMode::Card, DisplayMode::Panel] {
                 app.edit.overlay.display = display;

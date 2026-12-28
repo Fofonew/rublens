@@ -2,6 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use ts_core::needs::{HideoutLevel, Quest};
 use ts_core::{FleaMarket, GameMode, Item, Locale, Trader};
 
 /// Format version of the cache / snapshot files. Increment it on each
@@ -24,17 +25,26 @@ pub enum ResourceKey {
     TraderNames(GameMode, Locale),
     /// Translations of quest names.
     QuestNames(GameMode, Locale),
+    /// Quests: wiki page and items they need.
+    Quests(GameMode),
+    /// Hideout levels: items they need.
+    Hideout(GameMode),
+    /// Translations of the hideout stations.
+    StationNames(GameMode, Locale),
 }
 
 impl ResourceKey {
-    /// The 5 resources needed for a mode and a language.
-    pub fn set_for(mode: GameMode, locale: Locale) -> [ResourceKey; 5] {
+    /// The 8 resources needed for a mode and a language.
+    pub fn set_for(mode: GameMode, locale: Locale) -> [ResourceKey; 8] {
         [
             ResourceKey::Items(mode),
             ResourceKey::Traders(mode),
             ResourceKey::ItemNames(mode, locale),
             ResourceKey::TraderNames(mode, locale),
             ResourceKey::QuestNames(mode, locale),
+            ResourceKey::Quests(mode),
+            ResourceKey::Hideout(mode),
+            ResourceKey::StationNames(mode, locale),
         ]
     }
 
@@ -46,6 +56,9 @@ impl ResourceKey {
             ResourceKey::ItemNames(m, l) => format!("{}/items_{}", m.api_path(), l.code()),
             ResourceKey::TraderNames(m, l) => format!("{}/traders_{}", m.api_path(), l.code()),
             ResourceKey::QuestNames(m, l) => format!("{}/tasks_{}", m.api_path(), l.code()),
+            ResourceKey::Quests(m) => format!("{}/tasks", m.api_path()),
+            ResourceKey::Hideout(m) => format!("{}/hideout", m.api_path()),
+            ResourceKey::StationNames(m, l) => format!("{}/hideout_{}", m.api_path(), l.code()),
         }
     }
 
@@ -91,9 +104,21 @@ pub struct TradersPayload {
     pub traders: Vec<Trader>,
 }
 
+/// The quests, without their names.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct QuestsPayload {
+    pub quests: Vec<Quest>,
+}
+
+/// The hideout levels, with the English names of the stations.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HideoutPayload {
+    pub levels: Vec<HideoutLevel>,
+}
+
 /// Filtered translations: only the useful keys are kept
-/// (`<id> Name`, `<id> ShortName`, `<id> Nickname`, and `<id> name` for the
-/// quests).
+/// (`<id> Name`, `<id> ShortName`, `<id> Nickname`, `<id> name` for the quests,
+/// and `hideout_area_<n>_name` for the hideout stations).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct NamesPayload {
     pub names: HashMap<String, String>,

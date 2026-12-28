@@ -12,11 +12,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use ts_core::progress::MAX_TRADER_LEVEL;
-use ts_core::{GameMode, Progress};
+use ts_core::{Counts, GameMode, Progress};
 
 /// Station of the Intelligence Center: its levels are the modules
 /// `<station>-1` to `<station>-3`.
 const INTEL_CENTER: &str = "5d484fdf654e7600691aadf8";
+/// What is kept of an answer. Increment it when more is: an unchanged answer
+/// would otherwise never fill the new fields.
+const STATE_FORMAT: u32 = 2;
 /// Longest wait after failures.
 const MAX_BACKOFF: Duration = Duration::from_secs(3600);
 
@@ -43,6 +46,7 @@ pub struct TrackerState {
     etag: Option<String>,
     /// Fingerprint of the token used: the progress of another token is dropped.
     token: u64,
+    format: u32,
 }
 
 impl TrackerState {
@@ -57,7 +61,8 @@ impl TrackerState {
             .ok()
             .and_then(|b| serde_json::from_slice::<TrackerState>(&b).ok())
             .filter(|s| s.token == token)
-            .unwrap_or(TrackerState { token, ..TrackerState::default() })
+            .map(|s| TrackerState { etag: s.etag.filter(|_| s.format == STATE_FORMAT), format: STATE_FORMAT, ..s })
+            .unwrap_or(TrackerState { token, format: STATE_FORMAT, ..TrackerState::default() })
     }
 
     /// Was it read with this token?
@@ -78,7 +83,7 @@ impl TrackerState {
     fn update(&mut self, answer: Answer, now: i64) {
         self.error = match answer {
             Answer::Progress(progress, etag) => {
-                self.progress = Some(progress);
+                self.progress = Some(*progress);
                 self.etag = etag;
                 self.read_at = Some(now);
                 None
@@ -99,7 +104,7 @@ fn fingerprint(token: &str) -> u64 {
 
 #[derive(Debug, PartialEq)]
 enum Answer {
-    Progress(Progress, Option<String>),
+    Progress(Box<Progress>, Option<String>),
     NotModified,
     Failed(TrackerError),
 }
@@ -231,7 +236,7 @@ fn fetch(config: &TrackerConfig, token: &str, etag: Option<&str>) -> Answer {
             let etag = resp.headers().get("etag").and_then(|v| v.to_str().ok()).map(str::to_owned);
             let body = resp.into_body().into_with_config().limit(16 * 1024 * 1024).reader();
             match serde_json::from_reader::<_, RawAnswer>(body) {
-                Ok(raw) => Answer::Progress(raw.data.into_progress(), etag),
+                Ok(raw) => Answer::Progress(Box::new(raw.data.into_progress()), etag),
                 Err(e) => {
                     tracing::warn!("TarkovTracker: unexpected answer: {e}");
                     Answer::Failed(TrackerError::Unavailable)
@@ -262,6 +267,12 @@ struct RawProgress {
     hideout_modules_progress: Vec<RawDone>,
     #[serde(default)]
     traders_progress: Vec<RawTrader>,
+    #[serde(default)]
+    task_objectives_progress: Vec<RawDone>,
+    #[serde(default)]
+    hideout_parts_progress: Vec<RawDone>,
+    #[serde(default)]
+    pmc_faction: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -272,6 +283,12 @@ struct RawDone {
     /// A failed quest may be marked complete too: it unlocks nothing.
     #[serde(default)]
     failed: bool,
+    /// Closed by another choice.
+    #[serde(default)]
+    invalid: bool,
+    /// Items so far, when it takes several.
+    #[serde(default)]
+    count: Option<f64>,
 }
 
 #[derive(Deserialize)]
@@ -292,7 +309,21 @@ impl RawProgress {
         let intel_center_level = (!modules.is_empty()).then(|| modules.iter().filter_map(level).max().unwrap_or(0).min(3));
         let traders: BTreeMap<_, _> =
             self.traders_progress.into_iter().filter_map(|t| Some((t.id, (t.level? as u8).clamp(1, MAX_TRADER_LEVEL)))).collect();
-        Progress { traders, quests: done(self.tasks_progress), intel_center_level }
+        let counts = |v: Vec<RawDone>| {
+            let counts = v.iter().filter(|d| !d.complete).filter_map(|d| Some((d.id.clone(), d.count? as u32))).collect();
+            Counts { counts, done: v.into_iter().filter(|d| d.complete || d.invalid).map(|d| d.id).collect() }
+        };
+        let closed_quests = self.tasks_progress.iter().filter(|d| d.failed || d.invalid).map(|d| d.id.clone()).collect();
+        Progress {
+            traders,
+            quests: done(self.tasks_progress),
+            intel_center_level,
+            closed_quests,
+            objectives: counts(self.task_objectives_progress),
+            modules,
+            parts: counts(self.hideout_parts_progress),
+            faction: self.pmc_faction,
+        }
     }
 }
 
@@ -321,7 +352,8 @@ mod tests {
             r#"{"success": true, "data": {
                 "tasksProgress": [{"id": "q1", "complete": true}, {"id": "q2", "complete": false, "active": true},
                                   {"id": "q3", "complete": true, "failed": true}],
-                "taskObjectivesProgress": [], "hideoutPartsProgress": [],
+                "taskObjectivesProgress": [{"id": "o1", "complete": true, "count": 3}, {"id": "o2", "complete": false, "count": 2}],
+                "hideoutPartsProgress": [{"id": "p1", "complete": false, "count": 4}, {"id": "p2", "complete": true}],
                 "hideoutModulesProgress": [{"id": "5d484fdf654e7600691aadf8-1", "complete": true},
                     {"id": "5d484fdf654e7600691aadf8-2", "complete": true}, {"id": "5d484fdf654e7600691aadf8-3", "complete": false}],
                 "tradersProgress": [{"id": "54cb", "level": 2, "reputation": 0.35}, {"id": "odd", "level": 9.0, "reputation": 1}, {"id": "null", "level": null}],
@@ -330,6 +362,9 @@ mod tests {
         assert_eq!(p.quests, ["q1".to_owned()].into());
         assert_eq!(p.traders, [("54cb".to_owned(), 2), ("odd".to_owned(), 4)].into());
         assert_eq!(p.intel_center_level, Some(2));
+        assert_eq!((p.closed_quests, p.faction), (["q3".to_owned()].into(), Some("USEC".into())));
+        assert_eq!((p.objectives.left("o1", 3), p.objectives.left("o2", 5), p.objectives.left("o3", 1)), (0, 3, 1));
+        assert_eq!((p.parts.left("p1", 5), p.parts.left("p2", 5), p.modules.len()), (1, 0, 2));
         // Hideout filled in without the Intelligence Center, or not at all.
         assert_eq!(parse(r#"{"data": {"hideoutModulesProgress": [{"id": "x-1", "complete": true}]}}"#).intel_center_level, Some(0));
         assert_eq!(parse(r#"{"data": {}}"#), Progress::default());
@@ -341,7 +376,7 @@ mod tests {
         let mode = GameMode::Regular;
         let progress = Progress { intel_center_level: Some(1), ..Progress::default() };
         let mut s = TrackerState::load(&dir, mode, Some("PVP_a"));
-        s.update(Answer::Progress(progress.clone(), Some("e".into())), 10);
+        s.update(Answer::Progress(Box::new(progress.clone()), Some("e".into())), 10);
         s.update(Answer::Failed(TrackerError::Unavailable), 20);
         s.save(&dir, mode).unwrap();
         let stored = std::fs::read_to_string(TrackerState::path(&dir, mode)).unwrap();
@@ -351,6 +386,11 @@ mod tests {
         assert_eq!(TrackerState::load(&dir, mode, Some("PVP_b")).progress, None);
         assert_eq!(TrackerState::load(&dir, mode, None).progress, None);
         assert_eq!(TrackerState::load(&dir, GameMode::Pve, Some("PVP_a")).progress, None);
+        // Stored by an older version: asked for in full again.
+        assert!(back.etag.is_some());
+        std::fs::write(TrackerState::path(&dir, mode), stored.replace("\"format\":2", "\"format\":1")).unwrap();
+        let old = TrackerState::load(&dir, mode, Some("PVP_a"));
+        assert_eq!((old.progress, old.etag), (Some(progress), None));
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -364,6 +404,42 @@ mod tests {
         assert_eq!(fetch(&config, "PVP_not_a_real_token", None), Answer::Failed(TrackerError::Token));
         let nowhere = TrackerConfig { base_url: "https://localhost:9".into(), ..config };
         assert_eq!(fetch(&nowhere, "PVP_x", None), Answer::Failed(TrackerError::Unavailable));
+    }
+
+    /// Real call: `RUBLENS_TRACKER_TOKEN=<token> cargo test -p ts-data
+    /// real_progress -- --ignored --nocapture`. Prints what is left, by item.
+    #[test]
+    #[ignore = "network, needs a token"]
+    fn real_progress() {
+        use ts_core::needs::{NeedMode, total};
+        let token = std::env::var("RUBLENS_TRACKER_TOKEN").expect("RUBLENS_TRACKER_TOKEN");
+        let mode = if token.starts_with("SZN_") { GameMode::Season } else { GameMode::Regular };
+        let secs = Duration::from_secs;
+        let config =
+            TrackerConfig { mode, token: None, base_url: "https://api.tarkovtracker.org".into(), interval: secs(300), timeout: secs(15) };
+        let Answer::Progress(progress, ..) = fetch(&config, &token, None) else { panic!("no progress") };
+        println!(
+            "{mode:?}: {} quests done, {} closed, {} objectives, {} hideout levels, {} parts",
+            progress.quests.len(),
+            progress.closed_quests.len(),
+            progress.objectives.done.len(),
+            progress.modules.len(),
+            progress.parts.done.len()
+        );
+        let dir = std::env::temp_dir().join(format!("rublens-real-progress-{}", std::process::id()));
+        let source = std::sync::Arc::new(crate::HttpSource::new("https://localhost:9", secs(1), "test"));
+        let catalog = crate::Loader::new(source, crate::DiskCache::new(dir)).load_local(mode, ts_core::Locale::En).expect("snapshot");
+        for name in ["Spark plug", "Bolts", "Salewa first aid kit", "Dorm room 206 key", "Gas analyzer", "CPU fan"] {
+            let Some(item) = catalog.items().iter().find(|i| i.name == name) else { continue };
+            let count = |m| {
+                let p = Some(&*progress);
+                (
+                    total(&catalog.needs().for_hideout(&item.id, m, p)),
+                    total(&catalog.needs().for_quests(&item.id, m, p, &Default::default())),
+                )
+            };
+            println!("{name}: hideout, quests: all {:?}, left {:?}", count(NeedMode::Always), count(NeedMode::Tracker));
+        }
     }
 
     #[test]

@@ -5,10 +5,10 @@ use crate::labels::Labels;
 use ts_config::{AmmoCardSettings, Band, OverlayFields};
 use ts_core::format::{compact, group_thousands, money, rub};
 use ts_core::{
-    AdviceReason, AmmoAdvice, AmmoVerdict, BestSale, Catalog, DataOrigin, GameMode, Item, Locale, Neighbor, PriceSummary, SellRules,
+    AdviceReason, AmmoAdvice, AmmoVerdict, BestSale, Catalog, DataOrigin, GameMode, Item, Locale, Neighbor, PriceSummary, SellRules, Want,
 };
 use ts_data::DataStatus;
-use ts_overlay::{Accent, Card, Mark, Row, Tag, TagKind, Tone};
+use ts_overlay::{Accent, Card, Icon, Mark, Row, Tag, TagKind, Tone};
 use ts_platform::Rect;
 use ts_scan::{Confidence, Identification};
 
@@ -24,8 +24,52 @@ pub struct PriceInput<'a> {
     /// is known, and the card says so.
     pub ammo: Option<AmmoAdvice<'a>>,
     pub ammo_card: &'a AmmoCardSettings,
+    /// What the item is still needed for.
+    pub wanted: &'a Wanted,
     pub labels: &'a Labels,
     pub now: i64,
+}
+
+/// Hideout levels and quests that want an item.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Wanted {
+    pub hideout: Vec<Want>,
+    pub quests: Vec<Want>,
+}
+
+impl Wanted {
+    pub fn icons(&self) -> Vec<Icon> {
+        [(Icon::Hideout, &self.hideout), (Icon::Quest, &self.quests)].into_iter().filter(|(_, w)| !w.is_empty()).map(|(i, _)| i).collect()
+    }
+}
+
+/// Longest list of quests or levels on a card, in characters.
+const MAX_NAMES: usize = 44;
+
+/// "⌂ Hideout  ×6  Medstation 2, Lavatory 3 +1".
+fn wanted_row(icon: Icon, label: &str, wants: &[Want], l: &Labels) -> Option<Row> {
+    let first = wants.first()?;
+    let mut names = first.name.clone();
+    let mut told = 1;
+    for w in &wants[1..] {
+        if names.chars().count() + 2 + w.name.chars().count() > MAX_NAMES {
+            break;
+        }
+        names.push_str(", ");
+        names.push_str(&w.name);
+        told += 1;
+    }
+    if told < wants.len() {
+        names.push_str(&format!(" +{}", wants.len() - told));
+    }
+    let total = ts_core::needs::total(wants);
+    match wants.iter().map(|w| w.in_raid).sum::<u32>() {
+        0 => {}
+        n if n == total => names.push_str(&format!(" · {}", l.need_in_raid)),
+        n => names.push_str(&format!(" · {}", l.need_some_in_raid.replace("{n}", &n.to_string()))),
+    }
+    let value = if total == 0 { l.need_key.to_owned() } else { format!("×{}", group_thousands(u64::from(total))) };
+    Some(Row { accent: Accent::Normal, ..Row::new(label, value) }.detail(names).icon(icon))
 }
 
 /// Price card of an identified item.
@@ -46,6 +90,8 @@ pub fn price_card(p: &PriceInput) -> Card {
             rows.extend(locked_row(a, l));
         }
     }
+    rows.extend(wanted_row(Icon::Hideout, l.need_hideout, &p.wanted.hideout, l));
+    rows.extend(wanted_row(Icon::Quest, l.need_quests, &p.wanted.quests, l));
     // A doubt on the round marks nothing: the same short name exists in several
     // calibers. A doubt on the size of a pack does not matter here.
     let banner = ammo.filter(|_| p.ident.sure_round(p.catalog)).and_then(|a| {
@@ -232,7 +278,7 @@ const TWIN_SPREAD: f64 = 1.25;
 /// Label of an item of the stash: where to sell it, and the price there.
 /// `twins`: other items it may be. With about the same price, the label shows
 /// it as uncertain; otherwise only the tooltip can tell, and the label says so.
-pub fn price_tag(cell: Rect, s: &PriceSummary, twins: &[PriceSummary], mark: Option<Mark>, l: &Labels) -> Tag {
+pub fn price_tag(cell: Rect, s: &PriceSummary, twins: &[PriceSummary], mark: Option<Mark>, icons: Vec<Icon>, l: &Labels) -> Tag {
     let (kind, mut place, value) = sale(s, l);
     if let Some(m) = mark {
         place = if m == Mark::Rare { l.stash_keep_rare } else { l.stash_keep_best }.to_owned();
@@ -244,13 +290,14 @@ pub fn price_tag(cell: Rect, s: &PriceSummary, twins: &[PriceSummary], mark: Opt
             place: if mark.is_some() { place } else { l.stash_hover.to_owned() },
             price: "?".to_owned(),
             mark,
+            icons,
         };
     }
     let mut price = value.map_or_else(|| "–".to_owned(), |v| compact(v, if l.decimal_comma { ',' } else { '.' }));
     if !twins.is_empty() {
         price.push_str(" ?");
     }
-    Tag { cell, kind, place, price, mark }
+    Tag { cell, kind, place, price, mark, icons }
 }
 
 /// Where an item sells best, and its price there.
@@ -457,6 +504,7 @@ pub fn sample_card(fields: OverlayFields, rules: &SellRules, labels: &Labels, mo
         rules,
         ammo: None,
         ammo_card: &AmmoCardSettings::default(),
+        wanted: &Wanted::default(),
         labels,
         now: 1_000 + 180,
     })
@@ -537,7 +585,7 @@ mod tests {
         let fr = for_locale(Locale::Fr);
         let label = |i: usize, twins: &[usize]| {
             let twins: Vec<_> = twins.iter().map(|&t| price(t)).collect();
-            let t = price_tag(Rect::new(0, 0, 84, 84), &price(i), &twins, None, fr);
+            let t = price_tag(Rect::new(0, 0, 84, 84), &price(i), &twins, None, Vec::new(), fr);
             (t.kind, t.place, t.price)
         };
         assert_eq!(label(0, &[]), (TagKind::Flea, "Flea".into(), "21,5k".into()));
@@ -577,6 +625,7 @@ mod tests {
                 rules: &SellRules::default(),
                 ammo: Some(AmmoAdvice { verdict, stats: &rare, best, locked: None, better: None, worse }),
                 ammo_card,
+                wanted: &Wanted::default(),
                 labels: for_locale(Locale::Fr),
                 now: 1_000,
             })
@@ -594,6 +643,7 @@ mod tests {
                 rules: &SellRules::default(),
                 ammo: None,
                 ammo_card: &AmmoCardSettings::default(),
+                wanted: &Wanted::default(),
                 labels: for_locale(Locale::Fr),
                 now: 1_000,
             })
@@ -656,6 +706,7 @@ mod tests {
             rules: &SellRules::default(),
             ammo: None,
             ammo_card: &AmmoCardSettings::default(),
+            wanted: &Wanted::default(),
             labels: for_locale(Locale::Fr),
             now: 1_000 + 360,
         });
@@ -672,6 +723,7 @@ mod tests {
                 rules: &SellRules::default(),
                 ammo: None,
                 ammo_card: &AmmoCardSettings::default(),
+                wanted: &Wanted::default(),
                 labels,
                 now: 1_000 + 360,
             })
@@ -714,6 +766,7 @@ mod tests {
             rules: &SellRules::default(),
             ammo: None,
             ammo_card: &AmmoCardSettings::default(),
+            wanted: &Wanted::default(),
             labels: for_locale(Locale::En),
             now: 1_000,
         });
@@ -739,6 +792,7 @@ mod tests {
             rules: &SellRules::default(),
             ammo: None,
             ammo_card: &AmmoCardSettings::default(),
+            wanted: &Wanted::default(),
             labels: for_locale(Locale::Fr),
             now: 1_000,
         });
@@ -766,6 +820,7 @@ mod tests {
             rules: &rules,
             ammo: None,
             ammo_card: &AmmoCardSettings::default(),
+            wanted: &Wanted::default(),
             labels: for_locale(Locale::Fr),
             now: 1_000,
         });
@@ -788,6 +843,7 @@ mod tests {
             rules: &rules,
             ammo: None,
             ammo_card: &AmmoCardSettings::default(),
+            wanted: &Wanted::default(),
             labels: for_locale(Locale::Fr),
             now: 1_000,
         });
@@ -835,6 +891,7 @@ mod tests {
                     rules: &SellRules::default(),
                     ammo: None,
                     ammo_card: &AmmoCardSettings::default(),
+                    wanted: &Wanted::default(),
                     labels: l,
                     now: 1_000 + 360,
                 })
@@ -884,5 +941,15 @@ mod tests {
             save(&ready(Some(&l.ocr_missing("fr-FR", "English"))), &settings, &format!("{code}-ready-warning"));
             save(&Card::message(l.pair(l.mode, l.game_mode(GameMode::Season)), None, Tone::Normal), &settings, &format!("{code}-toast"));
         }
+    }
+
+    #[test]
+    fn found_in_raid_is_said_only_for_those_that_must_be() {
+        let want = |left, in_raid| Want { name: "Q".into(), left, in_raid, key: false };
+        let l = crate::labels::for_locale(ts_core::Locale::En);
+        let detail = |wants: &[Want]| format!("{:?}", wanted_row(Icon::Quest, "Quests", wants, l).unwrap());
+        assert!(!detail(&[want(4, 0)]).contains("in raid"));
+        assert!(detail(&[want(4, 4)]).contains("Q · found in raid"));
+        assert!(detail(&[want(2, 0), want(2, 2)]).contains("Q, Q · 2 found in raid"));
     }
 }

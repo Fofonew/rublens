@@ -3,7 +3,7 @@
 use crate::region::{RelRect, ScanContext, ScanGeometry};
 use std::time::{Duration, Instant};
 use ts_capture::{CaptureError, Frame, ScreenCapturer};
-use ts_ocr::{OcrError, Prepare, TextRecognizer, clean_text, prepare};
+use ts_ocr::{OcrError, OcrLine, Prepare, TextRecognizer, clean_text, prepare};
 use ts_platform::{Point, Rect};
 use ts_vision::{InspectWindow, UiTheme, find_inspect_windows, find_item_cell, find_item_cells, find_tooltip};
 
@@ -278,6 +278,13 @@ impl<R: TextRecognizer> Scanner<R> {
             return Err(ScanError::Unreadable);
         }
         Ok((out.text(), lines))
+    }
+
+    /// Lines of a region, in pixels from its corner of the prepared
+    /// image (`opts` without padding).
+    pub(crate) fn recognize_area(&mut self, frame: &Frame, rect: Rect, opts: Prepare) -> Result<Vec<OcrLine>, ScanError> {
+        let image = prepare(frame, rect, opts).ok_or(ScanError::OutOfBounds)?;
+        Ok(self.ocr.recognize(&image)?.lines)
     }
 
     /// Last try on a very short name: the engine reads it several times on one

@@ -67,11 +67,26 @@ In the offer window or the flea list, point at a price and press Ctrl+C. Rublens
 - If the price cannot be read for certain, nothing is copied and no card shows.
 - Rublens types and clicks nothing in the game. Ctrl+C keeps working as usual elsewhere.
 
-### Wiki page of an item
+### Items to keep for the hideout and the quests
+
+The card tells what an item is still needed for: a house for the hideout, an exclamation mark for the quests. Each line gives the number of items, then the hideout levels or the quests, and says when they must be found in raid. A key that opens a door for a quest is marked too.
+
+The same icons show next to the prices on the items (F6).
+
+With a [TarkovTracker](https://tarkovtracker.org/settings#api) token, the quests done, the hideout levels built and the items already handed over are left out. The Tracking tab of the settings has the token, and a choice for the hideout and for the quests:
+
+- **What is left (tracker)**: follows your progress. Until it is read, everything shows.
+- **Everything**: what the whole game asks for, whatever your progress.
+- **Not shown**.
+
+Money, optional objectives and objectives that accept many different items are left out.
+
+### Wiki page of an item or a quest
 
 Point at an item and press F7: its page on the [Escape from Tarkov Wiki](https://escapefromtarkov.fandom.com) opens in your browser. For a key, the page tells which door it opens and where. It works in the stash, in a container, on a tooltip and on an inspect window.
 
 - An item without a known page opens a search for its name.
+- On a quest, F7 opens the page of the quest. It works in the Tasks tab of your character and in the Tasks tab of a trader, on the list and on the open quest. A quest missing from the data opens a search for its name.
 - When several items share a name, Rublens asks you to wait for the tooltip rather than open the wrong page.
 
 ### Rounds worth keeping
@@ -90,10 +105,10 @@ The Ammo tab of the settings chooses what shows: each band and its text, the pen
 
 The gold and green marks also fill the labels of the prices on the items (F6).
 
-What you can buy depends on your trader levels and quests. Set them in the Ammo tab of the settings, in one of two ways:
+What you can buy depends on your trader levels and quests. Set them in the settings, in one of two ways:
 
-- With a [TarkovTracker](https://tarkovtracker.org/settings#api) token (read access is enough, one for each mode you play: PvP, PvE, PvP Seasonal). Your Intelligence Center level is then read too. Rublens reads it all again in the background, every 5 minutes by default.
-- By hand. A value set by hand always wins, so you can correct a tracker that is not up to date.
+- In the Tracking tab, with a [TarkovTracker](https://tarkovtracker.org/settings#api) token (read access is enough, one for each mode you play: PvP, PvE, PvP Seasonal). Your Intelligence Center level is then read too. Rublens reads it all again in the background, every 5 minutes by default.
+- By hand, in the Ammo tab. A value set by hand always wins, so you can correct a tracker that is not up to date.
 
 Rounds are compared by penetration, then damage. Barters, crafts and flea market packs do not count as sold by your traders. The token stays on your computer, in `config.toml`, and is only sent to TarkovTracker.
 
@@ -165,7 +180,7 @@ Requirements: Windows 10 (version 2004 or later) or Windows 11, 64-bit. Text rec
 | Open or close the ammo chart | F5 |
 | Show or hide the prices on the items | F6 |
 | Copy a price just below the pointed one | Ctrl+C |
-| Open the wiki page of the item | F7 |
+| Open the wiki page of the item or the quest | F7 |
 | Open the settings | double-click on the ₽ icon, or start Rublens again |
 
 Shortcuts only work while the game is in the foreground. A right click on the ₽ icon gives the mode, the automatic scan, the panel, the ammo chart, the settings, the price refresh and the logs.

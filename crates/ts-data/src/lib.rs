@@ -12,8 +12,8 @@
 //! | `GetItems()` copies everything on each call | shared immutable catalogue (`Arc`), published in one step (`ArcSwap`) |
 //!
 //! Layout:
-//! - [`resource`]: the 5 resources (items, traders, and the translations of the items,
-//!   traders and quests);
+//! - [`resource`]: the 8 resources (items, traders, quests, hideout, and their
+//!   translations);
 //! - [`source`]: HTTP fetching ([`RemoteSource`] trait, fake server in tests);
 //! - [`cache`] / [`snapshot`]: local storage, same format;
 //! - [`loader`]: builds a [`ts_core::Catalog`] from the resources;

@@ -8,6 +8,7 @@
 use crate::locale::Locale;
 use crate::matcher::{Match, NameField, NameIndex, SearchOptions};
 use crate::model::{FleaMarket, GameMode, Item, Trader};
+use crate::needs::Needs;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
@@ -37,6 +38,7 @@ pub struct Catalog {
     item_by_id: HashMap<String, usize>,
     trader_by_id: HashMap<String, usize>,
     names: NameIndex,
+    needs: Needs,
 }
 
 impl std::fmt::Debug for Catalog {
@@ -73,7 +75,17 @@ impl Catalog {
                 .enumerate()
                 .flat_map(|(i, it)| [(i, NameField::Name, it.name.as_str()), (i, NameField::ShortName, it.short_name.as_str())]),
         );
-        Catalog { mode, locale, origin, fetched_at, items, traders, flea, item_by_id, trader_by_id, names }
+        Catalog { mode, locale, origin, fetched_at, items, traders, flea, item_by_id, trader_by_id, names, needs: Needs::default() }
+    }
+
+    /// Adds the quests and the hideout levels.
+    pub fn with_needs(mut self, needs: Needs) -> Self {
+        self.needs = needs;
+        self
+    }
+
+    pub fn needs(&self) -> &Needs {
+        &self.needs
     }
 
     pub fn empty(mode: GameMode, locale: Locale) -> Self {
