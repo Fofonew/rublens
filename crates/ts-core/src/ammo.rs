@@ -229,6 +229,7 @@ mod tests {
             wiki_page: None,
             ammo,
             pack_of: pack_of.map(Into::into),
+            default_preset: None,
         };
         let round = |id: &str, pen: u32, offer: Option<(u8, Option<&str>)>| {
             let offers = offer
@@ -249,7 +250,8 @@ mod tests {
             item("salewa", None, None),
             other,
         ];
-        let trader = crate::Trader { id: "p".into(), name: "Prapor".into(), normalized_name: "prapor".into(), image_link: None };
+        let trader =
+            crate::Trader { id: "p".into(), name: "Prapor".into(), normalized_name: "prapor".into(), image_link: None, pay_rates: vec![] };
         Catalog::new(
             crate::GameMode::Regular,
             crate::Locale::En,

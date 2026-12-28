@@ -358,7 +358,7 @@ fn price(ctx: &Ctx, query: &str) -> Result<()> {
         bail!("no item matches \"{query}\"");
     };
     let item = cat.item(m.item_index).unwrap();
-    let s = summarize(item, &cat, &ctx.settings.sell_rules());
+    let s = summarize(item, &cat, &ctx.settings.sell_rules(), None);
     print_summary(&cat, item, &s, m.score);
     Ok(())
 }

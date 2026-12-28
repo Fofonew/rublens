@@ -40,6 +40,8 @@ The first row of the card says where to sell. The flea fee is deducted, with the
 
 - The flea is advised when it pays at least 10 % more than the best trader, fee deducted. The threshold can be changed, as well as a minimum gain in roubles.
 - Otherwise the card advises the trader and shows the gap.
+- Traders pay more at each loyalty level. The Tracking tab of the settings takes them from TarkovTracker, or from you.
+- The price of a weapon at a trader, marked ≈, is the one with its standard parts. Other parts change it, and so does wear.
 - The fee takes the Intelligence Center level and the Hideout management skill into account.
 
 The advice stays off until you set your Intelligence Center level, since the fee depends on it. A banner at the top of the settings leads to that setting.
@@ -113,7 +115,7 @@ The gold and green marks also fill the labels of the prices on the items (F6).
 What you can buy depends on your trader levels and quests. Set them in the settings, in one of two ways:
 
 - In the Tracking tab, with a [TarkovTracker](https://tarkovtracker.org/settings#api) token (read access is enough, one for each mode you play: PvP, PvE, PvP Seasonal). Your Intelligence Center level is then read too. Rublens reads it all again in the background, every 5 minutes by default.
-- By hand, in the Ammo tab. A value set by hand always wins, so you can correct a tracker that is not up to date.
+- By hand: the trader levels in the Tracking tab, the quests in the Ammo tab. A value set by hand always wins, so you can correct a tracker that is not up to date.
 
 Rounds are compared by penetration, then damage. Barters, crafts and flea market packs do not count as sold by your traders. The token stays on your computer, in `config.toml`, and is only sent to TarkovTracker.
 

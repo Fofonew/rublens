@@ -1092,8 +1092,8 @@ impl App {
         let catalog = self.catalogs.catalog();
         let item = catalog.item(ident.item_index)?;
         let rules = self.settings.sell_rules();
-        let summary = summarize(item, &catalog, &rules);
         let buyer = buyer(&self.settings, &catalog, self.progress.as_ref());
+        let summary = summarize(item, &catalog, &rules, buyer.as_ref());
         let card = cards::price_card(&PriceInput {
             item,
             summary: &summary,
@@ -1989,7 +1989,7 @@ fn stash_tags(
 ) -> Vec<ts_overlay::Tag> {
     let rules = s.sell_rules();
     let icons = |i: usize| catalog.item(i).map(|it| wanted(&it.id, catalog, s, progress).icons()).unwrap_or_default();
-    let price = |i: usize| catalog.item(i).map(|it| summarize(it, catalog, &rules));
+    let price = |i: usize| catalog.item(i).map(|it| summarize(it, catalog, &rules, buyer));
     let ammo = &s.overlay.ammo;
     let marked = s.overlay.fields.ammo_keep && ammo.labels;
     let judged = |i: usize| -> Option<AmmoVerdict> { Some(verdict(catalog.item(i)?, catalog, buyer)?.verdict) };
@@ -2153,7 +2153,8 @@ pub fn preview(paths: &AppPaths, query: &str, out: &Path) -> Result<()> {
     let ident = identify(&catalog, query, false, &MatchPolicy::default()).with_context(|| format!("no item looks like \"{query}\""))?;
     let item = catalog.item(ident.item_index).context("item not found")?;
     let rules = settings.sell_rules();
-    let summary = summarize(item, &catalog, &rules);
+    let buyer = buyer(&settings, &catalog, progress.as_ref());
+    let summary = summarize(item, &catalog, &rules, buyer.as_ref());
     let card = cards::price_card(&PriceInput {
         item,
         summary: &summary,
@@ -2161,7 +2162,7 @@ pub fn preview(paths: &AppPaths, query: &str, out: &Path) -> Result<()> {
         catalog: &catalog,
         fields: settings.effective_fields(),
         rules: &rules,
-        ammo: verdict(item, &catalog, buyer(&settings, &catalog, progress.as_ref()).as_ref()),
+        ammo: verdict(item, &catalog, buyer.as_ref()),
         ammo_card: &settings.overlay.ammo,
         wanted: &wanted(&item.id, &catalog, &settings, progress.as_ref()),
         labels,
@@ -2213,7 +2214,7 @@ fn item_card(ident: &Identification, catalog: &Catalog, settings: &Settings, lab
     let buyer = buyer(settings, catalog, None);
     Ok(cards::price_card(&PriceInput {
         item,
-        summary: &summarize(item, catalog, &rules),
+        summary: &summarize(item, catalog, &rules, buyer.as_ref()),
         ident,
         catalog,
         fields: settings.effective_fields(),

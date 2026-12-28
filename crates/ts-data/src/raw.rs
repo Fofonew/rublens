@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use std::fmt;
 use std::marker::PhantomData;
 use ts_core::needs::{HideoutLevel, LevelNeed, Quest, QuestNeed};
-use ts_core::{AmmoOffer, AmmoStats, FleaMarket, Item, ItemFlags, Trader, TraderOffer};
+use ts_core::{AmmoOffer, AmmoStats, FleaMarket, Item, ItemFlags, PayRate, Trader, TraderOffer};
 
 // ---------- Items ----------
 
@@ -68,8 +68,8 @@ struct RawItem {
     background_color: Option<String>,
     #[serde(default)]
     wiki_link: Option<String>,
-    #[serde(default, rename = "properties", deserialize_with = "ammo_properties")]
-    ammo: Option<AmmoStats>,
+    #[serde(default, deserialize_with = "properties")]
+    properties: Properties,
     #[serde(default)]
     buy_from_trader: Option<Vec<RawSale>>,
     #[serde(default)]
@@ -104,7 +104,7 @@ struct RawContent {
 }
 
 /// `properties` of a round. The other item kinds have other fields under the
-/// same name: see [`ammo_properties`].
+/// same name: see [`properties`].
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct RawAmmo {
@@ -145,15 +145,21 @@ impl RawAmmo {
     }
 }
 
-/// Reads the `properties` of ammunition and drops those of other items. An
-/// unexpected format only loses the statistics of that round, never the
-/// prices.
-fn ammo_properties<'de, D: Deserializer<'de>>(d: D) -> Result<Option<AmmoStats>, D::Error> {
+/// What is kept of the `properties`, which depend on the kind of item.
+#[derive(Default)]
+struct Properties {
+    ammo: Option<AmmoStats>,
+    default_preset: Option<String>,
+}
+
+/// Reads the `properties` of ammunition and weapons, and drops those of other
+/// items. An unexpected format only loses them, never the prices.
+fn properties<'de, D: Deserializer<'de>>(d: D) -> Result<Properties, D::Error> {
     let value = serde_json::Value::deserialize(d)?;
-    if value.get("propertiesType").and_then(|t| t.as_str()) != Some("ItemPropertiesAmmo") {
-        return Ok(None);
-    }
-    Ok(serde_json::from_value::<RawAmmo>(value).ok().and_then(RawAmmo::into_stats))
+    let default_preset = value.get("defaultPreset").and_then(|p| p.as_str()).map(str::to_owned);
+    let is_ammo = value.get("propertiesType").and_then(|t| t.as_str()) == Some("ItemPropertiesAmmo");
+    let ammo = if is_ammo { serde_json::from_value::<RawAmmo>(value).ok().and_then(RawAmmo::into_stats) } else { None };
+    Ok(Properties { ammo, default_preset })
 }
 
 #[derive(Deserialize)]
@@ -208,7 +214,7 @@ impl RawItem {
         let nonzero = |v: Option<u64>| v.filter(|&p| p > 0);
         let flags = ItemFlags::from_api_types(self.types.iter().map(String::as_str));
         let sales = self.buy_from_trader.unwrap_or_default();
-        let ammo = self.ammo.map(|a| AmmoStats { offers: sales.into_iter().map(RawSale::into_offer).collect(), ..a });
+        let ammo = self.properties.ammo.map(|a| AmmoStats { offers: sales.into_iter().map(RawSale::into_offer).collect(), ..a });
         let pack_of = match self.contains_items.unwrap_or_default().as_mut_slice() {
             [only] if flags.contains(ItemFlags::AMMO_BOX) => Some(std::mem::take(&mut only.item)),
             _ => None,
@@ -248,6 +254,7 @@ impl RawItem {
             wiki_page: self.wiki_link.as_deref().and_then(ts_core::wiki::page_of),
             ammo,
             pack_of,
+            default_preset: self.properties.default_preset,
             id: self.id,
         }
     }
@@ -268,6 +275,24 @@ struct RawTrader {
     normalized_name: Option<String>,
     #[serde(default)]
     image_link: Option<String>,
+    #[serde(default)]
+    levels: Vec<RawTraderLevel>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawTraderLevel {
+    #[serde(default, deserialize_with = "lenient_u64")]
+    level: Option<u64>,
+    #[serde(default)]
+    pay_rate: Option<f64>,
+}
+
+impl RawTraderLevel {
+    fn into_rate(self) -> Option<PayRate> {
+        let rate = self.pay_rate.filter(|r| (0.0..=1.0).contains(r))?;
+        Some(PayRate { level: u8::try_from(self.level?).ok()?, per_10k: (rate * 10_000.0).round() as u32 })
+    }
 }
 
 impl TradersFile {
@@ -281,6 +306,7 @@ impl TradersFile {
                     name: String::new(),
                     normalized_name: t.normalized_name.unwrap_or_default(),
                     image_link: t.image_link,
+                    pay_rates: t.levels.into_iter().filter_map(RawTraderLevel::into_rate).collect(),
                     id: t.id,
                 })
                 .collect(),
@@ -703,9 +729,10 @@ mod tests {
     #[test]
     fn parses_traders() {
         let json = r#"{"data": {"54cb": {"id": "54cb", "name": "54cb Nickname", "normalizedName": "prapor",
-            "imageLink": "https://assets.tarkov.dev/54cb.webp", "levels": [{"level": 1}]}}, "translations": []}"#;
+            "imageLink": "https://assets.tarkov.dev/54cb.webp", "levels": [{"level": 1}, {"level": 2, "payRate": 0.46}, {"level": 3, "payRate": 7}]}}, "translations": []}"#;
         let p = serde_json::from_str::<TradersFile>(json).unwrap().into_payload();
         assert_eq!(p.traders.len(), 1);
         assert_eq!(p.traders[0].normalized_name, "prapor");
+        assert_eq!(p.traders[0].pay_rates, [ts_core::PayRate { level: 2, per_10k: 4600 }]);
     }
 }

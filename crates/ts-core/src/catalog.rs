@@ -132,6 +132,11 @@ impl Catalog {
         self.item_by_id.get(id).map(|&i| &self.items[i])
     }
 
+    /// The item as players own it: a weapon comes with its standard parts.
+    pub fn as_owned<'a>(&'a self, item: &'a Item) -> &'a Item {
+        item.default_preset.as_deref().and_then(|id| self.item_by_id(id)).unwrap_or(item)
+    }
+
     pub fn trader_by_id(&self, id: &str) -> Option<&Trader> {
         self.trader_by_id.get(id).map(|&i| &self.traders[i])
     }
@@ -180,6 +185,7 @@ mod tests {
             wiki_page: None,
             ammo: None,
             pack_of: None,
+            default_preset: None,
         }
     }
 

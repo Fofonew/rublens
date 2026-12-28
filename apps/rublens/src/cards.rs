@@ -156,7 +156,8 @@ pub fn price_card(p: &PriceInput) -> Card {
     if p.fields.best_trader {
         match &s.best_trader {
             Some(t) => {
-                let mut row = Row::new(t.trader_name.clone(), money(t.price, &t.currency));
+                let price = money(t.price, &t.currency);
+                let mut row = Row::new(t.trader_name.clone(), if t.estimate { format!("≈ {price}") } else { price });
                 if s.best == BestSale::Trader {
                     row = row.accent(Accent::Best);
                 }
@@ -496,11 +497,18 @@ pub fn sample_card(fields: OverlayFields, rules: &SellRules, labels: &Labels, mo
         wiki_page: None,
         ammo: None,
         pack_of: None,
+        default_preset: None,
     };
-    let traders = vec![Trader { id: "t".into(), name: "Peacekeeper".into(), normalized_name: "peacekeeper".into(), image_link: None }];
+    let traders = vec![Trader {
+        id: "t".into(),
+        name: "Peacekeeper".into(),
+        normalized_name: "peacekeeper".into(),
+        image_link: None,
+        pay_rates: vec![],
+    }];
     let catalog = Catalog::new(mode, Locale::En, ts_core::DataOrigin::Network, 1_000, vec![item], traders, FleaMarket::default());
     let it = catalog.item(0).expect("sample item");
-    let summary = ts_core::pricing::summarize(it, &catalog, rules);
+    let summary = ts_core::pricing::summarize(it, &catalog, rules, None);
     let ident = Identification { item_index: 0, score: 1.0, confidence: Confidence::High, doubt: None, alternatives: vec![] };
     price_card(&PriceInput {
         item: it,
@@ -549,11 +557,18 @@ mod tests {
             wiki_page: None,
             ammo: None,
             pack_of: None,
+            default_preset: None,
         }
     }
 
     fn catalog(items: Vec<Item>) -> Catalog {
-        let traders = vec![Trader { id: "t".into(), name: "Therapist".into(), normalized_name: "therapist".into(), image_link: None }];
+        let traders = vec![Trader {
+            id: "t".into(),
+            name: "Therapist".into(),
+            normalized_name: "therapist".into(),
+            image_link: None,
+            pay_rates: vec![],
+        }];
         Catalog::new(GameMode::Regular, Locale::En, DataOrigin::Network, 1_000, items, traders, FleaMarket::default())
     }
 
@@ -588,7 +603,7 @@ mod tests {
         };
         let worthless = Item { last_low_price: None, avg24h_price: None, sell_to_trader: vec![], ..item() };
         let c = catalog(vec![item(), trader_only(46_900), trader_only(52_000), trader_only(90_000), worthless]);
-        let price = |i: usize| ts_core::pricing::summarize(c.item(i).unwrap(), &c, &rules);
+        let price = |i: usize| ts_core::pricing::summarize(c.item(i).unwrap(), &c, &rules, None);
         let fr = for_locale(Locale::Fr);
         let label = |i: usize, twins: &[usize]| {
             let twins: Vec<_> = twins.iter().map(|&t| price(t)).collect();
@@ -625,7 +640,7 @@ mod tests {
             let worse = best.map(|(item, stats)| Neighbor { item, stats, verdict: AmmoVerdict::BestOnSale });
             price_card(&PriceInput {
                 item: c.item(0).unwrap(),
-                summary: &ts_core::pricing::summarize(c.item(0).unwrap(), &c, &SellRules::default()),
+                summary: &ts_core::pricing::summarize(c.item(0).unwrap(), &c, &SellRules::default(), None),
                 ident: &ident(confidence, vec![]),
                 catalog: &c,
                 fields,
@@ -643,7 +658,7 @@ mod tests {
             let item = c.item(0).unwrap();
             price_card(&PriceInput {
                 item,
-                summary: &ts_core::pricing::summarize(item, &c, &SellRules::default()),
+                summary: &ts_core::pricing::summarize(item, &c, &SellRules::default(), None),
                 ident: &ident(confidence, vec![]),
                 catalog: &c,
                 fields,
@@ -702,7 +717,7 @@ mod tests {
     fn price_card_in_french() {
         let c = catalog(vec![item()]);
         let it = c.item(0).unwrap();
-        let summary = ts_core::pricing::summarize(it, &c, &SellRules::default());
+        let summary = ts_core::pricing::summarize(it, &c, &SellRules::default(), None);
         let id = ident(Confidence::High, vec![]);
         let card = price_card(&PriceInput {
             item: it,
@@ -762,7 +777,7 @@ mod tests {
         other.name = "Grizzly medical kit".into();
         let c = catalog(vec![item(), other]);
         let it = c.item(0).unwrap();
-        let summary = ts_core::pricing::summarize(it, &c, &SellRules::default());
+        let summary = ts_core::pricing::summarize(it, &c, &SellRules::default(), None);
         let id = ident(Confidence::Low, vec![Match { item_index: 1, field: NameField::Name, score: 0.68 }]);
         let card = price_card(&PriceInput {
             item: it,
@@ -788,7 +803,7 @@ mod tests {
         banned.flags.insert(ItemFlags::NO_FLEA);
         let c = catalog(vec![banned]);
         let it = c.item(0).unwrap();
-        let summary = ts_core::pricing::summarize(it, &c, &SellRules::default());
+        let summary = ts_core::pricing::summarize(it, &c, &SellRules::default(), None);
         let id = ident(Confidence::High, vec![]);
         let card = price_card(&PriceInput {
             item: it,
@@ -816,7 +831,7 @@ mod tests {
         let c = catalog(vec![item()]);
         let it = c.item(0).unwrap();
         let rules = SellRules { min_gain_percent: 50.0, ..SellRules::default() };
-        let summary = ts_core::pricing::summarize(it, &c, &rules);
+        let summary = ts_core::pricing::summarize(it, &c, &rules, None);
         let id = ident(Confidence::High, vec![]);
         let card = price_card(&PriceInput {
             item: it,
@@ -888,7 +903,7 @@ mod tests {
             let code = locale.code();
             let price = |index: usize, id: &Identification| {
                 let it = c.item(index).unwrap();
-                let summary = ts_core::pricing::summarize(it, &c, &SellRules::default());
+                let summary = ts_core::pricing::summarize(it, &c, &SellRules::default(), None);
                 price_card(&PriceInput {
                     item: it,
                     summary: &summary,

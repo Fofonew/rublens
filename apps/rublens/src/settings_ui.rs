@@ -682,32 +682,13 @@ impl SettingsApp {
         let tracked = self.tracker.progress.as_ref();
         let known = crate::app::buyer(&self.edit, catalog, tracked).is_some();
         let progress = self.edit.progress.mode_mut(mode);
-        section(ui, t("trader_levels"));
-        hint(ui, t("trader_levels_hint"));
         if !known {
-            ui.label(RichText::new(format!("⚠ {}", t("trader_levels_missing"))).color(Color32::from_rgb(0xE6, 0xA0, 0x4A)));
+            let warning = format!("⚠ {}", t("ammo_no_trader_level"));
+            if ui.link(RichText::new(warning).color(Color32::from_rgb(0xE6, 0xA0, 0x4A))).clicked() {
+                self.tab = Tab::Tracker;
+            }
         }
         let offers = ammo_offers(catalog);
-        egui::Grid::new("traders").num_columns(2).spacing([18.0, 8.0]).show(ui, |ui| {
-            for trader in catalog.traders().iter().filter(|t| offers.iter().any(|(_, o)| o.trader_id == t.id)) {
-                let mut level = progress.traders.get(&trader.normalized_name).copied();
-                ui.label(trader.display_name());
-                ui.horizontal(|ui| {
-                    // The tracker leaves out the traders at level 1.
-                    let auto = tracked.filter(|p| !p.traders.is_empty()).map(|p| p.traders.get(&trader.id).copied().unwrap_or(1));
-                    ui.selectable_value(&mut level, None, auto.map_or_else(|| t("not_set").to_owned(), |l| format!("TarkovTracker ({l})")));
-                    for l in 1..=MAX_TRADER_LEVEL {
-                        ui.selectable_value(&mut level, Some(l), l.to_string());
-                    }
-                });
-                match level {
-                    Some(l) => progress.traders.insert(trader.normalized_name.clone(), l),
-                    None => progress.traders.remove(&trader.normalized_name),
-                };
-                ui.end_row();
-            }
-        });
-
         section(ui, t("ammo_quests"));
         hint(ui, t("ammo_quests_hint"));
         egui::Grid::new("quests").num_columns(2).spacing([18.0, 8.0]).show(ui, |ui| {
@@ -793,6 +774,8 @@ impl SettingsApp {
             });
         }
 
+        self.trader_levels(ui);
+
         section(ui, self.t("needs_title"));
         hint(ui, self.t("needs_hint"));
         let texts = self.texts();
@@ -817,6 +800,41 @@ impl SettingsApp {
         if follows && self.tracker.progress.is_none() {
             ui.label(RichText::new(format!("⚠ {}", t("needs_no_tracker"))).color(Color32::from_rgb(0xE6, 0xA0, 0x4A)));
         }
+    }
+
+    /// Loyalty level of each trader: the one of the tracker, or a number.
+    fn trader_levels(&mut self, ui: &mut egui::Ui) {
+        let mode = self.edit.general.game_mode;
+        let texts = self.texts();
+        let t = |key: &str| texts.get(&format!("settings.{key}"));
+        let Some(catalog) = &self.catalog else { return };
+        let tracked = self.tracker.progress.as_ref();
+        let known = crate::app::buyer(&self.edit, catalog, tracked).is_some();
+        let progress = self.edit.progress.mode_mut(mode);
+        section(ui, t("trader_levels"));
+        hint(ui, t("trader_levels_hint"));
+        if !known {
+            ui.label(RichText::new(format!("⚠ {}", t("trader_levels_missing"))).color(Color32::from_rgb(0xE6, 0xA0, 0x4A)));
+        }
+        egui::Grid::new("traders").num_columns(2).spacing([18.0, 8.0]).show(ui, |ui| {
+            for trader in catalog.traders().iter().filter(|t| t.pays_by_level()) {
+                let mut level = progress.traders.get(&trader.normalized_name).copied();
+                ui.label(trader.display_name());
+                ui.horizontal(|ui| {
+                    // The tracker leaves out the traders at level 1.
+                    let auto = tracked.filter(|p| !p.traders.is_empty()).map(|p| p.traders.get(&trader.id).copied().unwrap_or(1));
+                    ui.selectable_value(&mut level, None, auto.map_or_else(|| t("not_set").to_owned(), |l| format!("TarkovTracker ({l})")));
+                    for l in 1..=MAX_TRADER_LEVEL {
+                        ui.selectable_value(&mut level, Some(l), l.to_string());
+                    }
+                });
+                match level {
+                    Some(l) => progress.traders.insert(trader.normalized_name.clone(), l),
+                    None => progress.traders.remove(&trader.normalized_name),
+                };
+                ui.end_row();
+            }
+        });
     }
 
     /// What the card says of a round: its bands, their texts, and the rows.
@@ -905,7 +923,7 @@ impl SettingsApp {
         let rules = s.sell_rules();
         Some(cards::price_card(&cards::PriceInput {
             item,
-            summary: &ts_core::pricing::summarize(item, catalog, &rules),
+            summary: &ts_core::pricing::summarize(item, catalog, &rules, buyer.as_ref()),
             ident: &ts_scan::Identification {
                 item_index,
                 score: 1.0,
@@ -1529,6 +1547,21 @@ mod tests {
         assert_eq!(app.tracker_status(), None);
         app.edit.progress.season.token.0 = "PVP_x".into();
         assert!(app.tracker_status().unwrap().0.contains(labels::for_locale(app.ui_locale()).mode_season));
+    }
+
+    #[test]
+    fn every_trader_whose_price_depends_on_the_level_can_be_set() {
+        let dir = TempDir::new("levels");
+        let mut app = app(dir.path());
+        app.load_catalog();
+        let catalog = app.catalog.as_ref().unwrap();
+        let names: Vec<_> = catalog.traders().iter().filter(|t| t.pays_by_level()).map(|t| t.normalized_name.as_str()).collect();
+        for trader in ["prapor", "therapist", "skier", "peacekeeper", "mechanic", "ragman", "jaeger", "ref"] {
+            assert!(names.contains(&trader), "{trader} missing from {names:?}");
+        }
+        // None of those who sell rounds is left out.
+        let sellers = ammo_offers(catalog);
+        assert!(sellers.iter().all(|(_, o)| catalog.trader_by_id(&o.trader_id).is_some_and(|t| t.pays_by_level())));
     }
 
     #[test]

@@ -157,6 +157,10 @@ pub struct Item {
     /// Ammo packs only: identifier of the round inside.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pack_of: Option<String>,
+    /// Weapons only: identifier of the weapon with its standard parts. The
+    /// weapon itself is the bare receiver.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_preset: Option<String>,
 }
 
 impl Item {
@@ -182,11 +186,32 @@ pub struct Trader {
     pub name: String,
     pub normalized_name: String,
     pub image_link: Option<String>,
+    /// What the trader pays, by loyalty level.
+    #[serde(default)]
+    pub pay_rates: Vec<PayRate>,
+}
+
+/// Share of the base price a trader pays from a loyalty level on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PayRate {
+    pub level: u8,
+    /// In ten-thousandths, to compute whole roubles as the game does.
+    pub per_10k: u32,
 }
 
 impl Trader {
     pub fn display_name(&self) -> &str {
         if self.name.is_empty() { &self.normalized_name } else { &self.name }
+    }
+
+    /// Rate at a loyalty level, in ten-thousandths of the base price.
+    pub fn pay_rate(&self, level: u8) -> Option<u32> {
+        self.pay_rates.iter().filter(|r| r.level <= level).max_by_key(|r| r.level).map(|r| r.per_10k).filter(|&r| r > 0)
+    }
+
+    /// Does the loyalty level change what the trader pays?
+    pub fn pays_by_level(&self) -> bool {
+        self.pay_rates.windows(2).any(|w| w[0].per_10k != w[1].per_10k)
     }
 }
 

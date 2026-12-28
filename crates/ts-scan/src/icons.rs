@@ -111,6 +111,7 @@ mod tests {
             wiki_page: None,
             ammo: None,
             pack_of: None,
+            default_preset: None,
         }
     }
 

@@ -2,7 +2,8 @@
 //! fees and sale advice (flea or trader, based on an adjustable threshold).
 
 use crate::catalog::Catalog;
-use crate::model::{FleaMarket, Item};
+use crate::model::{FleaMarket, Item, TraderOffer};
+use crate::progress::Buyer;
 use serde::{Deserialize, Serialize};
 
 /// Player parameters that affect the flea fees (user settings).
@@ -133,6 +134,9 @@ pub struct TraderQuote {
     pub currency: String,
     pub price_rub: u64,
     pub price_rub_per_slot: u64,
+    /// Price of a weapon with its standard parts: the one the player has may
+    /// have others.
+    pub estimate: bool,
 }
 
 /// Where to sell to earn the most.
@@ -227,7 +231,11 @@ impl PriceSummary {
 }
 
 /// Computes the price summary of an item.
-pub fn summarize(item: &Item, catalog: &Catalog, rules: &SellRules) -> PriceSummary {
+///
+/// `buyer` gives the trader levels, which change what the traders pay. Without
+/// it, they count as level 1.
+pub fn summarize(item: &Item, catalog: &Catalog, rules: &SellRules, buyer: Option<&Buyer>) -> PriceSummary {
+    let owned = catalog.as_owned(item);
     let ctx = &rules.fees;
     let slots = item.slots();
     let flea_banned = !item.can_sell_on_flea() || !catalog.flea().enabled;
@@ -236,7 +244,7 @@ pub fn summarize(item: &Item, catalog: &Catalog, rules: &SellRules) -> PriceSumm
         None
     } else {
         rules.reference.pick(item.last_low_price, item.avg24h_price).map(|reference| {
-            let fee = flea_fee(item.base_price, reference, 1, false, catalog.flea(), ctx);
+            let fee = flea_fee(owned.base_price, reference, 1, false, catalog.flea(), ctx);
             let net = reference.saturating_sub(fee.unwrap_or(0));
             FleaQuote {
                 reference,
@@ -253,13 +261,15 @@ pub fn summarize(item: &Item, catalog: &Catalog, rules: &SellRules) -> PriceSumm
         })
     };
 
-    let best_trader = item.sell_to_trader.iter().filter(|o| o.price_rub > 0).max_by_key(|o| o.price_rub).map(|o| TraderQuote {
+    let offers = owned.sell_to_trader.iter().map(|o| offer_at_level(o, owned.base_price, catalog, buyer));
+    let best_trader = offers.filter(|o| o.price_rub > 0).max_by_key(|o| o.price_rub).map(|o| TraderQuote {
         trader_id: o.trader_id.clone(),
         trader_name: catalog.trader_by_id(&o.trader_id).map(|t| t.display_name().to_owned()).unwrap_or_else(|| o.trader_id.clone()),
         price: o.price,
         currency: o.currency.clone(),
         price_rub: o.price_rub,
         price_rub_per_slot: o.price_rub / u64::from(slots),
+        estimate: owned.id != item.id,
     });
 
     let advice = advise(flea.as_ref().map(|f| f.net), flea_banned, best_trader.as_ref().map(|t| t.price_rub), rules);
@@ -267,12 +277,46 @@ pub fn summarize(item: &Item, catalog: &Catalog, rules: &SellRules) -> PriceSumm
     PriceSummary { item_id: item.id.clone(), slots, flea, flea_banned, best_trader, best: advice.sell, advice }
 }
 
+/// Identifiers of the currencies, whose base price is their exchange rate.
+const EURO: &str = "569668774bdc2da2298b4568";
+const DOLLAR: &str = "5696686a4bdc2da3298b456a";
+
+/// The offer of a trader at the player's loyalty level. The data gives the
+/// price at level 1.
+fn offer_at_level(offer: &TraderOffer, base_price: u64, catalog: &Catalog, buyer: Option<&Buyer>) -> TraderOffer {
+    let rates = catalog.trader_by_id(&offer.trader_id).and_then(|t| {
+        let level = buyer.map_or(1, |b| b.level(&t.id));
+        Some((u64::from(t.pay_rate(1)?), u64::from(t.pay_rate(level)?)))
+    });
+    let Some((first, now)) = rates else { return offer.clone() };
+    // The game takes the rate on the base price. A few sets (armor with its
+    // plates) are not priced that way in the data: theirs is scaled.
+    let from_base = |rate: u64| base_price * rate / 10_000;
+    let regular = from_base(first).abs_diff(offer.price_rub) <= (offer.price_rub / 200).max(2);
+    let price_rub = if regular { from_base(now) } else { offer.price_rub * now / first };
+    if price_rub == offer.price_rub {
+        return offer.clone();
+    }
+    let exchange = match offer.currency.as_str() {
+        "RUB" => Some(1),
+        "EUR" => catalog.item_by_id(EURO).map(|i| i.base_price),
+        "USD" => catalog.item_by_id(DOLLAR).map(|i| i.base_price),
+        _ => None,
+    };
+    let price = match exchange.filter(|&e| e > 0) {
+        Some(e) => (price_rub + e / 2) / e,
+        None => (offer.price * price_rub + offer.price_rub / 2) / offer.price_rub.max(1),
+    };
+    TraderOffer { price, price_rub, ..offer.clone() }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::catalog::DataOrigin;
     use crate::locale::Locale;
-    use crate::model::{GameMode, ItemFlags, Trader, TraderOffer};
+    use crate::model::{GameMode, ItemFlags, PayRate, Trader};
+    use crate::progress::Manual;
 
     fn flea() -> FleaMarket {
         FleaMarket::default()
@@ -327,9 +371,73 @@ mod tests {
             DataOrigin::Network,
             0,
             vec![item],
-            vec![Trader { id: "t1".into(), name: "Prapor".into(), normalized_name: "prapor".into(), image_link: None }],
+            vec![Trader { id: "t1".into(), name: "Prapor".into(), normalized_name: "prapor".into(), image_link: None, pay_rates: vec![] }],
             FleaMarket::default(),
         )
+    }
+
+    /// Mechanic and Peacekeeper with their real rates, Mechanic at `level`.
+    fn sale_at(level: u8, items: Vec<Item>) -> PriceSummary {
+        let trader = |id: &str, rates: [u32; 2]| Trader {
+            id: id.into(),
+            name: String::new(),
+            normalized_name: id.into(),
+            image_link: None,
+            pay_rates: vec![PayRate { level: 1, per_10k: rates[0] }, PayRate { level: 2, per_10k: rates[1] }],
+        };
+        let traders = vec![trader("mechanic", [4400, 4600]), trader("peacekeeper", [4500, 4700])];
+        let c = Catalog::new(GameMode::Season, Locale::En, DataOrigin::Network, 0, items, traders, FleaMarket::default());
+        let levels = [("mechanic".to_owned(), level)].into();
+        let buyer = Buyer::new(&c, None, Manual { traders: &levels, quests: &Default::default() });
+        summarize(&c.items()[0], &c, &SellRules::default(), buyer.as_ref())
+    }
+
+    fn sold(id: &str, base_price: u64, offers: &[(&str, u64, &str, u64)]) -> Item {
+        let offer =
+            |&(t, price, c, price_rub): &(&str, u64, &str, u64)| TraderOffer { trader_id: t.into(), price, currency: c.into(), price_rub };
+        Item { id: id.into(), base_price, sell_to_trader: offers.iter().map(offer).collect(), ..base_item() }
+    }
+
+    /// Prices seen in the game at Mechanic's, level 2.
+    #[test]
+    fn traders_pay_by_loyalty_level() {
+        for (base, first, second) in [(13_923, 6_126, 6_404), (65_700, 28_908, 30_222)] {
+            let item = || vec![sold("x", base, &[("mechanic", first, "RUB", first)])];
+            assert_eq!(sale_at(1, item()).best_trader.unwrap().price_rub, first);
+            let t = sale_at(2, item()).best_trader.unwrap();
+            assert_eq!((t.price, t.price_rub, t.estimate), (second, second, false));
+        }
+        // The level also changes who pays best.
+        let both = || vec![sold("x", 10_000, &[("mechanic", 4_400, "RUB", 4_400), ("peacekeeper", 35, "EUR", 4_500)])];
+        assert_eq!(sale_at(1, both()).best_trader.unwrap().trader_id, "peacekeeper");
+        assert_eq!(sale_at(2, both()).best_trader.unwrap().trader_id, "mechanic");
+        // Not a share of the base price: scaled.
+        let set = vec![sold("x", 26_218, &[("mechanic", 20_195, "RUB", 20_195)])];
+        assert_eq!(sale_at(2, set).best_trader.unwrap().price_rub, 20_195 * 46 / 44);
+    }
+
+    #[test]
+    fn foreign_prices_follow_the_level() {
+        let offer = TraderOffer { trader_id: "mechanic".into(), price: 50, currency: "EUR".into(), price_rub: 4_400 };
+        for with_rate in [true, false] {
+            let mut items = vec![Item { sell_to_trader: vec![offer.clone()], ..base_item() }];
+            if with_rate {
+                items.push(Item { id: EURO.into(), base_price: 88, ..base_item() });
+            }
+            let t = sale_at(2, items).best_trader.unwrap();
+            assert_eq!((t.price, t.price_rub), (52, 4_600));
+        }
+    }
+
+    /// A Mosin sells for 11 873 at level 2, not for its bare receiver.
+    #[test]
+    fn a_weapon_is_sold_with_its_parts() {
+        let bare = Item { default_preset: Some("full".into()), ..sold("gun", 15_577, &[("mechanic", 6_853, "RUB", 6_853)]) };
+        let full = sold("full", 25_812, &[("mechanic", 11_354, "RUB", 11_354)]);
+        let t = sale_at(2, vec![bare.clone(), full]).best_trader.unwrap();
+        assert_eq!((t.price_rub, t.estimate), (11_873, true));
+        // Its standard version is not in the data.
+        assert!(!sale_at(2, vec![bare]).best_trader.unwrap().estimate);
     }
 
     fn base_item() -> Item {
@@ -360,6 +468,7 @@ mod tests {
             wiki_page: None,
             ammo: None,
             pack_of: None,
+            default_preset: None,
         }
     }
 
@@ -367,7 +476,7 @@ mod tests {
     fn summary_prefers_flea_when_net_is_higher() {
         let it = base_item();
         let c = catalog_with(it.clone());
-        let s = summarize(&it, &c, &SellRules { min_gain_percent: 0.0, ..SellRules::default() });
+        let s = summarize(&it, &c, &SellRules { min_gain_percent: 0.0, ..SellRules::default() }, None);
         let f = s.flea.as_ref().unwrap();
         assert_eq!(f.reference, 30_000);
         assert!(f.fee.unwrap() > 0);
@@ -385,7 +494,7 @@ mod tests {
         let mut it = base_item();
         it.flags.insert(ItemFlags::NO_FLEA);
         let c = catalog_with(it.clone());
-        let s = summarize(&it, &c, &SellRules::default());
+        let s = summarize(&it, &c, &SellRules::default(), None);
         assert!(s.flea_banned);
         assert!(s.flea.is_none());
         assert_eq!(s.best, BestSale::Trader);
@@ -437,18 +546,18 @@ mod tests {
         // Flea 30,000 gross; trader 5,000. After the fee, the flea wins by far.
         let mut it = base_item();
         let c = catalog_with(it.clone());
-        let s = summarize(&it, &c, &rules(10.0, 0));
+        let s = summarize(&it, &c, &rules(10.0, 0), None);
         assert_eq!(s.advice.reason, AdviceReason::FleaWorthIt);
         // Trader at 27,000: the gross flea price is 11 % higher, but the fee
         // puts it below the trader.
         it.sell_to_trader[1].price_rub = 27_000;
         let c = catalog_with(it.clone());
-        let s = summarize(&it, &c, &rules(10.0, 0));
+        let s = summarize(&it, &c, &rules(10.0, 0), None);
         assert_eq!(s.best, BestSale::Trader);
         assert_eq!(s.advice.reason, AdviceReason::TraderPaysMore);
         // With IC3, the fee drops, but not enough to pass the threshold.
         let ic3 = SellRules { fees: FeeContext { intel_center_level: 3, ..FeeContext::default() }, ..rules(10.0, 0) };
-        let s3 = summarize(&it, &c, &ic3);
+        let s3 = summarize(&it, &c, &ic3, None);
         assert!(s3.flea.as_ref().unwrap().fee < s.flea.as_ref().unwrap().fee);
     }
 
@@ -469,7 +578,7 @@ mod tests {
         it.avg24h_price = None;
         it.sell_to_trader.clear();
         let c = catalog_with(it.clone());
-        let s = summarize(&it, &c, &SellRules::default());
+        let s = summarize(&it, &c, &SellRules::default(), None);
         assert_eq!(s.best, BestSale::None);
         assert_eq!(s.best_value(), None);
     }

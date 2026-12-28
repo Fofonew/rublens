@@ -10,8 +10,9 @@ use ts_core::{FleaMarket, GameMode, Item, Locale, Trader};
 ///
 /// 2: ammunition statistics (without a new version, a 304 answer would keep
 /// old files that lack them). 3: wiki pages, for the same reason. 4: traders
-/// who sell the rounds, content of the ammo packs.
-pub const FORMAT_VERSION: u32 = 4;
+/// who sell the rounds, content of the ammo packs. 5: what the traders pay at
+/// each level, standard version of the weapons.
+pub const FORMAT_VERSION: u32 = 5;
 
 /// A remote resource.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
