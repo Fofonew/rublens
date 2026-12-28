@@ -1088,6 +1088,7 @@ impl SettingsApp {
             fields: s.effective_fields(),
             rules: &rules,
             ammo: crate::app::verdict(item, catalog, buyer.as_ref()),
+            ammo_sure: true,
             ammo_card: &s.overlay.ammo,
             wanted: &crate::app::wanted(&item.id, catalog, &s, progress),
             labels: labels::for_locale(self.ui_locale()),

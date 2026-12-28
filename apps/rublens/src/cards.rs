@@ -23,6 +23,8 @@ pub struct PriceInput<'a> {
     /// Verdict on a round or an ammo pack. `None` for a round: no trader level
     /// is known, and the card says so.
     pub ammo: Option<AmmoAdvice<'a>>,
+    /// The verdict holds even if the read is doubtful (see `app::sure_verdict`).
+    pub ammo_sure: bool,
     pub ammo_card: &'a AmmoCardSettings,
     /// What the item is still needed for.
     pub wanted: &'a Wanted,
@@ -100,8 +102,8 @@ pub fn price_card(p: &PriceInput) -> Card {
     rows.extend(wanted_row(Icon::Hideout, l.need_hideout, &p.wanted.hideout, p.wanted.fir, l));
     rows.extend(wanted_row(Icon::Quest, l.need_quests, &p.wanted.quests, p.wanted.fir, l));
     // A doubt on the round marks nothing: the same short name exists in several
-    // calibers. A doubt on the size of a pack does not matter here.
-    let banner = ammo.filter(|_| p.ident.sure_round(p.catalog)).and_then(|a| {
+    // calibers. A doubt that does not change the verdict does not matter here.
+    let banner = ammo.filter(|_| p.ammo_sure).and_then(|a| {
         let text = match (a.verdict, a.locked) {
             (AmmoVerdict::Rare, Some(_)) => l.ammo_keep_locked,
             (AmmoVerdict::Rare, None) => l.ammo_keep_rare,
@@ -518,6 +520,7 @@ pub fn sample_card(fields: OverlayFields, rules: &SellRules, labels: &Labels, mo
         fields,
         rules,
         ammo: None,
+        ammo_sure: false,
         ammo_card: &AmmoCardSettings::default(),
         wanted: &Wanted::default(),
         labels,
@@ -646,6 +649,7 @@ mod tests {
                 fields,
                 rules: &SellRules::default(),
                 ammo: Some(AmmoAdvice { verdict, stats: &rare, best, locked: None, better: None, worse }),
+                ammo_sure: confidence == Confidence::High,
                 ammo_card,
                 wanted: &Wanted::default(),
                 labels: for_locale(Locale::Fr),
@@ -664,6 +668,7 @@ mod tests {
                 fields,
                 rules: &SellRules::default(),
                 ammo: None,
+                ammo_sure: false,
                 ammo_card: &AmmoCardSettings::default(),
                 wanted: &Wanted::default(),
                 labels: for_locale(Locale::Fr),
@@ -727,6 +732,7 @@ mod tests {
             fields: OverlayFields::default(),
             rules: &SellRules::default(),
             ammo: None,
+            ammo_sure: false,
             ammo_card: &AmmoCardSettings::default(),
             wanted: &Wanted::default(),
             labels: for_locale(Locale::Fr),
@@ -744,6 +750,7 @@ mod tests {
                 fields: OverlayFields::default(),
                 rules: &SellRules::default(),
                 ammo: None,
+                ammo_sure: false,
                 ammo_card: &AmmoCardSettings::default(),
                 wanted: &Wanted::default(),
                 labels,
@@ -787,6 +794,7 @@ mod tests {
             fields: OverlayFields::default(),
             rules: &SellRules::default(),
             ammo: None,
+            ammo_sure: false,
             ammo_card: &AmmoCardSettings::default(),
             wanted: &Wanted::default(),
             labels: for_locale(Locale::En),
@@ -813,6 +821,7 @@ mod tests {
             fields: OverlayFields::default(),
             rules: &SellRules::default(),
             ammo: None,
+            ammo_sure: false,
             ammo_card: &AmmoCardSettings::default(),
             wanted: &Wanted::default(),
             labels: for_locale(Locale::Fr),
@@ -841,6 +850,7 @@ mod tests {
             fields: OverlayFields::default(),
             rules: &rules,
             ammo: None,
+            ammo_sure: false,
             ammo_card: &AmmoCardSettings::default(),
             wanted: &Wanted::default(),
             labels: for_locale(Locale::Fr),
@@ -864,6 +874,7 @@ mod tests {
             fields,
             rules: &rules,
             ammo: None,
+            ammo_sure: false,
             ammo_card: &AmmoCardSettings::default(),
             wanted: &Wanted::default(),
             labels: for_locale(Locale::Fr),
@@ -912,6 +923,7 @@ mod tests {
                     fields: OverlayFields::default(),
                     rules: &SellRules::default(),
                     ammo: None,
+                    ammo_sure: false,
                     ammo_card: &AmmoCardSettings::default(),
                     wanted: &Wanted::default(),
                     labels: l,

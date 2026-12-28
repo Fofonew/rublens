@@ -76,7 +76,7 @@ impl Identification {
 /// The game adds lines under the name (price, "The trader cannot buy this
 /// item.") and wraps long names. So the whole text is tried first, then
 /// without its last lines, and a shorter one wins only when it is clearly
-/// better. A plate in its slot is announced as "FR. PLATE: name - 132/55": the
+/// better, or better and sure when the longer one is doubtful. A plate in its slot is announced as "FR. PLATE: name - 132/55": the
 /// name alone is tried too.
 pub fn identify_lines(catalog: &Catalog, lines: &[String], clipped: bool, policy: &MatchPolicy) -> Option<Identification> {
     let mut best: Option<Identification> = None;
@@ -84,7 +84,11 @@ pub fn identify_lines(catalog: &Catalog, lines: &[String], clipped: bool, policy
         let whole = lines[..n].join(" ");
         for text in std::iter::once(whole.as_str()).chain(slot_item(&whole)) {
             let Some(found) = identify(catalog, text, clipped, policy) else { continue };
-            if best.as_ref().is_none_or(|b| found.score > b.score + policy.min_margin) {
+            let better = |b: &Identification| {
+                let settles = found.confidence == Confidence::High && b.confidence == Confidence::Low;
+                found.score > b.score + if settles { 0.0 } else { policy.min_margin }
+            };
+            if best.as_ref().is_none_or(better) {
                 best = Some(found);
             }
         }
@@ -122,6 +126,7 @@ pub fn identify(catalog: &Catalog, text: &str, clipped: bool, policy: &MatchPoli
     pack_without_count(catalog, text, clipped)
         .or_else(|| closest_name(catalog, text, clipped, policy))
         .or_else(|| shortened_name(catalog, text, clipped))
+        .or_else(|| round_without_caliber(catalog, text, clipped))
         .or(first)
 }
 
@@ -215,7 +220,8 @@ const MAX_WRONG: f32 = 0.12;
 
 /// The item whose name is the closest to the read text once look-alike
 /// characters are merged ("KMZ IP59" → "KMZ 1P59", "762x51" → "7.62x51"), when
-/// no other name is nearly as close.
+/// no other name is nearly as close. When some are, the closest one still comes
+/// first, as a doubt: "R cps gzh" is an "LPS" before it is a "PS".
 ///
 /// Names are counted in wrong characters, not in score: in a long name, the
 /// digit that tells two magazines apart weighs almost nothing in a score.
@@ -225,15 +231,15 @@ fn closest_name(catalog: &Catalog, text: &str, clipped: bool, policy: &MatchPoli
     if read.is_empty() || clipped {
         return None;
     }
-    let limit = (read.len() as f32 * MAX_WRONG) as usize;
+    let limit = (read.len() as f32 * MAX_WRONG) as usize * WRONG;
     // Another name counts as nearly as close up to one more wrong character.
-    let near = |wrong: usize| if wrong == 0 { 0 } else { wrong + 1 };
+    let near = |wrong: usize| if wrong == 0 { 0 } else { wrong + WRONG };
     let mut names: Vec<(usize, usize)> = Vec::new();
     for (i, item) in catalog.items().iter().enumerate() {
         let name: Vec<char> = folded_name(&item.name).chars().collect();
-        if name.len().abs_diff(read.len()) <= limit + 1 {
-            let wrong = edit_distance(&read, &name);
-            if wrong <= limit + 1 {
+        if name.len().abs_diff(read.len()) * WRONG <= limit + WRONG {
+            let wrong = misread_distance(&read, &name);
+            if wrong <= limit + WRONG {
                 names.push((wrong, i));
             }
         }
@@ -241,17 +247,39 @@ fn closest_name(catalog: &Catalog, text: &str, clipped: bool, policy: &MatchPoli
     names.sort_unstable();
     let &(wrong, best) = names.first().filter(|n| n.0 <= limit)?;
     let best_name = normalized_name(catalog, best);
-    let score = |wrong: usize| FOLDED_WEIGHT * (1.0 - wrong as f32 / read.len() as f32);
+    let score = |wrong: usize| FOLDED_WEIGHT * (1.0 - wrong as f32 / (WRONG * read.len()) as f32);
     let others: Vec<(usize, usize)> = names[1..].iter().copied().filter(|&(_, i)| normalized_name(catalog, i) != best_name).collect();
-    if others.first().is_some_and(|o| o.0 <= near(wrong)) {
+    let rivals = others.iter().take_while(|o| o.0 <= near(wrong)).count();
+    if others.first().is_some_and(|o| o.0 == wrong) || rivals > policy.alternatives {
         return None;
     }
+    let (confidence, doubt) = if rivals == 0 { (Confidence::High, None) } else { (Confidence::Low, Some(Doubt::Ambiguous)) };
     let alternatives = others
         .iter()
-        .take(policy.alternatives)
+        .take(if rivals == 0 { policy.alternatives } else { rivals })
         .map(|&(w, i)| Match { item_index: i, field: ts_core::matcher::NameField::Name, score: score(w) })
         .collect();
-    Some(Identification { item_index: best, score: score(wrong), confidence: Confidence::High, doubt: None, alternatives })
+    Some(Identification { item_index: best, score: score(wrong), confidence, doubt, alternatives })
+}
+
+/// The only round whose name ends with the text read, its caliber lost: "Blackout
+/// AP" for ".300 Blackout AP". The price on the next line is not part of it.
+fn round_without_caliber(catalog: &Catalog, text: &str, clipped: bool) -> Option<Identification> {
+    if clipped || text.split_whitespace().count() < 2 {
+        return None;
+    }
+    let read = folded_name(text);
+    let mut found: Option<usize> = None;
+    for (i, item) in catalog.items().iter().enumerate().filter(|(_, item)| item.ammo.is_some()) {
+        if item.name.split_once(' ').is_some_and(|(_, end)| folded_name(end) == read) {
+            if found.is_some_and(|other| normalized_name(catalog, other) != normalized_name(catalog, i)) {
+                return None;
+            }
+            found = Some(i);
+        }
+    }
+    let item_index = found?;
+    Some(Identification { item_index, score: FOLDED_WEIGHT, confidence: Confidence::High, doubt: None, alternatives: Vec::new() })
 }
 
 /// Fewest words of a shortened name: two common words ("Weapon parts") say
@@ -404,12 +432,29 @@ fn similarity(a: &str, b: &str) -> f32 {
 
 /// Number of characters to change, add or remove to go from `a` to `b`.
 pub(crate) fn edit_distance(a: &[char], b: &[char]) -> usize {
-    let mut prev: Vec<usize> = (0..=b.len()).collect();
+    weighted_distance(a, b, 1, |_, _| 1)
+}
+
+/// Weight of a wrong character in [`misread_distance`].
+const WRONG: usize = 2;
+
+/// Same between two folded names, in units of [`WRONG`]: characters that the OCR
+/// is known to confuse count for half. An 8 or a 4 is sometimes read as an "a"
+/// ("M80" → "Maa", "x54" → "xsa"), and an "L" as a "c" ("LPS" → "cps"). They are not merged: that would
+/// make some names equal.
+fn misread_distance(read: &[char], name: &[char]) -> usize {
+    weighted_distance(read, name, WRONG, |r, n| if matches!((r, n), ('0', '8' | '4') | ('c', '1')) { WRONG / 2 } else { WRONG })
+}
+
+/// `gap`: cost of a character added or removed; `change`: of one replaced.
+fn weighted_distance(a: &[char], b: &[char], gap: usize, change: impl Fn(char, char) -> usize) -> usize {
+    let mut prev: Vec<usize> = (0..=b.len()).map(|j| j * gap).collect();
     let mut cur = vec![0; b.len() + 1];
     for (i, ca) in a.iter().enumerate() {
-        cur[0] = i + 1;
+        cur[0] = (i + 1) * gap;
         for (j, cb) in b.iter().enumerate() {
-            cur[j + 1] = (prev[j] + usize::from(ca != cb)).min(prev[j + 1] + 1).min(cur[j] + 1);
+            let changed = if ca == cb { 0 } else { change(*ca, *cb) };
+            cur[j + 1] = (prev[j] + changed).min(prev[j + 1] + gap).min(cur[j] + gap);
         }
         std::mem::swap(&mut prev, &mut cur);
     }
@@ -506,6 +551,69 @@ mod tests {
         identify_lines(c, &lines, false, &MatchPolicy::default())
             .filter(|i| i.confidence == Confidence::High)
             .map(|i| c.item(i.item_index).unwrap().name.clone())
+    }
+
+    #[test]
+    fn a_misread_round_is_the_closest_one() {
+        let round = |name: &str| Item {
+            ammo: Some(ts_core::ammo::AmmoStats {
+                caliber: String::new(),
+                projectiles: 1,
+                damage: 50,
+                penetration: 40,
+                armor_damage: 0,
+                fragmentation: 0.0,
+                speed: 0,
+                offers: vec![],
+            }),
+            ..item(name, name)
+        };
+        let names = [
+            "7.62x51mm M80",
+            "7.62x51mm M61",
+            "7.62x51mm M62 Tracer",
+            "7.62x54mm R PS gzh",
+            "7.62x54mm R LPS gzh",
+            ".300 Blackout AP",
+            ".300 Blackout CBJ",
+            "9x18mm PM PSO gzh",
+            "9x19mm PM PSO gzh",
+        ];
+        let mut items: Vec<Item> = names.iter().map(|n| round(n)).collect();
+        items.push(item("pack", ".300 Blackout AP ammo pack (50 pcs)"));
+        let c = Catalog::new(GameMode::Regular, Locale::En, DataOrigin::Network, 0, items, vec![], FleaMarket::default());
+        let read = |lines: &[&str]| {
+            let lines: Vec<String> = lines.iter().map(|l| (*l).to_owned()).collect();
+            identify_lines(&c, &lines, false, &MatchPolicy::default()).unwrap()
+        };
+        // Reads taken from a real log.
+        for (lines, index) in [(vec!["7.62x51mm Maa"], 0), (vec!["Blackout AP", "P 15 225"], 5)] {
+            let id = read(&lines);
+            assert_eq!((id.item_index, id.confidence), (index, Confidence::High), "{lines:?}");
+        }
+        // One letter away from both: the likely one first, the other one told.
+        for text in ["7.62x54mm R cps gzh", "7.62xsamm R cps gzh"] {
+            let id = read(&[text, "P2 450"]);
+            assert_eq!((id.item_index, id.confidence), (4, Confidence::Low), "{text}");
+            assert!(id.score >= MatchPolicy::default().confident_score, "{text}: the card shows");
+            assert_eq!(id.alternatives.iter().map(|m| m.item_index).collect::<Vec<_>>(), [3], "{text}");
+        }
+        // The price does not make a sure name doubtful.
+        let guns = ["IWI UZI 9x19 submachine gun", "IWI UZI 9x19 submachine gun SD"];
+        let guns = Catalog::new(
+            GameMode::Regular,
+            Locale::En,
+            DataOrigin::Network,
+            0,
+            guns.iter().map(|n| item(n, n)).collect(),
+            vec![],
+            FleaMarket::default(),
+        );
+        let uzi = ["TWI IJZI 9x19 submachine gun".to_owned(), "p 59".to_owned()];
+        let uzi = identify_lines(&guns, &uzi, false, &MatchPolicy::default()).unwrap();
+        assert_eq!((uzi.item_index, uzi.confidence), (0, Confidence::High));
+        // The caliber is lost and two rounds end the same way.
+        assert_eq!(read(&["PM PSO gzh"]).confidence, Confidence::Low);
     }
 
     #[test]

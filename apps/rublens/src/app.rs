@@ -1102,6 +1102,7 @@ impl App {
             fields: self.settings.effective_fields(),
             rules: &rules,
             ammo: verdict(item, &catalog, buyer.as_ref()),
+            ammo_sure: sure_verdict(ident, &catalog, buyer.as_ref(), &self.policy),
             ammo_card: &self.settings.overlay.ammo,
             wanted: &wanted(&item.id, &catalog, &self.settings, self.progress.as_ref()),
             labels: self.labels,
@@ -1877,6 +1878,21 @@ pub fn verdict<'a>(item: &'a Item, catalog: &'a Catalog, buyer: Option<&Buyer>) 
     ts_core::ammo::judge(item, catalog, buyer?)
 }
 
+/// Does the verdict on a round hold in spite of a doubtful read? Yes when the
+/// round is sure, or when a good read hesitates between rounds that all get the
+/// same verdict ("LPS" or "PS", neither on sale).
+fn sure_verdict(ident: &Identification, catalog: &Catalog, buyer: Option<&Buyer>, policy: &MatchPolicy) -> bool {
+    if ident.sure_round(catalog) {
+        return true;
+    }
+    let of = |index: usize| catalog.item(index).and_then(|i| verdict(i, catalog, buyer)).map(|a| a.verdict);
+    let first = of(ident.item_index);
+    first.is_some()
+        && ident.score >= policy.confident_score
+        && !ident.alternatives.is_empty()
+        && ident.alternatives.iter().all(|m| of(m.item_index) == first)
+}
+
 /// What an item is still needed for, as the settings ask.
 pub fn wanted(item: &str, catalog: &Catalog, s: &Settings, progress: Option<&Progress>) -> Wanted {
     let manual = &s.progress.mode(s.general.game_mode).quests;
@@ -2165,6 +2181,7 @@ pub fn preview(paths: &AppPaths, query: &str, out: &Path) -> Result<()> {
         fields: settings.effective_fields(),
         rules: &rules,
         ammo: verdict(item, &catalog, buyer.as_ref()),
+        ammo_sure: sure_verdict(&ident, &catalog, buyer.as_ref(), &MatchPolicy::default()),
         ammo_card: &settings.overlay.ammo,
         wanted: &wanted(&item.id, &catalog, &settings, progress.as_ref()),
         labels,
@@ -2222,6 +2239,7 @@ fn item_card(ident: &Identification, catalog: &Catalog, settings: &Settings, lab
         fields: settings.effective_fields(),
         rules: &rules,
         ammo: verdict(item, catalog, buyer.as_ref()),
+        ammo_sure: sure_verdict(ident, catalog, buyer.as_ref(), &MatchPolicy::default()),
         ammo_card: &settings.overlay.ammo,
         wanted: &wanted(&item.id, catalog, settings, None),
         labels,
@@ -2387,6 +2405,31 @@ mod tests {
             assert_eq!(rrlp.confidence, ts_scan::Confidence::High);
         }
         assert!(read("5.56x45mm M855AI ammo pack (123 pcs)").sure_round(&catalog));
+    }
+
+    #[test]
+    fn a_doubt_between_rounds_of_one_verdict_keeps_the_band() {
+        let nowhere = std::env::temp_dir().join(format!("ts-rounds-none-{}", std::process::id()));
+        let source = ts_data::HttpSource::new("https://localhost", Duration::from_secs(1), "test");
+        let catalog = ts_data::Loader::new(Arc::new(source), ts_data::DiskCache::new(nowhere))
+            .load_local(GameMode::Regular, Locale::En)
+            .expect("snapshot");
+        let ident = identify(&catalog, "7.62x54mm R cps gzh", false, &MatchPolicy::default()).unwrap();
+        assert_eq!(catalog.item(ident.item_index).unwrap().name, "7.62x54mm R LPS gzh");
+        assert_eq!(ident.confidence, Confidence::Low);
+        let card = |prapor: u8, quests: bool| {
+            let mut s = Settings::default();
+            s.progress.pvp.traders.insert("prapor".into(), prapor);
+            if quests {
+                let all = catalog.items().iter().filter_map(|i| i.ammo.as_ref()).flat_map(|a| &a.offers).filter_map(|o| o.quest.clone());
+                s.progress.pvp.quests.extend(all.map(|q| (q, true)));
+            }
+            item_card(&ident, &catalog, &s, labels::for_locale(Locale::En)).unwrap()
+        };
+        // Neither is on sale at this level: both are worth keeping.
+        assert_eq!(card(2, false).banner.map(|(m, _)| m), Some(ts_overlay::Mark::Rare));
+        // PS on sale, LPS not: the verdict depends on the round.
+        assert_eq!(card(4, true).banner, None);
     }
 
     #[test]
