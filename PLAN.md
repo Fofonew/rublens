@@ -539,7 +539,7 @@ Many rounds are marked, so the two reasons have two marks: ★ gold for a round 
 
 Barters, crafts and flea packs do not count as "on sale": they cost items, time, or many times the price of a trader. Example: a pack of 50 M856A1 costs 69,999 ₽ on the flea, against 1,037 ₽ a round at Peacekeeper level 4.
 
-When the count of a pack is not read ("PS gs ammo pack pcs)"), the round is still known. The band stays, and only the price is marked as uncertain if the round comes in several sizes of pack. Checked on the 229 packs of the data.
+When the count of a pack is not read ("PS gs ammo pack pcs)"), the round is still known. The band stays, and only the price is marked as uncertain if the round comes in several sizes of pack. Checked on the 229 packs of the data. A count read as letters ("(IDC pcs)" for "(100 pcs)") is turned back into digits, and kept when the round has a pack of that size.
 
 **Progress of the player.**
 

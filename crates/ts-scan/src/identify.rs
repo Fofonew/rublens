@@ -152,17 +152,23 @@ fn decide(catalog: &Catalog, text: &str, clipped: bool, policy: &MatchPolicy, fo
     Identification { item_index: best.item_index, score: best.score, confidence, doubt, alternatives }
 }
 
-/// Ammo pack whose number of rounds was not read: "PS gs ammo pack pcs)" for
-/// "PS gs ammo pack (30 pcs)". The rest of the name must be there. Sure when the
-/// round comes in one size of pack; otherwise the other sizes, and only them,
-/// are the alternatives.
+/// Ammo pack whose number of rounds was not read, or read as letters: "PS gs ammo
+/// pack pcs)" for "PS gs ammo pack (30 pcs)", "(IDC pcs)" for "(100 pcs)". The
+/// rest of the name must be there. Sure when the count is one of the sizes once
+/// its look-alikes are merged, or when the round comes in one size of pack;
+/// otherwise the other sizes, and only them, are the alternatives.
 fn pack_without_count(catalog: &Catalog, text: &str, clipped: bool) -> Option<Identification> {
     // A name may have its own parentheses: "MK 255 Mod 0 (RRLP) ammo pack".
-    let has_count = text.rsplit_once('(').is_some_and(|(_, end)| end.starts_with(|c: char| c.is_ascii_digit()));
-    if clipped || has_count {
+    let end = text.rsplit_once('(');
+    let count = end.and_then(|(_, end)| pack_count(end));
+    let stuck_count = count.is_none() && end.is_some_and(|(_, end)| end.starts_with(|c: char| c.is_ascii_digit()));
+    if clipped || stuck_count {
         return None;
     }
-    let text = text.trim();
+    let text = match end {
+        Some((name, _)) if count.is_some() => name.trim(),
+        _ => text.trim(),
+    };
     // What is left of "(30 pcs)", if anything: one word without a digit.
     let without_end = text.rsplit_once(' ').filter(|(_, end)| !end.contains(|c: char| c.is_ascii_digit())).map(|(start, _)| start);
     let read: Vec<String> = std::iter::once(text).chain(without_end).map(folded_name).collect();
@@ -174,6 +180,10 @@ fn pack_without_count(catalog: &Catalog, text: &str, clipped: bool) -> Option<Id
         }
     }
     let round = |i: usize| catalog.item(i).and_then(|item| item.pack_of.as_deref());
+    // The size that was read first, if it exists.
+    let size = |i: usize| catalog.item(i).and_then(|item| pack_count(item.name.rsplit_once('(')?.1));
+    let is_read = |i: usize| count.is_some() && size(i) == count;
+    packs.sort_by_key(|&i| !is_read(i));
     let &best = packs.first()?;
     if packs.iter().any(|&i| round(i) != round(best)) {
         return None;
@@ -183,13 +193,21 @@ fn pack_without_count(catalog: &Catalog, text: &str, clipped: bool) -> Option<Id
     let mut alternatives = Vec::new();
     for &i in &packs[1..] {
         let name = normalized_name(catalog, i);
-        if !names.contains(&name) {
+        if !is_read(best) && !names.contains(&name) {
             names.push(name);
             alternatives.push(Match { item_index: i, field: ts_core::matcher::NameField::Name, score });
         }
     }
     let (confidence, doubt) = if alternatives.is_empty() { (Confidence::High, None) } else { (Confidence::Low, Some(Doubt::Ambiguous)) };
     Some(Identification { item_index: best, score, confidence, doubt, alternatives })
+}
+
+/// The count at the start of "100 pcs)", the letters that look like digits in the
+/// game font replaced: "IDC" → "100". `None` when the first word is not a count.
+fn pack_count(end: &str) -> Option<String> {
+    let (word, _) = end.trim_start().split_once(' ')?;
+    let is_count = word.chars().count() <= 4 && word.chars().all(char::is_alphanumeric);
+    is_count.then(|| fold_digits(&word.to_lowercase()).replace('c', "0"))
 }
 
 /// Most characters a sure read may have wrong, as a share of the name.
@@ -510,7 +528,15 @@ mod tests {
         // One size: nothing to hesitate about.
         let sp = read("7.62x39mm SP ammo pack pcs)");
         assert_eq!((sp.item_index, sp.confidence), (4, Confidence::High));
-        // The round itself is misread, or a count is read: nothing is assumed.
+        // A count read as letters is still a count.
+        for (text, index) in [("5.45x39mm PS gs ammo pack (I2D pcs)", 0), ("5.45x39mm PS gs ammo pack (3C pcs)", 1)] {
+            let pack = read(text);
+            assert_eq!((pack.item_index, pack.confidence), (index, Confidence::High), "{text}");
+        }
+        // A size that does not exist: the round is sure, not the pack.
+        let wrong = read("5.45x39mm PS gs ammo pack (77 pcs)");
+        assert!(wrong.confidence == Confidence::Low && wrong.sure_round(&c));
+        // The round itself is misread: nothing is assumed.
         assert!(!read("5.45x39mm P gs ammo pack pcs)").sure_round(&c));
         assert_eq!(read("5.45x39mm PS gs ammo pack (30 pcs)").confidence, Confidence::High);
     }

@@ -2235,8 +2235,15 @@ mod tests {
         s.progress.pvp.traders.insert("prapor".into(), 2);
         let (mut packs, mut unsure) = (0, 0);
         for item in catalog.items().iter().filter(|i| i.pack_of.is_some()) {
-            let Some((name, _)) = item.name.rsplit_once('(') else { continue };
+            let Some((name, count)) = item.name.rsplit_once('(') else { continue };
             packs += 1;
+            // The count read as letters, as in a real log: "(IDC pcs)" for "(100 pcs)".
+            for zero in ["C", "D", "O"] {
+                let letters = format!("{name}({}", count.replace('1', "I").replace('0', zero));
+                let ident = identify(&catalog, &letters, false, &MatchPolicy::default()).unwrap();
+                assert_eq!(catalog.item(ident.item_index).unwrap().name, item.name, "{letters}");
+                assert!(ident.sure_round(&catalog), "{letters}");
+            }
             let ident = identify(&catalog, &format!("{name}pcs)"), false, &MatchPolicy::default()).unwrap();
             if !ident.sure_round(&catalog) {
                 unsure += 1;
@@ -2249,6 +2256,14 @@ mod tests {
             assert_eq!(card.banner, item_card(&whole, &catalog, &s, labels::for_locale(Locale::En)).unwrap().banner, "{name}");
         }
         assert!(packs > 100 && unsure == 0, "{packs} packs, {unsure} unsure");
+        // Whole reads of a real log.
+        let read = |text: &str| identify(&catalog, text, false, &MatchPolicy::default()).unwrap();
+        for count in ["IDC", "IOC"] {
+            let rrlp = read(&format!("5.56x45mm MK 255 Mod a (RRLP) ammo pack ({count} pcs)"));
+            assert_eq!(catalog.item(rrlp.item_index).unwrap().name, "5.56x45mm MK 255 Mod 0 (RRLP) ammo pack (100 pcs)");
+            assert_eq!(rrlp.confidence, ts_scan::Confidence::High);
+        }
+        assert!(read("5.56x45mm M855AI ammo pack (123 pcs)").sure_round(&catalog));
     }
 
     #[test]
