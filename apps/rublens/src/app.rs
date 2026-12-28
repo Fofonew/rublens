@@ -1851,9 +1851,11 @@ fn icon_store(s: &Settings, paths: &AppPaths) -> Option<Arc<IconStore>> {
 
 fn tracker_config(s: &Settings) -> TrackerConfig {
     let mode = s.general.game_mode;
+    let token = |m| s.progress.mode(m).token.token_for(m).map(str::to_owned);
     TrackerConfig {
         mode,
-        token: s.progress.mode(mode).token.token_for(mode).map(str::to_owned),
+        token: token(mode),
+        others: GameMode::ALL.into_iter().filter(|&m| m != mode).filter_map(|m| Some((m, token(m)?))).collect(),
         base_url: s.progress.tracker_url.clone(),
         interval: Duration::from_secs(s.progress.refresh_interval_secs),
         timeout: Duration::from_secs(s.data.request_timeout_secs),

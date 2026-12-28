@@ -114,8 +114,8 @@ The gold and green marks also fill the labels of the prices on the items (F6).
 
 What you can buy depends on your trader levels and quests. Set them in the settings, in one of two ways:
 
-- In the Tracking tab, with a [TarkovTracker](https://tarkovtracker.org/settings#api) token (read access is enough, one for each mode you play: PvP, PvE, PvP Seasonal). Your Intelligence Center level is then read too. Rublens reads it all again in the background, every 5 minutes by default.
-- By hand: the trader levels in the Tracking tab, the quests in the Ammo tab. A value set by hand always wins, so you can correct a tracker that is not up to date.
+- In the Tracking tab, with a [TarkovTracker](https://tarkovtracker.org/settings#api) token (read access is enough, one for each mode you play: PvP, PvE, PvP Seasonal). Paste them all in the same field: Rublens knows the mode of each, and lists the three modes with the state of their token. Your Intelligence Center level is then read too. Rublens reads it all again in the background, every 5 minutes by default.
+- By hand: the trader levels in the Tracking tab, the quests in the Ammo tab, where a "?" gives the name of each quest and its wiki page. A value set by hand always wins, so you can correct a tracker that is not up to date.
 
 Rounds are compared by penetration, then damage. Barters, crafts and flea market packs do not count as sold by your traders. The token stays on your computer, in `config.toml`, and is only sent to TarkovTracker.
 

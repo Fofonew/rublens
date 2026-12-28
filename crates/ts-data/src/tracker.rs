@@ -114,6 +114,8 @@ pub struct TrackerConfig {
     pub mode: GameMode,
     /// `None`: nothing is read.
     pub token: Option<String>,
+    /// Tokens of the other modes: read once, to know whether they work.
+    pub others: Vec<(GameMode, String)>,
     pub base_url: String,
     pub interval: Duration,
     pub timeout: Duration,
@@ -127,8 +129,8 @@ enum Order {
     Refresh,
 }
 
-/// Reads the progress in the background. The thread sleeps while there is no
-/// token.
+/// Reads the progress in the background. The thread sleeps while the active mode
+/// has no token.
 pub struct TrackerService {
     config: TrackerConfig,
     tx: Sender<Order>,
@@ -170,7 +172,20 @@ fn worker(mut config: TrackerConfig, cache_dir: &Path, rx: &Receiver<Order>, eve
     let mut failures = 0;
     let mut next = Instant::now();
     let mut last: Option<Instant> = None;
+    // Read the other tokens that failed again.
+    let mut retry = false;
     loop {
+        // The active mode goes first.
+        if config.token.is_none() || next > Instant::now() {
+            let again = std::mem::take(&mut retry);
+            for (mode, token) in &config.others {
+                let state = TrackerState::load(cache_dir, *mode, Some(token));
+                let unknown = state.read_at.is_none() && state.error.is_none();
+                if (unknown || (again && state.error.is_some())) && read(&config, *mode, token, cache_dir, events).is_none() {
+                    return;
+                }
+            }
+        }
         let received = match &config.token {
             None => rx.recv().map_err(|_| RecvTimeoutError::Disconnected),
             Some(_) => rx.recv_timeout(next.saturating_duration_since(Instant::now())),
@@ -178,6 +193,7 @@ fn worker(mut config: TrackerConfig, cache_dir: &Path, rx: &Receiver<Order>, eve
         match received {
             Ok(Order::Refresh) => {
                 next = asked(next, last, Instant::now());
+                retry = true;
                 continue;
             }
             Ok(Order::Config(new)) => {
@@ -190,22 +206,27 @@ fn worker(mut config: TrackerConfig, cache_dir: &Path, rx: &Receiver<Order>, eve
             Err(RecvTimeoutError::Timeout) => {}
         }
         let Some(token) = &config.token else { continue };
-        let mut state = TrackerState::load(cache_dir, config.mode, Some(token));
-        state.update(fetch(&config, token, state.etag.as_deref()), ts_core::time::now_unix());
-        failures = if state.error.is_some() { failures + 1 } else { 0 };
+        let Some(good) = read(&config, config.mode, token, cache_dir, events) else { return };
+        failures = if good { 0 } else { failures + 1 };
         last = Some(Instant::now());
         next = Instant::now() + delay(config.interval, failures);
-        match state.error {
-            None => tracing::info!("TarkovTracker: progress read ({})", config.mode),
-            Some(e) => tracing::warn!("TarkovTracker: {e:?} ({})", config.mode),
-        }
-        if let Err(e) = state.save(cache_dir, config.mode) {
-            tracing::warn!("progress not stored: {e}");
-        }
-        if events.send((config.mode, state)).is_err() {
-            return;
-        }
     }
+}
+
+/// Reads and stores the progress of a mode. Whether it worked; `None` once
+/// nobody listens any more.
+fn read(config: &TrackerConfig, mode: GameMode, token: &str, cache_dir: &Path, events: &Sender<(GameMode, TrackerState)>) -> Option<bool> {
+    let mut state = TrackerState::load(cache_dir, mode, Some(token));
+    state.update(fetch(config, token, state.etag.as_deref()), ts_core::time::now_unix());
+    match state.error {
+        None => tracing::info!("TarkovTracker: progress read ({mode})"),
+        Some(e) => tracing::warn!("TarkovTracker: {e:?} ({mode})"),
+    }
+    if let Err(e) = state.save(cache_dir, mode) {
+        tracing::warn!("progress not stored: {e}");
+    }
+    let good = state.error.is_none();
+    events.send((mode, state)).ok().map(|()| good)
 }
 
 /// Time of the next read once one is asked for: now, but not in a burst.
@@ -400,7 +421,8 @@ mod tests {
     fn refused_token() {
         let secs = Duration::from_secs;
         let base_url = "https://api.tarkovtracker.org".to_owned();
-        let config = TrackerConfig { mode: GameMode::Regular, token: None, base_url, interval: secs(300), timeout: secs(15) };
+        let config =
+            TrackerConfig { mode: GameMode::Regular, token: None, others: vec![], base_url, interval: secs(300), timeout: secs(15) };
         assert_eq!(fetch(&config, "PVP_not_a_real_token", None), Answer::Failed(TrackerError::Token));
         let nowhere = TrackerConfig { base_url: "https://localhost:9".into(), ..config };
         assert_eq!(fetch(&nowhere, "PVP_x", None), Answer::Failed(TrackerError::Unavailable));
@@ -415,8 +437,14 @@ mod tests {
         let token = std::env::var("RUBLENS_TRACKER_TOKEN").expect("RUBLENS_TRACKER_TOKEN");
         let mode = if token.starts_with("SZN_") { GameMode::Season } else { GameMode::Regular };
         let secs = Duration::from_secs;
-        let config =
-            TrackerConfig { mode, token: None, base_url: "https://api.tarkovtracker.org".into(), interval: secs(300), timeout: secs(15) };
+        let config = TrackerConfig {
+            mode,
+            token: None,
+            others: vec![],
+            base_url: "https://api.tarkovtracker.org".into(),
+            interval: secs(300),
+            timeout: secs(15),
+        };
         let Answer::Progress(progress, ..) = fetch(&config, &token, None) else { panic!("no progress") };
         println!(
             "{mode:?}: {} quests done, {} closed, {} objectives, {} hideout levels, {} parts",
@@ -440,6 +468,30 @@ mod tests {
             };
             println!("{name}: hideout, quests: all {:?}, left {:?}", count(NeedMode::Always), count(NeedMode::Tracker));
         }
+    }
+
+    #[test]
+    fn the_tokens_of_the_other_modes_are_checked_once() {
+        let dir = std::env::temp_dir().join(format!("ts-tracker-others-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let secs = Duration::from_secs;
+        let config = TrackerConfig {
+            mode: GameMode::Regular,
+            token: None,
+            others: vec![(GameMode::Pve, "PVE_a".into()), (GameMode::Season, "SZN_a".into())],
+            base_url: "https://127.0.0.1:9".into(),
+            interval: secs(300),
+            timeout: secs(5),
+        };
+        let service = TrackerService::start(config, dir.clone());
+        let next = |wait| service.events().recv_timeout(wait).ok().map(|(mode, state)| (mode, state.error));
+        let failed = Some(TrackerError::Unavailable);
+        let both = [Some((GameMode::Pve, failed)), Some((GameMode::Season, failed))];
+        assert_eq!([next(secs(20)), next(secs(20))], both);
+        assert_eq!(next(Duration::from_millis(300)), None, "not in a loop");
+        service.refresh_now();
+        assert_eq!([next(secs(20)), next(secs(20))], both, "again when asked for");
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

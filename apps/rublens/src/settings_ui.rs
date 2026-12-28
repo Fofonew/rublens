@@ -127,6 +127,14 @@ struct SettingsApp {
     catalog_mtime: Option<SystemTime>,
     /// What the application last read from the tracker, in the current mode.
     tracker: TrackerState,
+    /// The same for every mode, in the order of `GameMode::ALL`.
+    trackers: [TrackerState; 3],
+    /// Token being typed, before it goes to its mode.
+    new_token: String,
+    /// What came of the last token entered, and whether it was taken.
+    token_result: Option<(String, bool)>,
+    /// Mode whose token goes at the next click.
+    confirm_token: Option<GameMode>,
     /// Notify the running application (off in tests).
     notify: bool,
     /// Scroll to the Intelligence Center level once (from the warning).
@@ -136,7 +144,8 @@ struct SettingsApp {
 impl SettingsApp {
     fn new(store: ConfigStore, paths: AppPaths, notify: bool) -> Self {
         let saved = (*store.get()).clone();
-        let tracker = tracker_state(&saved, &paths);
+        let trackers = GameMode::ALL.map(|m| tracker_state(&saved, &paths, m));
+        let tracker = tracker_state(&saved, &paths, saved.general.game_mode);
         let res = ts_platform::game_settings::read().resolution.unwrap_or((2560, 1440));
         SettingsApp {
             file_mtime: mtime(&paths.config_file),
@@ -160,6 +169,10 @@ impl SettingsApp {
             catalog: None,
             catalog_mtime: None,
             tracker,
+            trackers,
+            new_token: String::new(),
+            token_result: None,
+            confirm_token: None,
             notify,
         }
     }
@@ -213,7 +226,7 @@ impl SettingsApp {
                 }
             }
             // After the file: the mode may have changed with it.
-            self.tracker = tracker_state(&self.edit, &self.paths);
+            self.read_trackers();
         }
         ctx.request_repaint_after(FILE_POLL);
     }
@@ -415,10 +428,7 @@ impl SettingsApp {
         ui.checkbox(&mut self.edit.scan.hotkeys_only_in_game, label);
         let dups = self.edit.duplicate_hotkeys();
         for (a, b, hk) in dups {
-            ui.colored_label(
-                Color32::from_rgb(0xE6, 0xA0, 0x4A),
-                format!("⚠ {}", labels::for_locale(self.ui_locale()).pair(&hk.to_string(), &format!("{a} / {b}"))),
-            );
+            ui.colored_label(WARNING, format!("⚠ {}", labels::for_locale(self.ui_locale()).pair(&hk.to_string(), &format!("{a} / {b}"))));
         }
     }
 
@@ -691,25 +701,29 @@ impl SettingsApp {
         let progress = self.edit.progress.mode_mut(mode);
         if !known {
             let warning = format!("⚠ {}", t("ammo_no_trader_level"));
-            if ui.link(RichText::new(warning).color(Color32::from_rgb(0xE6, 0xA0, 0x4A))).clicked() {
+            if ui.link(RichText::new(warning).color(WARNING)).clicked() {
                 self.tab = Tab::Tracker;
             }
         }
         let offers = ammo_offers(catalog);
         section(ui, t("ammo_quests"));
         hint(ui, t("ammo_quests_hint"));
-        egui::Grid::new("quests").num_columns(2).spacing([18.0, 8.0]).show(ui, |ui| {
-            for QuestRounds { quest, name, rounds } in quest_rounds(catalog, &offers) {
+        egui::Grid::new("quests").num_columns(3).spacing([18.0, 8.0]).show(ui, |ui| {
+            for QuestRounds { quest, name, rounds, page } in quest_rounds(catalog, &offers) {
                 let mut done = progress.quests.get(&quest).copied();
-                let tip = l.pair(t("quest"), name.as_deref().unwrap_or("?"));
-                ui.label(rounds).on_hover_text(&tip);
+                ui.label(rounds);
                 ui.horizontal(|ui| {
                     let auto = tracked.map(|p| if p.quests.contains(&quest) { t("yes") } else { t("no") });
-                    ui.selectable_value(&mut done, None, auto.map_or_else(|| t("not_set").to_owned(), |v| format!("TarkovTracker ({v})")))
-                        .on_hover_text(&tip);
-                    ui.selectable_value(&mut done, Some(true), t("yes")).on_hover_text(&tip);
-                    ui.selectable_value(&mut done, Some(false), t("no")).on_hover_text(&tip);
+                    ui.selectable_value(&mut done, None, auto.map_or_else(|| t("not_set").to_owned(), |v| format!("TarkovTracker ({v})")));
+                    ui.selectable_value(&mut done, Some(true), t("yes"));
+                    ui.selectable_value(&mut done, Some(false), t("no"));
                 });
+                let title = l.pair(t("quest"), name.as_deref().unwrap_or("?"));
+                if quest_help(ui, &title, page.is_some().then(|| t("quest_wiki")))
+                    && let Some(page) = &page
+                {
+                    ts_platform::system::open_url(page);
+                }
                 match done {
                     Some(d) => progress.quests.insert(quest, d),
                     None => progress.quests.remove(&quest),
@@ -738,7 +752,7 @@ impl SettingsApp {
         ui.add_space(6.0);
         if mode != self.edit.general.game_mode {
             // Another character.
-            self.tracker = tracker_state(&self.edit, &self.paths);
+            self.read_trackers();
         }
     }
 
@@ -748,25 +762,8 @@ impl SettingsApp {
         let l = labels::for_locale(self.ui_locale());
         section(ui, "TarkovTracker");
         hint(ui, self.t("tracker_hint"));
-        ui.horizontal(|ui| {
-            ui.label(l.pair(self.t("tracker_token"), "").trim_end());
-            let placeholder = format!("{}…", ts_config::Secret::prefix(mode));
-            let token = &mut self.edit.progress.mode_mut(mode).token.0;
-            if ui.add(egui::TextEdit::singleline(token).password(true).hint_text(placeholder).desired_width(260.0)).changed() {
-                *token = token.trim().to_owned();
-                self.tracker = tracker_state(&self.edit, &self.paths);
-            }
-            if ui.button(self.t("tracker_create")).clicked() {
-                ts_platform::system::open_url(TRACKER_PAGE);
-            }
-        });
-        if let Some((text, good)) = self.tracker_status() {
-            ui.label(RichText::new(text).color(if good {
-                Color32::from_rgb(0x86, 0xC9, 0x8A)
-            } else {
-                Color32::from_rgb(0xE6, 0xA0, 0x4A)
-            }));
-        }
+        self.token_entry(ui);
+        self.token_rows(ui);
 
         if self.edit.progress.mode(mode).token.token_for(mode).is_some() {
             ui.horizontal(|ui| {
@@ -809,7 +806,7 @@ impl SettingsApp {
         ui.add_enabled(shown, fir).on_hover_text(t("needs_fir_hint"));
         let follows = needs.hideout == NeedMode::Tracker || needs.quests == NeedMode::Tracker;
         if follows && self.tracker.progress.is_none() {
-            ui.label(RichText::new(format!("⚠ {}", t("needs_no_tracker"))).color(Color32::from_rgb(0xE6, 0xA0, 0x4A)));
+            ui.label(RichText::new(format!("⚠ {}", t("needs_no_tracker"))).color(WARNING));
         }
     }
 
@@ -825,7 +822,7 @@ impl SettingsApp {
         section(ui, t("trader_levels"));
         hint(ui, t("trader_levels_hint"));
         if !known {
-            ui.label(RichText::new(format!("⚠ {}", t("trader_levels_missing"))).color(Color32::from_rgb(0xE6, 0xA0, 0x4A)));
+            ui.label(RichText::new(format!("⚠ {}", t("trader_levels_missing"))).color(WARNING));
         }
         egui::Grid::new("traders").num_columns(2).spacing([18.0, 8.0]).show(ui, |ui| {
             for trader in catalog.traders().iter().filter(|t| t.pays_by_level()) {
@@ -884,9 +881,79 @@ impl SettingsApp {
         ui.add_space(6.0);
     }
 
-    /// State of the link with the tracker, and whether it works.
-    fn tracker_status(&self) -> Option<(String, bool)> {
-        let mode = self.edit.general.game_mode;
+    fn read_trackers(&mut self) {
+        self.trackers = GameMode::ALL.map(|m| tracker_state(&self.edit, &self.paths, m));
+        self.tracker = tracker_state(&self.edit, &self.paths, self.edit.general.game_mode);
+    }
+
+    /// One field for every token: its first letters tell its mode.
+    fn token_entry(&mut self, ui: &mut egui::Ui) {
+        let paste = self.t("token_paste").to_owned();
+        ui.horizontal(|ui| {
+            let field = egui::TextEdit::singleline(&mut self.new_token).password(true).hint_text(paste);
+            let field = ui.add(field.desired_width(260.0));
+            let pasted = field.changed() && ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Paste(_))));
+            let entered = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            let ready = !self.new_token.trim().is_empty();
+            let clicked = ui.add_enabled(ready, egui::Button::new(self.t("token_add"))).clicked();
+            if ready && (pasted || entered || clicked) {
+                self.take_token();
+            }
+            if ui.button(self.t("tracker_create")).clicked() {
+                ts_platform::system::open_url(TRACKER_PAGE);
+            }
+        });
+        if let Some((text, good)) = &self.token_result {
+            ui.label(RichText::new(text).color(if *good { FINE } else { WARNING }));
+        }
+    }
+
+    /// Gives the typed token to its mode.
+    fn take_token(&mut self) {
+        let token = std::mem::take(&mut self.new_token);
+        self.confirm_token = None;
+        self.token_result = Some(match ts_config::Secret::mode_of(&token) {
+            Some(mode) => {
+                self.edit.progress.mode_mut(mode).token.0 = token.trim().to_owned();
+                self.read_trackers();
+                (self.t("token_added").replace("{}", labels::for_locale(self.ui_locale()).game_mode(mode)), true)
+            }
+            None => (self.t("token_unknown").to_owned(), false),
+        });
+    }
+
+    /// The token of each mode, and whether it works.
+    fn token_rows(&mut self, ui: &mut egui::Ui) {
+        let l = labels::for_locale(self.ui_locale());
+        let mut removed = None;
+        egui::Grid::new("tokens").num_columns(3).spacing([18.0, 8.0]).show(ui, |ui| {
+            for mode in GameMode::ALL {
+                let name = RichText::new(l.game_mode(mode));
+                ui.label(if mode == self.edit.general.game_mode { name.strong().color(GOLD) } else { name });
+                let Some((text, good)) = self.tracker_status(mode) else {
+                    ui.label(RichText::new(self.t("token_none")).weak());
+                    ui.end_row();
+                    continue;
+                };
+                ui.label(RichText::new(text).color(if good { FINE } else { WARNING }));
+                let sure = self.confirm_token == Some(mode);
+                if ui.button(self.t(if sure { "token_remove_sure" } else { "token_remove" })).clicked() {
+                    self.confirm_token = (!sure).then_some(mode);
+                    removed = sure.then_some(mode);
+                }
+                ui.end_row();
+            }
+        });
+        if let Some(mode) = removed {
+            self.edit.progress.mode_mut(mode).token.0.clear();
+            self.token_result = None;
+            self.read_trackers();
+        }
+    }
+
+    /// State of the token of a mode, and whether it is fine. `None` without a
+    /// token.
+    fn tracker_status(&self, mode: GameMode) -> Option<(String, bool)> {
         let token = &self.edit.progress.mode(mode).token;
         if token.0.is_empty() {
             return None;
@@ -894,7 +961,9 @@ impl SettingsApp {
         if token.token_for(mode).is_none() {
             return Some((self.t("tracker_wrong_token").replace("{}", labels::for_locale(self.ui_locale()).game_mode(mode)), false));
         }
-        Some(match (self.tracker.error, self.tracker.read_at) {
+        let index = GameMode::ALL.iter().position(|&m| m == mode)?;
+        let state = &self.trackers[index];
+        Some(match (state.error, state.read_at) {
             (Some(TrackerError::Token), _) => (self.t("tracker_refused").to_owned(), false),
             (Some(TrackerError::Quota), _) => (self.t("tracker_quota").to_owned(), false),
             (Some(TrackerError::Unavailable), _) => (self.t("tracker_unavailable").to_owned(), false),
@@ -1240,14 +1309,17 @@ impl SettingsApp {
 }
 
 /// Page where the player creates a token.
+/// Text of something that works, and of something to look at.
+const FINE: Color32 = Color32::from_rgb(0x86, 0xC9, 0x8A);
+const WARNING: Color32 = Color32::from_rgb(0xE6, 0xA0, 0x4A);
+
 const TRACKER_PAGE: &str = "https://tarkovtracker.org/settings#api";
 /// Caliber of the round shown in the preview.
 const PREVIEW_CALIBER: &str = "Caliber556x45NATO";
 /// Item shown in the preview of the tracker tab.
 const PREVIEW_NEEDED: &str = "spark-plug";
 
-fn tracker_state(s: &Settings, paths: &AppPaths) -> TrackerState {
-    let mode = s.general.game_mode;
+fn tracker_state(s: &Settings, paths: &AppPaths, mode: GameMode) -> TrackerState {
     TrackerState::load(&paths.cache_dir, mode, s.progress.mode(mode).token.token_for(mode))
 }
 
@@ -1264,6 +1336,23 @@ struct QuestRounds {
     name: Option<String>,
     /// Trader, level and rounds, for display.
     rounds: String,
+    /// Address of its wiki page.
+    page: Option<String>,
+}
+
+/// "?" icon that names a quest when hovered, with a link to its wiki page.
+/// True when the page is asked for, with the link or the icon.
+fn quest_help(ui: &mut egui::Ui, title: &str, link: Option<&str>) -> bool {
+    let mut asked = false;
+    let icon = ui.add(egui::Button::new(RichText::new("?").strong()).small().corner_radius(8.0));
+    // The tooltip stays while the pointer goes to its link.
+    let icon = icon.on_hover_ui(|ui| {
+        ui.label(RichText::new(title).strong());
+        if let Some(link) = link {
+            asked = ui.link(link).clicked();
+        }
+    });
+    asked || (link.is_some() && icon.clicked())
 }
 
 /// Quests that unlock rounds, by trader.
@@ -1282,6 +1371,7 @@ fn quest_rounds(catalog: &Catalog, offers: &[Offer]) -> Vec<QuestRounds> {
         .map(|((trader, level, quest), (name, rounds))| QuestRounds {
             quest: quest.to_owned(),
             name: name.map(str::to_owned),
+            page: catalog.needs().quests().iter().find(|q| q.id == quest).and_then(ts_core::wiki::quest_url),
             rounds: format!("{trader} {level} · {}", rounds.join(", ")),
         })
         .collect()
@@ -1359,6 +1449,7 @@ fn shots_of(
     } else {
         // Shows the settings that need a token.
         app.edit.progress.pvp.token.0 = "PVP_demo".into();
+        app.edit.progress.season.token.0 = "SZN_demo".into();
     }
     app.edit.scan.auto.enabled = true;
     // Fixed reference screen: the images do not depend on the machine, and stay
@@ -1533,19 +1624,34 @@ mod tests {
         let catalog = app.catalog.as_ref().unwrap();
         let offers = ammo_offers(catalog);
         let quests = quest_rounds(catalog, &offers);
-        assert!(!quests.is_empty() && quests.iter().all(|q| q.name.is_some() && !q.rounds.contains('?')));
+        assert!(!quests.is_empty() && quests.iter().all(|q| q.name.is_some() && q.page.is_some() && !q.rounds.contains('?')));
 
-        // A token of the other mode is explained, not sent.
-        assert_eq!(app.tracker_status(), None);
+        // A token put in the wrong mode by hand is explained, not sent.
+        assert_eq!(app.tracker_status(GameMode::Regular), None);
         app.edit.progress.pvp.token.0 = "PVE_x".into();
-        assert!(app.tracker_status().unwrap().0.contains("PvP"));
-        app.edit.progress.pvp.token.0 = "PVP_x".into();
-        assert_eq!(app.tracker_status().unwrap().0, app.t("tracker_waiting"));
-        // Each mode has its own token.
-        app.edit.general.game_mode = GameMode::Season;
-        assert_eq!(app.tracker_status(), None);
-        app.edit.progress.season.token.0 = "PVP_x".into();
-        assert!(app.tracker_status().unwrap().0.contains(labels::for_locale(app.ui_locale()).mode_season));
+        assert!(app.tracker_status(GameMode::Regular).unwrap().0.contains("PvP"));
+    }
+
+    #[test]
+    fn a_pasted_token_goes_to_its_mode() {
+        let dir = TempDir::new("tokens");
+        let mut app = app(dir.path());
+        let paste = |app: &mut SettingsApp, text: &str| {
+            app.new_token = text.into();
+            app.take_token();
+            assert!(app.new_token.is_empty());
+            app.token_result.as_ref().unwrap().1
+        };
+        // Whatever the active mode.
+        assert!(paste(&mut app, " SZN_abc\n") && paste(&mut app, "PVP_abc"));
+        let tokens = |app: &SettingsApp| GameMode::ALL.map(|m| app.edit.progress.mode(m).token.0.clone());
+        assert_eq!(tokens(&app), ["PVP_abc", "", "SZN_abc"]);
+        assert!(!paste(&mut app, "something else"));
+        assert_eq!(tokens(&app), ["PVP_abc", "", "SZN_abc"], "nothing lost");
+        // Each mode tells its own state.
+        let status = GameMode::ALL.map(|m| app.tracker_status(m).map(|(text, _)| text));
+        let waiting = Some(app.t("tracker_waiting").to_owned());
+        assert_eq!(status, [waiting.clone(), None, waiting]);
     }
 
     #[test]
@@ -1596,6 +1702,52 @@ mod tests {
         app.file_mtime = None;
         app.save_now();
         assert_eq!(app.store.get().general.game_mode, GameMode::Pve);
+    }
+
+    /// The link must be reachable: the tooltip stays while the pointer goes
+    /// from the icon to it.
+    #[test]
+    fn the_help_of_a_quest_leads_to_its_page() {
+        let ctx = egui::Context::default();
+        ctx.set_fonts(fonts());
+        let mut time = 0.0;
+        let mut run = |events: Vec<egui::Event>| {
+            time += 0.1;
+            let screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(600.0, 400.0)));
+            let input = egui::RawInput { screen_rect, time: Some(time), events, ..Default::default() };
+            let mut asked = false;
+            let mut out = ctx.run_ui(input, |ui| asked = quest_help(ui, "Quest: Test", Some("Wiki page")));
+            out.textures_delta.clear();
+            let at = |text: &str| {
+                out.shapes.iter().find_map(|s| match &s.shape {
+                    egui::Shape::Text(t) if t.galley.text() == text => Some(t.visual_bounding_rect().center()),
+                    _ => None,
+                })
+            };
+            (asked, at("?"), at("Wiki page"))
+        };
+        let icon = run(vec![]).1.expect("icon");
+        assert_eq!(run(vec![]).2, None, "nothing until hovered");
+        run(vec![egui::Event::PointerMoved(icon)]);
+        let mut link = None;
+        for _ in 0..15 {
+            link = run(vec![]).2;
+        }
+        let link = link.expect("tooltip with its link");
+        for step in 1..=10 {
+            run(vec![egui::Event::PointerMoved(icon + (link - icon) * (step as f32 / 10.0))]);
+        }
+        for _ in 0..10 {
+            assert!(run(vec![]).2.is_some(), "the tooltip went away before the click");
+        }
+        let button = |pressed| egui::Event::PointerButton {
+            pos: link,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let (down, up) = (run(vec![button(true)]).0, run(vec![button(false)]).0);
+        assert!(!down && up, "one page per click");
     }
 
     #[test]

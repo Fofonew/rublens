@@ -320,6 +320,12 @@ impl Secret {
         valid.then_some(self.0.as_str())
     }
 
+    /// Mode a pasted token belongs to; `None` if it is not a token.
+    pub fn mode_of(text: &str) -> Option<GameMode> {
+        let token = Secret(text.trim().to_owned());
+        GameMode::ALL.into_iter().find(|&m| token.token_for(m).is_some_and(|t| t.len() > Self::prefix(m).len()))
+    }
+
     /// Start of the tokens of `mode`.
     pub const fn prefix(mode: GameMode) -> &'static str {
         match mode {
@@ -1377,6 +1383,8 @@ mod tests {
         assert_eq!(pvp.token.token_for(GameMode::Regular), Some("PVP_abc"));
         assert_eq!(pvp.token.token_for(GameMode::Pve), None);
         assert_eq!(Secret("PVP_a\r\nX: y".into()).token_for(GameMode::Regular), None);
+        assert_eq!(["PVP_a", " PVE_a\n", "SZN_a"].map(Secret::mode_of), GameMode::ALL.map(Some));
+        assert_eq!(["", "PVP_", "abc", "PVP_a b"].map(Secret::mode_of), [None; 4]);
         assert!(!format!("{s:?}").contains("PVP_abc"));
         let back: Settings = toml::from_str(&toml::to_string(&s).unwrap()).unwrap();
         assert_eq!(back, s);
