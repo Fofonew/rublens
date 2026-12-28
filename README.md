@@ -40,11 +40,11 @@ The first row of the card says where to sell. The flea fee is deducted, with the
 
 - The flea is advised when it pays at least 10 % more than the best trader, fee deducted. The threshold can be changed, as well as a minimum gain in roubles.
 - Otherwise the card advises the trader and shows the gap.
-- Traders pay more at each loyalty level. The Tracking tab of the settings takes them from TarkovTracker, or from you.
+- Traders pay more at each loyalty level. The Character tab of the settings takes them from TarkovTracker, or from you.
 - The price of a weapon at a trader, marked ≈, is the one with its standard parts. Other parts change it, and so does wear.
 - The fee takes the Intelligence Center level and the Hideout management skill into account.
 
-The advice stays off until you set your Intelligence Center level, since the fee depends on it. A banner at the top of the settings leads to that setting.
+The advice stays off until you set your Intelligence Center level, since the fee depends on it. A line at the top of the settings leads to that setting.
 
 On expensive items the fee can reverse the decision. In the right-hand card above, the LEDX lists higher on the flea than Therapist pays, but brings less once the fee is paid, so the card advises Therapist.
 
@@ -76,13 +76,13 @@ The card tells what an item is still needed for: a house for the hideout, an exc
 - **FIR**: all of them must be found in raid. **2 FIR**: only two of them.
 - **not FIR**: bought ones will do.
 
-This mark can be turned off in the Tracking tab of the settings. A key that opens a door for a quest is marked too.
+This mark can be turned off in the Content tab of the settings. A key that opens a door for a quest is marked too.
 
 The same icons show next to the prices on the items (F6).
 
-With a [TarkovTracker](https://tarkovtracker.org/settings#api) token, the quests done, the hideout levels built and the items already handed over are left out. The Tracking tab of the settings has the token, and a choice for the hideout and for the quests:
+With a [TarkovTracker](https://tarkovtracker.org/settings#api) token, the quests done, the hideout levels built and the items already handed over are left out. The token goes in the Character tab of the settings. The Content tab has a choice for the hideout and for the quests:
 
-- **What is left (tracker)**: follows your progress. Until it is read, everything shows.
+- **What is left**: follows your progress. Until it is read, everything shows.
 - **Everything**: what the whole game asks for, whatever your progress.
 - **Not shown**.
 
@@ -108,14 +108,14 @@ Around the penetration, ▲ is the round just better in the caliber and ▼ the 
 
 Without a band, the round is not judged: no trader level is known yet in this game mode (the card says so), or its name was read with a doubt.
 
-The Ammo tab of the settings chooses what shows: each band and its text, the penetration, the rounds around it, who sells a locked round, and the marks on the item prices.
+The Ammo tab of the settings chooses what shows: each band and its text, the penetration, the rounds around it, and who sells a locked round. The marks on the price labels are in the Content tab.
 
 The gold and green marks also fill the labels of the prices on the items (F6).
 
 What you can buy depends on your trader levels and quests. Set them in the settings, in one of two ways:
 
-- In the Tracking tab, with a [TarkovTracker](https://tarkovtracker.org/settings#api) token (read access is enough, one for each mode you play: PvP, PvE, PvP Seasonal). Paste them all in the same field: Rublens knows the mode of each, and lists the three modes with the state of their token. Your Intelligence Center level is then read too. Rublens reads it all again in the background, every 5 minutes by default.
-- By hand: the trader levels in the Tracking tab, the quests in the Ammo tab, where a "?" gives the name of each quest and its wiki page. A value set by hand always wins, so you can correct a tracker that is not up to date.
+- In the Character tab, with a [TarkovTracker](https://tarkovtracker.org/settings#api) token (read access is enough, one for each mode you play: PvP, PvE, PvP Seasonal). Paste them all in the same field: Rublens knows the mode of each, and lists the three modes with the state of their token. Your Intelligence Center level is then read too. Rublens reads it all again in the background, every 5 minutes by default.
+- By hand: the trader levels and the quests in the same tab, where a "?" gives the name of each quest and its wiki page. A value set by hand always wins, so you can correct a tracker that is not up to date.
 
 Rounds are compared by penetration, then damage. Barters, crafts and flea market packs do not count as sold by your traders. The token stays on your computer, in `config.toml`, and is only sent to TarkovTracker.
 
@@ -134,7 +134,7 @@ Unlike the cards, this window takes the mouse and the keyboard while you use it.
 
 ### Card or fixed panel
 
-<p align="center"><img src="docs/img/settings-display.png" alt="Display tab of the settings, fixed panel mode" width="820"></p>
+<p align="center"><img src="docs/img/settings-card.png" alt="Card tab of the settings, fixed panel mode" width="820"></p>
 
 By default, the card shows up next to the item. In panel mode, prices always show at the same place on the screen. To place the panel, drag it on the map in the settings, or directly in game once unlocked. When locked, clicks go through it.
 
@@ -142,23 +142,23 @@ By default, the card shows up next to the item. In panel mode, prices always sho
 
 Prices follow the mode you pick in the game's main menu. Rublens reads it from the game's own log files, like TarkovMonitor. Each mode has its own prices and its own character: token, trader levels, quests, hideout, Intelligence Center level and Hideout management skill. PvP Seasonal always follows the current season.
 
-You can still switch by hand with Ctrl+Alt+P, which goes to the next mode, from the ₽ icon, or at the top of the settings. The settings show the active mode on every tab, and what you set for your character goes to that mode. A manual switch holds until you pick a mode in the game again.
+You can still switch by hand with Ctrl+Alt+P, which goes to the next mode, from the ₽ icon, or at the top of the settings. The settings show the active mode on every tab, and what you set in the Character tab goes to that mode. A manual switch holds until you pick a mode in the game again.
 
 ### Settings
 
-<p align="center"><img src="docs/img/settings-scan.png" alt="Scan tab of the settings" width="820"></p>
+<p align="center"><img src="docs/img/settings-character.png" alt="Character tab of the settings" width="820"></p>
 
-Every change applies at once, without a restart. The preview shows the card at its real size on your game screen.
+Every change applies at once, without a restart. The preview shows the card at its real size on your game screen. A "?" explains a setting when hovered.
 
 | Tab | Content |
 |---|---|
-| Scan | quick read, automatic scan (sources, delay, icons, loading bar, inspect windows), shortcuts |
-| Display | card or panel, side, gap, duration, when the card goes, panel position, ammo chart size, size of the labels on the items, screenshots |
-| Look | size, opacity, font, spacing |
-| Content | rows shown, flea or trader threshold, flea fee |
-| Ammo | rounds to keep, texts of the bands, quests that unlock rounds |
-| Tracking | TarkovTracker token, trader levels, needs of the hideout and the quests |
-| General | following the mode of the game, languages, price refresh, updates |
+| Character | what each mode has its own: TarkovTracker token, hideout, trader levels, quests that unlock rounds |
+| Scan | automatic scan (delay, sources, inspect windows, loading bar), comparison of the icons |
+| Card | card or panel, position, when the card goes, size, opacity, font, messages, screenshots |
+| Content | rows of the card, flea or trader advice, items to keep, price labels |
+| Ammo | rounds to keep, texts of the bands, size of the chart |
+| Shortcuts | every key and mouse shortcut, step of the copied price |
+| General | languages, price refresh, updates, files, reset |
 
 The game language, the resolution and the interface scale are detected automatically. The interface is available in English and French. A new language is one file in [apps/rublens/locales](apps/rublens/locales).
 

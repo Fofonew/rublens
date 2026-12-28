@@ -25,6 +25,9 @@ fn title(locale: Locale) -> &'static str {
     labels::for_locale(locale).settings_title
 }
 
+/// Smallest window: everything still fits.
+const MIN_SIZE: [f32; 2] = [900.0, 560.0];
+
 /// Delay between the last change and the save.
 const SAVE_DELAY: Duration = Duration::from_millis(250);
 const FILE_POLL: Duration = Duration::from_secs(1);
@@ -58,7 +61,7 @@ pub fn run(paths: AppPaths) -> Result<()> {
             .with_title(title(locale))
             .with_icon(crate::ui_kit::window_icon())
             .with_inner_size([1060.0, 760.0])
-            .with_min_inner_size([900.0, 560.0]),
+            .with_min_inner_size(MIN_SIZE),
         ..Default::default()
     };
     eframe::run_native(
@@ -76,15 +79,29 @@ pub fn run(paths: AppPaths) -> Result<()> {
 /// What the preview was made from: made again when any of it changes.
 type Previewed = (Settings, Option<GameMode>, Option<ts_core::Progress>, AmmoVerdict, Option<Tab>);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum Tab {
+    /// The player, in the active mode. The others are shared by the modes.
+    Character,
     Scan,
-    Display,
-    Look,
+    Card,
     Content,
     Ammo,
-    Tracker,
+    Shortcuts,
     General,
+}
+
+impl Tab {
+    /// In order, with the key of their name.
+    const ALL: [(Tab, &str); 7] = [
+        (Tab::Character, "tab_character"),
+        (Tab::Scan, "tab_scan"),
+        (Tab::Card, "tab_card"),
+        (Tab::Content, "tab_content"),
+        (Tab::Ammo, "tab_ammo"),
+        (Tab::Shortcuts, "tab_shortcuts"),
+        (Tab::General, "tab_general"),
+    ];
 }
 
 /// Shortcut being captured.
@@ -99,6 +116,35 @@ enum Slot {
     ToggleStash,
     CopyPrice,
     OpenWiki,
+}
+
+impl Slot {
+    const ALL: [Slot; 9] = [
+        Slot::Hover,
+        Slot::Quick,
+        Slot::Inspect,
+        Slot::ToggleMode,
+        Slot::ToggleAuto,
+        Slot::ToggleAmmo,
+        Slot::ToggleStash,
+        Slot::CopyPrice,
+        Slot::OpenWiki,
+    ];
+
+    /// Name in [`Settings::duplicate_hotkeys`], and key of the name shown.
+    fn names(self) -> (&'static str, &'static str) {
+        match self {
+            Slot::Hover => ("scan.hover", "hovered_item_tooltip"),
+            Slot::Quick => ("scan.quick", "quick_read_short_name_on_the_icon"),
+            Slot::Inspect => ("scan.inspect", "inspect_window"),
+            Slot::ToggleMode => ("scan.toggle_game_mode", "switch_game_mode"),
+            Slot::ToggleAuto => ("scan.auto.toggle", "automatic_scan_on_hover"),
+            Slot::ToggleAmmo => ("ammo.toggle", "ammo_chart"),
+            Slot::ToggleStash => ("stash.toggle", "stash_prices"),
+            Slot::CopyPrice => ("price_copy.hotkey", "price_copy"),
+            Slot::OpenWiki => ("wiki.hotkey", "wiki"),
+        }
+    }
 }
 
 struct SettingsApp {
@@ -147,7 +193,7 @@ impl SettingsApp {
         let trackers = GameMode::ALL.map(|m| tracker_state(&saved, &paths, m));
         let tracker = tracker_state(&saved, &paths, saved.general.game_mode);
         let res = ts_platform::game_settings::read().resolution.unwrap_or((2560, 1440));
-        SettingsApp {
+        let mut app = SettingsApp {
             file_mtime: mtime(&paths.config_file),
             store,
             paths,
@@ -174,7 +220,12 @@ impl SettingsApp {
             token_result: None,
             confirm_token: None,
             notify,
+        };
+        // First things first.
+        if !app.resolved().advice_available() {
+            app.tab = Tab::Character;
         }
+        app
     }
 
     /// Language of the interface.
@@ -271,18 +322,7 @@ impl SettingsApp {
                 self.capture_error = Some(self.t("a_plain_click_is_not_allowed_add").into());
                 continue;
             }
-            let s = &mut self.edit.scan;
-            match slot {
-                Slot::Hover => s.hover.hotkey = hk,
-                Slot::Quick => s.quick.hotkey = hk,
-                Slot::Inspect => s.inspect.hotkey = hk,
-                Slot::ToggleMode => s.toggle_game_mode = Some(hk),
-                Slot::ToggleAuto => s.auto.toggle = Some(hk),
-                Slot::ToggleAmmo => self.edit.ammo.toggle = Some(hk),
-                Slot::ToggleStash => self.edit.stash.toggle = Some(hk),
-                Slot::CopyPrice => self.edit.price_copy.hotkey = Some(hk),
-                Slot::OpenWiki => self.edit.wiki.hotkey = Some(hk),
-            }
+            self.set_hotkey(slot, Some(hk));
             self.capture = None;
             self.capture_error = None;
             return;
@@ -290,13 +330,13 @@ impl SettingsApp {
     }
 
     /// Shortcut button: click it, then press the wanted combination.
-    fn hotkey_button(&mut self, ui: &mut egui::Ui, slot: Slot, current: Option<Hotkey>) {
+    fn hotkey_button(&mut self, ui: &mut egui::Ui, slot: Slot) {
         let l = labels::for_locale(self.ui_locale());
         let waiting = self.capture == Some(slot);
         let text = if waiting {
             RichText::new(self.t("press_a_key_esc_cancel")).color(GOLD)
         } else {
-            RichText::new(current.map_or_else(|| self.t("none").to_owned(), |h| l.key(&h))).strong()
+            RichText::new(self.hotkey(slot).map_or_else(|| self.t("none").to_owned(), |h| l.key(&h))).strong()
         };
         // "Click" sense only: the capture reads the following clicks.
         if ui.add(egui::Button::new(text).min_size(Vec2::new(170.0, 0.0))).clicked() && !waiting {
@@ -305,143 +345,168 @@ impl SettingsApp {
         }
     }
 
-    fn tab_scan(&mut self, ui: &mut egui::Ui) {
-        section(ui, self.t("quick_read_short_name_on_the_icon"));
-        hint(ui, self.t("reads_the_name_printed_at_the_top"));
-        egui::Grid::new("quick").num_columns(2).spacing([18.0, 8.0]).show(ui, |ui| {
-            let label = self.t("enabled");
-            ui.checkbox(&mut self.edit.scan.quick.enabled, label);
-            let hk = self.edit.scan.quick.hotkey;
-            self.hotkey_button(ui, Slot::Quick, Some(hk));
-            ui.end_row();
-        });
-
-        section(ui, self.t("automatic_scan_on_hover"));
-        hint(ui, self.t("when_the_cursor_rests_on_an_item_the"));
-        egui::Grid::new("auto").num_columns(2).spacing([18.0, 8.0]).show(ui, |ui| {
-            let label = self.t("enabled_2");
-            ui.checkbox(&mut self.edit.scan.auto.enabled, label);
-            ui.label("");
-            ui.end_row();
-            ui.label(self.t("delay_before_reading"));
-            ui.add(egui::Slider::new(&mut self.edit.scan.auto.rest_ms, 0..=1000).suffix(" ms"));
-            ui.end_row();
-            ui.label(self.t("read"));
-            let icon_label = self.t("the_icon_short_name_fastest");
-            let tooltip_label = self.t("the_game_tooltip_equipment_slots");
-            ui.vertical(|ui| {
-                let a = &mut self.edit.scan.auto;
-                let (icon, tooltip) = (a.icon_name, a.tooltip);
-                // At least one source stays on.
-                ui.add_enabled(tooltip, egui::Checkbox::new(&mut a.icon_name, icon_label));
-                ui.add_enabled(icon, egui::Checkbox::new(&mut a.tooltip, tooltip_label));
-            });
-            ui.end_row();
-            ui.label(self.t("doubtful_names"));
-            let label = self.t("compare_icons_tarkov_dev_cached");
-            ui.checkbox(&mut self.edit.scan.icons.enabled, label).on_hover_text(self.t("a_shared_or_misread_short_name_is"));
-            ui.end_row();
-            ui.label(self.t("reading"));
-            let label = self.t("loading_bar_on_the_item");
-            ui.checkbox(&mut self.edit.scan.auto.progress, label);
-            ui.end_row();
-            ui.label(self.t("inspect_windows"));
-            let label = self.t("inspect_on_open");
-            ui.checkbox(&mut self.edit.scan.auto.inspect, label).on_hover_text(self.t("inspect_on_open_hint"));
-            ui.end_row();
-            ui.label(self.t("toggle"));
-            ui.horizontal(|ui| {
-                let hk = self.edit.scan.auto.toggle;
-                self.hotkey_button(ui, Slot::ToggleAuto, hk);
-                if hk.is_some() && ui.small_button("×").on_hover_text(self.t("no_shortcut")).clicked() {
-                    self.edit.scan.auto.toggle = None;
-                }
-            });
-            ui.end_row();
-        });
-
-        section(ui, self.t("keys"));
-        egui::Grid::new("keys").num_columns(2).spacing([18.0, 8.0]).show(ui, |ui| {
-            let label = self.t("hovered_item_tooltip");
-            ui.checkbox(&mut self.edit.scan.hover.enabled, label);
-            let hk = self.edit.scan.hover.hotkey;
-            self.hotkey_button(ui, Slot::Hover, Some(hk));
-            ui.end_row();
-            let label = self.t("inspect_window");
-            ui.checkbox(&mut self.edit.scan.inspect.enabled, label);
-            let hk = self.edit.scan.inspect.hotkey;
-            self.hotkey_button(ui, Slot::Inspect, Some(hk));
-            ui.end_row();
-            ui.label(self.t("switch_game_mode"));
-            ui.horizontal(|ui| {
-                let hk = self.edit.scan.toggle_game_mode;
-                self.hotkey_button(ui, Slot::ToggleMode, hk);
-                if hk.is_some() && ui.small_button("×").clicked() {
-                    self.edit.scan.toggle_game_mode = None;
-                }
-            });
-            ui.end_row();
-            ui.label(self.t("ammo_chart"));
-            ui.horizontal(|ui| {
-                let hk = self.edit.ammo.toggle;
-                self.hotkey_button(ui, Slot::ToggleAmmo, hk);
-                if hk.is_some() && ui.small_button("×").on_hover_text(self.t("no_shortcut")).clicked() {
-                    self.edit.ammo.toggle = None;
-                }
-            });
-            ui.end_row();
-            ui.label(self.t("stash_prices")).on_hover_text(self.t("stash_prices_hint"));
-            ui.horizontal(|ui| {
-                let hk = self.edit.stash.toggle;
-                self.hotkey_button(ui, Slot::ToggleStash, hk);
-                if hk.is_some() && ui.small_button("×").on_hover_text(self.t("no_shortcut")).clicked() {
-                    self.edit.stash.toggle = None;
-                }
-            });
-            ui.end_row();
-            ui.label(self.t("wiki")).on_hover_text(self.t("wiki_hint"));
-            ui.horizontal(|ui| {
-                let hk = self.edit.wiki.hotkey;
-                self.hotkey_button(ui, Slot::OpenWiki, hk);
-                if hk.is_some() && ui.small_button("×").on_hover_text(self.t("no_shortcut")).clicked() {
-                    self.edit.wiki.hotkey = None;
-                }
-            });
-            ui.end_row();
-            ui.label(self.t("price_copy")).on_hover_text(self.t("price_copy_hint"));
-            ui.horizontal(|ui| {
-                let hk = self.edit.price_copy.hotkey;
-                self.hotkey_button(ui, Slot::CopyPrice, hk);
-                if hk.is_some() && ui.small_button("×").on_hover_text(self.t("no_shortcut")).clicked() {
-                    self.edit.price_copy.hotkey = None;
-                }
-                ui.label(self.t("price_copy_step")).on_hover_text(self.t("price_copy_step_hint"));
-                ui.add(egui::DragValue::new(&mut self.edit.price_copy.step).range(0..=100_000).speed(10.0).suffix(" ₽"));
-            });
-            ui.end_row();
-        });
-        if let Some(e) = &self.capture_error {
-            ui.colored_label(Color32::from_rgb(0xE2, 0x7C, 0x6C), e);
-        }
-        ui.add_space(6.0);
-        let label = self.t("keys_active_only_while_the_game_is");
-        ui.checkbox(&mut self.edit.scan.hotkeys_only_in_game, label);
-        let dups = self.edit.duplicate_hotkeys();
-        for (a, b, hk) in dups {
-            ui.colored_label(WARNING, format!("⚠ {}", labels::for_locale(self.ui_locale()).pair(&hk.to_string(), &format!("{a} / {b}"))));
+    fn hotkey(&self, slot: Slot) -> Option<Hotkey> {
+        let s = &self.edit;
+        match slot {
+            Slot::Hover => Some(s.scan.hover.hotkey),
+            Slot::Quick => Some(s.scan.quick.hotkey),
+            Slot::Inspect => Some(s.scan.inspect.hotkey),
+            Slot::ToggleMode => s.scan.toggle_game_mode,
+            Slot::ToggleAuto => s.scan.auto.toggle,
+            Slot::ToggleAmmo => s.ammo.toggle,
+            Slot::ToggleStash => s.stash.toggle,
+            Slot::CopyPrice => s.price_copy.hotkey,
+            Slot::OpenWiki => s.wiki.hotkey,
         }
     }
 
-    fn tab_display(&mut self, ui: &mut egui::Ui) {
+    fn set_hotkey(&mut self, slot: Slot, hk: Option<Hotkey>) {
+        let s = &mut self.edit;
+        let always = match slot {
+            Slot::Hover => &mut s.scan.hover.hotkey,
+            Slot::Quick => &mut s.scan.quick.hotkey,
+            Slot::Inspect => &mut s.scan.inspect.hotkey,
+            Slot::ToggleMode => return s.scan.toggle_game_mode = hk,
+            Slot::ToggleAuto => return s.scan.auto.toggle = hk,
+            Slot::ToggleAmmo => return s.ammo.toggle = hk,
+            Slot::ToggleStash => return s.stash.toggle = hk,
+            Slot::CopyPrice => return s.price_copy.hotkey = hk,
+            Slot::OpenWiki => return s.wiki.hotkey = hk,
+        };
+        // These are turned off with their checkbox.
+        if let Some(hk) = hk {
+            *always = hk;
+        }
+    }
+
+    /// Row of a shortcut: its name, its key, and what is wrong with it.
+    fn hotkey_row(&mut self, ui: &mut egui::Ui, slot: Slot, help: Option<&str>) {
+        let (id, key) = slot.names();
+        let label = self.t(key);
+        let scan = &mut self.edit.scan;
+        let enabled = match slot {
+            Slot::Hover => Some(&mut scan.hover.enabled),
+            Slot::Quick => Some(&mut scan.quick.enabled),
+            Slot::Inspect => Some(&mut scan.inspect.enabled),
+            _ => None,
+        };
+        let optional = enabled.is_none();
+        ui.horizontal(|ui| {
+            match enabled {
+                Some(on) => ui.checkbox(on, label),
+                None => ui.label(label),
+            };
+            if let Some(help) = help {
+                help_icon(ui, help);
+            }
+        });
+        ui.horizontal(|ui| {
+            self.hotkey_button(ui, slot);
+            if optional && self.hotkey(slot).is_some() && ui.small_button("×").on_hover_text(self.t("no_shortcut")).clicked() {
+                self.set_hotkey(slot, None);
+            }
+        });
+        ui.end_row();
+        if self.capture == Some(slot)
+            && let Some(error) = &self.capture_error
+        {
+            ui.label("");
+            ui.label(RichText::new(error).color(WARNING));
+            ui.end_row();
+        }
+        let l = labels::for_locale(self.ui_locale());
+        for (a, b, hk) in self.edit.duplicate_hotkeys() {
+            let other = if a == id { b } else { a };
+            if a != id && b != id {
+                continue;
+            }
+            let other = Slot::ALL.iter().find(|s| s.names().0 == other).map_or(other, |s| self.t(s.names().1));
+            ui.label("");
+            ui.label(RichText::new(self.t("shortcut_shared").replace("{key}", &l.key(&hk)).replace("{other}", other)).color(WARNING));
+            ui.end_row();
+        }
+    }
+
+    fn tab_scan(&mut self, ui: &mut egui::Ui) {
+        section(ui, self.t("automatic_scan_on_hover"));
+        hint(ui, self.t("when_the_cursor_rests_on_an_item_the"));
+        let label = self.t("enabled_2");
+        ui.checkbox(&mut self.edit.scan.auto.enabled, label);
+        ui.add_space(4.0);
+        ui.add_enabled_ui(self.edit.scan.auto.enabled, |ui| {
+            grid(ui, "auto", |ui| {
+                ui.label(self.t("delay_before_reading"));
+                ui.add(egui::Slider::new(&mut self.edit.scan.auto.rest_ms, 0..=1000).suffix(" ms"));
+                ui.end_row();
+                ui.label(self.t("read"));
+                let icon_label = self.t("the_icon_short_name_fastest");
+                let tooltip_label = self.t("the_game_tooltip_equipment_slots");
+                ui.vertical(|ui| {
+                    let a = &mut self.edit.scan.auto;
+                    let (icon, tooltip) = (a.icon_name, a.tooltip);
+                    // At least one source stays on.
+                    ui.add_enabled(tooltip, egui::Checkbox::new(&mut a.icon_name, icon_label));
+                    ui.add_enabled(icon, egui::Checkbox::new(&mut a.tooltip, tooltip_label));
+                });
+                ui.end_row();
+                label_help(ui, self.t("inspect_windows"), self.t("inspect_on_open_hint"));
+                let label = self.t("inspect_on_open");
+                ui.checkbox(&mut self.edit.scan.auto.inspect, label);
+                ui.end_row();
+                ui.label(self.t("reading"));
+                let label = self.t("loading_bar_on_the_item");
+                ui.checkbox(&mut self.edit.scan.auto.progress, label);
+                ui.end_row();
+            });
+        });
+
+        section(ui, self.t("doubtful_names"));
+        hint(ui, self.t("a_shared_or_misread_short_name_is"));
+        let label = self.t("compare_icons_tarkov_dev_cached");
+        ui.checkbox(&mut self.edit.scan.icons.enabled, label);
+    }
+
+    fn tab_shortcuts(&mut self, ui: &mut egui::Ui) {
+        section(ui, self.t("keys_read"));
+        grid(ui, "keys_read", |ui| {
+            self.hotkey_row(ui, Slot::Quick, Some(self.t("reads_the_name_printed_at_the_top")));
+            self.hotkey_row(ui, Slot::Hover, Some(self.t("hover_hint")));
+            self.hotkey_row(ui, Slot::Inspect, None);
+        });
+        section(ui, self.t("keys_show"));
+        grid(ui, "keys_show", |ui| {
+            self.hotkey_row(ui, Slot::ToggleAmmo, None);
+            self.hotkey_row(ui, Slot::ToggleStash, Some(self.t("stash_prices_hint")));
+            self.hotkey_row(ui, Slot::OpenWiki, Some(self.t("wiki_hint")));
+        });
+        section(ui, self.t("keys_offer"));
+        grid(ui, "keys_offer", |ui| {
+            self.hotkey_row(ui, Slot::CopyPrice, Some(self.t("price_copy_hint")));
+            label_help(ui, self.t("price_copy_step"), self.t("price_copy_step_hint"));
+            ui.add(egui::DragValue::new(&mut self.edit.price_copy.step).range(0..=100_000).speed(10.0).suffix(" ₽"));
+            ui.end_row();
+        });
+        section(ui, self.t("keys_toggle"));
+        grid(ui, "keys_toggle", |ui| {
+            self.hotkey_row(ui, Slot::ToggleAuto, None);
+            self.hotkey_row(ui, Slot::ToggleMode, None);
+        });
+        ui.add_space(10.0);
+        let label = self.t("keys_active_only_while_the_game_is");
+        ui.checkbox(&mut self.edit.scan.hotkeys_only_in_game, label);
+    }
+
+    fn tab_card(&mut self, ui: &mut egui::Ui) {
+        let comma = labels::for_locale(self.ui_locale()).decimal_comma;
         section(ui, self.t("where_to_show_prices"));
         let label = self.t("card_next_to_the_item");
         ui.radio_value(&mut self.edit.overlay.display, DisplayMode::Card, label);
         let label = self.t("fixed_panel_placed_where_you_want");
         ui.radio_value(&mut self.edit.overlay.display, DisplayMode::Panel, label);
 
+        section(ui, self.t("position"));
         if self.edit.overlay.display == DisplayMode::Card {
-            section(ui, self.t("card"));
-            egui::Grid::new("card").num_columns(2).spacing([18.0, 8.0]).show(ui, |ui| {
+            grid(ui, "card", |ui| {
                 ui.label(self.t("side_item_or_tooltip"));
                 self.side_combo(ui, "tooltip_side", true);
                 ui.end_row();
@@ -451,79 +516,82 @@ impl SettingsApp {
                 ui.label(self.t("gap"));
                 ui.add(egui::Slider::new(&mut self.edit.overlay.gap_px, 0..=40).suffix(" px"));
                 ui.end_row();
+            });
+            section(ui, self.t("card_goes"));
+            hint(ui, self.t("card_goes_hint"));
+            grid(ui, "card_goes", |ui| {
                 ui.label(self.t("display_time"));
-                let mut secs = self.edit.overlay.duration_ms as f32 / 1000.0;
-                if ui.add(egui::Slider::new(&mut secs, 0.5..=20.0).suffix(" s").fixed_decimals(1)).changed() {
-                    self.edit.overlay.duration_ms = (secs * 1000.0).round() as u64;
-                }
+                secs_slider(ui, &mut self.edit.overlay.duration_ms, 0.5..=20.0, comma);
                 ui.end_row();
-                ui.label(self.t("hide_when_the_cursor_moves_away_by"));
-                ui.add(egui::Slider::new(&mut self.edit.overlay.hide_on_move_px, 0..=600).suffix(" px"))
-                    .on_hover_text(self.t("1080p_pixels_0_never"));
+                label_help(ui, self.t("hide_when_the_cursor_moves_away_by"), self.t("1080p_pixels_0_never"));
+                ui.add(egui::Slider::new(&mut self.edit.overlay.hide_on_move_px, 0..=600).suffix(" px"));
                 ui.end_row();
-                ui.label(self.t("tooltip_card_hide_at"));
-                ui.add(egui::Slider::new(&mut self.edit.scan.auto.leave_px, 16..=400).suffix(" px"))
-                    .on_hover_text(self.t("cursor_distance_in_1080p_pixels_the"));
+                label_help(ui, self.t("tooltip_card_hide_at"), self.t("cursor_distance_in_1080p_pixels_the"));
+                ui.add(egui::Slider::new(&mut self.edit.scan.auto.leave_px, 16..=400).suffix(" px"));
                 ui.end_row();
             });
         } else {
-            section(ui, self.t("panel"));
             hint(ui, self.t("move_the_panel_in_the_preview_on_the"));
-            ui.horizontal(|ui| {
-                let mut unlocked = !self.edit.overlay.panel.locked;
-                if ui.checkbox(&mut unlocked, self.t("movable_with_the_mouse_in_game")).changed() {
-                    self.edit.overlay.panel.locked = !unlocked;
-                }
-            });
+            let mut unlocked = !self.edit.overlay.panel.locked;
+            if ui.checkbox(&mut unlocked, self.t("movable_with_the_mouse_in_game")).changed() {
+                self.edit.overlay.panel.locked = !unlocked;
+            }
             ui.add_space(4.0);
-            ui.horizontal(|ui| {
+            grid(ui, "panel", |ui| {
                 ui.label(self.t("corner"));
-                for (label, x, y) in [("↖", 0.015, 0.02), ("↗", 0.985, 0.02), ("↙", 0.015, 0.98), ("↘", 0.985, 0.98), ("→", 0.985, 0.5)]
-                {
-                    if ui.button(label).clicked() {
-                        self.edit.overlay.panel.x = x;
-                        self.edit.overlay.panel.y = y;
+                ui.horizontal(|ui| {
+                    for (label, x, y) in [("↖", 0.015, 0.02), ("↗", 0.985, 0.02), ("↙", 0.015, 0.98), ("↘", 0.985, 0.98), ("→", 0.985, 0.5)]
+                    {
+                        if ui.button(label).clicked() {
+                            self.edit.overlay.panel.x = x;
+                            self.edit.overlay.panel.y = y;
+                        }
                     }
-                }
-            });
-            egui::Grid::new("panel").num_columns(2).spacing([18.0, 8.0]).show(ui, |ui| {
+                });
+                ui.end_row();
                 ui.label(self.t("horizontal"));
-                pct_slider(ui, &mut self.edit.overlay.panel.x);
+                pct_slider(ui, &mut self.edit.overlay.panel.x, 0..=100);
                 ui.end_row();
                 ui.label(self.t("vertical"));
-                pct_slider(ui, &mut self.edit.overlay.panel.y);
+                pct_slider(ui, &mut self.edit.overlay.panel.y, 0..=100);
                 ui.end_row();
             });
         }
-        section(ui, self.t("ammo_chart"));
-        egui::Grid::new("ammo").num_columns(2).spacing([18.0, 8.0]).show(ui, |ui| {
-            ui.label(self.t("ammo_size"));
-            let mut pct = (self.edit.ammo.size * 100.0).round() as u32;
-            if ui.add(egui::Slider::new(&mut pct, 40..=100).suffix(" %")).on_hover_text(self.t("ammo_size_hint")).changed() {
-                self.edit.ammo.size = pct as f32 / 100.0;
-            }
+
+        section(ui, self.t("look"));
+        grid(ui, "look", |ui| {
+            label_help(ui, self.t("size"), self.t("on_top_of_the_game_ui_scale"));
+            pct_slider(ui, &mut self.edit.overlay.scale, 50..=300);
+            ui.end_row();
+            ui.label(self.t("background_opacity"));
+            pct_slider(ui, &mut self.edit.overlay.opacity, 20..=100);
+            ui.end_row();
+            ui.label(self.t("spacing"));
+            ui.horizontal(|ui| {
+                let label = self.t("comfortable");
+                ui.radio_value(&mut self.edit.overlay.density, Density::Comfortable, label);
+                let label = self.t("compact");
+                ui.radio_value(&mut self.edit.overlay.density, Density::Compact, label);
+            });
+            ui.end_row();
+            ui.label(self.t("font"));
+            // Other installed fonts can be set in config.toml.
+            egui::ComboBox::from_id_salt("font").width(COMBO).selected_text(self.edit.overlay.font_family.clone()).show_ui(ui, |ui| {
+                for f in ["Segoe UI", "Segoe UI Semibold", "Bahnschrift", "Arial", "Verdana", "Tahoma", "Consolas"] {
+                    ui.selectable_value(&mut self.edit.overlay.font_family, f.to_owned(), f);
+                }
+            });
             ui.end_row();
         });
-        section(ui, self.t("stash_prices"));
-        egui::Grid::new("stash").num_columns(2).spacing([18.0, 8.0]).show(ui, |ui| {
-            ui.label(self.t("stash_size"));
-            let mut pct = (self.edit.stash.size * 100.0).round() as u32;
-            if ui.add(egui::Slider::new(&mut pct, 70..=160).suffix(" %")).changed() {
-                self.edit.stash.size = pct as f32 / 100.0;
-            }
-            ui.end_row();
-        });
+
         section(ui, self.t("messages"));
-        egui::Grid::new("msg").num_columns(2).spacing([18.0, 8.0]).show(ui, |ui| {
+        grid(ui, "msg", |ui| {
             ui.label(self.t("failure_message_time"));
-            let mut secs = self.edit.overlay.error_duration_ms as f32 / 1000.0;
-            if ui.add(egui::Slider::new(&mut secs, 0.3..=10.0).suffix(" s").fixed_decimals(1)).changed() {
-                self.edit.overlay.error_duration_ms = (secs * 1000.0).round() as u64;
-            }
+            secs_slider(ui, &mut self.edit.overlay.error_duration_ms, 0.3..=10.0, comma);
             ui.end_row();
-            ui.label(self.t("screenshots"));
+            label_help(ui, self.t("screenshots"), self.t("keeps_reads_from_seeing_the_card"));
             let label = self.t("hide_the_card_from_captures");
-            ui.checkbox(&mut self.edit.overlay.hide_from_captures, label).on_hover_text(self.t("keeps_reads_from_seeing_the_card"));
+            ui.checkbox(&mut self.edit.overlay.hide_from_captures, label);
             ui.end_row();
         });
     }
@@ -538,77 +606,47 @@ impl SettingsApp {
         ];
         let value = if tooltip { &mut self.edit.overlay.tooltip_side } else { &mut self.edit.overlay.inspect_side };
         let current = names.iter().find(|(s, _)| s == value).map_or("", |(_, n)| *n);
-        egui::ComboBox::from_id_salt(id).width(300.0).selected_text(current).show_ui(ui, |ui| {
+        egui::ComboBox::from_id_salt(id).width(COMBO).selected_text(current).show_ui(ui, |ui| {
             for (s, n) in names {
                 ui.selectable_value(value, s, n);
             }
         });
     }
 
-    fn tab_look(&mut self, ui: &mut egui::Ui) {
-        section(ui, self.t("size_and_readability"));
-        egui::Grid::new("look").num_columns(2).spacing([18.0, 8.0]).show(ui, |ui| {
-            ui.label(self.t("size"));
-            let mut pct = (self.edit.overlay.scale * 100.0).round() as u32;
-            if ui.add(egui::Slider::new(&mut pct, 50..=300).suffix(" %")).on_hover_text(self.t("on_top_of_the_game_ui_scale")).changed() {
-                self.edit.overlay.scale = pct as f32 / 100.0;
-            }
-            ui.end_row();
-            ui.label(self.t("background_opacity"));
-            let mut pct = (self.edit.overlay.opacity * 100.0).round() as u32;
-            if ui.add(egui::Slider::new(&mut pct, 20..=100).suffix(" %")).changed() {
-                self.edit.overlay.opacity = pct as f32 / 100.0;
-            }
-            ui.end_row();
-            ui.label(self.t("spacing"));
-            ui.horizontal(|ui| {
-                let label = self.t("comfortable");
-                ui.radio_value(&mut self.edit.overlay.density, Density::Comfortable, label);
-                let label = self.t("compact");
-                ui.radio_value(&mut self.edit.overlay.density, Density::Compact, label);
-            });
-            ui.end_row();
-            ui.label(self.t("font"));
-            // Other installed fonts can be set in config.toml.
-            egui::ComboBox::from_id_salt("font").width(200.0).selected_text(self.edit.overlay.font_family.clone()).show_ui(ui, |ui| {
-                for f in ["Segoe UI", "Segoe UI Semibold", "Bahnschrift", "Arial", "Verdana", "Tahoma", "Consolas"] {
-                    ui.selectable_value(&mut self.edit.overlay.font_family, f.to_owned(), f);
-                }
-            });
-            ui.end_row();
-        });
-    }
-
     fn tab_content(&mut self, ui: &mut egui::Ui) {
-        section(ui, self.t("rows_shown"));
+        self.load_catalog();
+        let l = labels::for_locale(self.ui_locale());
         let texts = self.texts();
         let t = |key: &str| texts.get(&format!("settings.{key}"));
-        let available = self.resolved().advice_available();
-        let tracked = self.tracker.progress.as_ref().and_then(|p| p.intel_center_level);
+        let s = self.resolved();
+        let available = s.advice_available();
+
+        section(ui, t("rows_shown"));
         let f = &mut self.edit.overlay.fields;
-        ui.add_enabled(available, egui::Checkbox::new(&mut f.advice, t("advice_sell_on_the_flea_or_to_a")))
-            .on_disabled_hover_text(t("set_the_intelligence_center_level"));
+        ui.add_enabled(available, egui::Checkbox::new(&mut f.advice, t("advice_sell_on_the_flea_or_to_a")));
+        if !available {
+            ui.indent("advice_off", |ui| hint(ui, t("set_the_intelligence_center_level")));
+        }
         ui.checkbox(&mut f.flea_recent, t("recent_flea_price"));
         ui.checkbox(&mut f.avg24h, t("24_h_average"));
         ui.checkbox(&mut f.change_48h, t("48_h_trend"));
         ui.checkbox(&mut f.best_trader, t("best_trader"));
         ui.checkbox(&mut f.per_slot, t("price_per_slot"));
-        ui.checkbox(&mut f.flea_fee, t("flea_listing_fee"));
+        ui.checkbox(&mut f.flea_fee, t("flea_fee"));
         ui.checkbox(&mut f.subtitle, t("subtitle_short_name_size_mode"));
         ui.checkbox(&mut f.freshness, t("price_age"));
 
         section(ui, t("flea_or_trader"));
         hint(ui, t("the_flea_is_advised_when_after_the"));
-        egui::Grid::new("sell").num_columns(2).spacing([18.0, 8.0]).show(ui, |ui| {
+        grid(ui, "sell", |ui| {
             ui.label(t("flea_pays_at_least"));
             let mut pct = self.edit.sell.min_gain_percent.round() as u32;
             if ui.add(egui::Slider::new(&mut pct, 0..=100).suffix(" %").clamping(egui::SliderClamping::Never)).changed() {
                 self.edit.sell.min_gain_percent = pct.min(1000) as f32;
             }
             ui.end_row();
-            ui.label(t("and_at_least"));
-            ui.add(egui::DragValue::new(&mut self.edit.sell.min_gain_rub).range(0..=10_000_000).speed(250.0).suffix(" ₽"))
-                .on_hover_text(t("0_no_minimum"));
+            label_help(ui, t("and_at_least"), t("0_no_minimum"));
+            ui.add(egui::DragValue::new(&mut self.edit.sell.min_gain_rub).range(0..=10_000_000).speed(250.0).suffix(" ₽"));
             ui.end_row();
             ui.label(t("flea_price_used"));
             let refs = [
@@ -617,50 +655,62 @@ impl SettingsApp {
                 (FleaReference::Lowest, t("the_lower_of_both_cautious")),
             ];
             let current = refs.iter().find(|(r, _)| *r == self.edit.sell.flea_reference).map_or("", |(_, n)| *n);
-            egui::ComboBox::from_id_salt("flea_ref").width(260.0).selected_text(current).show_ui(ui, |ui| {
+            egui::ComboBox::from_id_salt("flea_ref").width(COMBO).selected_text(current).show_ui(ui, |ui| {
                 for (r, n) in refs {
                     ui.selectable_value(&mut self.edit.sell.flea_reference, r, n);
                 }
             });
             ui.end_row();
-        });
-
-        section(ui, t("flea_fee"));
-        hint(ui, t("fee_computed_with_the_game_formula"));
-        let ic3 = self.resolved().fees.intel_center_level.is_some_and(|l| l >= 3);
-        let focus = std::mem::take(&mut self.focus_ic);
-        egui::Grid::new("fees").num_columns(2).spacing([18.0, 8.0]).show(ui, |ui| {
-            let mode = self.edit.general.game_mode;
-            ui.label(t("intelligence_center"));
-            let row = ui.horizontal(|ui| {
-                let level = &mut self.edit.progress.mode_mut(mode).intel_center_level;
-                ui.selectable_value(level, None, tracked.map_or_else(|| t("not_set").to_owned(), |l| format!("TarkovTracker ({l})")));
-                for l in 0..=3u8 {
-                    ui.selectable_value(level, Some(l), format!("{}{l}", t("level")));
+            let ic3 = s.fees.intel_center_level.is_some_and(|l| l >= 3);
+            label_help(ui, t("level_3_reduction"), t("fee_computed_with_the_game_formula"));
+            ui.horizontal(|ui| {
+                ui.add_enabled(ic3, egui::Slider::new(&mut self.edit.fees.intel_center_discount_percent, 0..=100).suffix(" %"));
+                if ic3 {
+                    let total = f64::from(self.edit.fees.intel_center_discount_percent)
+                        * (1.0 + f64::from(s.character().hideout_management_level) * 0.01);
+                    let total = decimals(total, l.decimal_comma);
+                    ui.label(t("effective_reduction").replace("{}", &total));
                 }
             });
-            if focus {
-                row.response.scroll_to_me(Some(egui::Align::Center));
-                row.response.highlight();
-            }
-            ui.end_row();
-            ui.label(t("level_3_reduction"));
-            ui.add_enabled(ic3, egui::Slider::new(&mut self.edit.fees.intel_center_discount_percent, 0..=100).suffix(" %"))
-                .on_hover_text(t("30_in_game"));
-            ui.end_row();
-            ui.label(t("hideout_management"));
-            ui.add_enabled(
-                ic3,
-                egui::Slider::new(&mut self.edit.progress.mode_mut(mode).hideout_management_level, 0..=51).prefix(t("level")),
-            );
-            ui.end_row();
-            ui.label(t("effective_reduction"));
-            let f = &self.edit.fees;
-            let skill = f64::from(self.edit.progress.mode(mode).hideout_management_level);
-            let eff = if ic3 { f64::from(f.intel_center_discount_percent) * (1.0 + skill * 0.01) } else { 0.0 };
-            ui.label(RichText::new(format!("{eff:.1} %")).strong());
             ui.end_row();
         });
+
+        section(ui, t("needs_title"));
+        hint(ui, t("needs_hint"));
+        let mode = self.edit.general.game_mode;
+        let shared = &mut self.edit.needs;
+        let needs = &mut self.edit.progress.mode_mut(mode).needs;
+        grid(ui, "needs", |ui| {
+            for (name, value) in [(l.need_hideout, &mut needs.hideout), (l.need_quests, &mut needs.quests)] {
+                ui.label(format!("{name} ({})", l.game_mode(mode)));
+                ui.horizontal(|ui| {
+                    ui.selectable_value(value, NeedMode::Tracker, t("needs_tracker")).on_hover_text(t("needs_tracker_hint"));
+                    ui.selectable_value(value, NeedMode::Always, t("needs_always")).on_hover_text(t("needs_always_hint"));
+                    ui.selectable_value(value, NeedMode::Off, t("needs_off"));
+                });
+                ui.end_row();
+            }
+        });
+        let shown = needs.hideout != NeedMode::Off || needs.quests != NeedMode::Off;
+        let follows = needs.hideout == NeedMode::Tracker || needs.quests == NeedMode::Tracker;
+        if follows && self.tracker.progress.is_none() {
+            hint(ui, t("needs_no_tracker"));
+        }
+        ui.horizontal(|ui| {
+            ui.add_enabled(shown, egui::Checkbox::new(&mut shared.found_in_raid, t("needs_fir")));
+            help_icon(ui, t("needs_fir_hint"));
+        });
+
+        section(ui, t("stash_prices"));
+        hint(ui, t("stash_prices_hint"));
+        grid(ui, "stash", |ui| {
+            ui.label(t("stash_size"));
+            pct_slider(ui, &mut self.edit.stash.size, 70..=160);
+            ui.end_row();
+        });
+        ui.add_enabled(shown, egui::Checkbox::new(&mut shared.labels, t("needs_labels")));
+        let judged = self.edit.overlay.fields.ammo_keep;
+        ui.add_enabled(judged, egui::Checkbox::new(&mut self.edit.overlay.ammo.labels, t("band_labels")));
     }
 
     /// Settings in use: the edited ones, completed by the tracker.
@@ -677,47 +727,65 @@ impl SettingsApp {
         if self.catalog.as_ref().is_none_or(|c| c.mode() != self.edit.general.game_mode) {
             self.catalog_mtime = self.items_mtime();
             self.preview_of = None;
-            self.catalog = crate::ammo_ui::local_catalog(&self.edit, &self.paths).map_err(|e| tracing::warn!("ammo settings: {e:#}")).ok();
+            self.catalog = crate::ammo_ui::local_catalog(&self.edit, &self.paths).map_err(|e| tracing::warn!("settings items: {e:#}")).ok();
         }
     }
 
     fn tab_ammo(&mut self, ui: &mut egui::Ui) {
         self.load_catalog();
-        let mode = self.edit.general.game_mode;
-        let l = labels::for_locale(self.ui_locale());
         section(ui, self.t("keep_title"));
         hint(ui, self.t("keep_hint"));
+        let tracked = self.tracker.progress.as_ref();
+        if self.catalog.as_ref().is_some_and(|c| crate::app::buyer(&self.edit, c, tracked).is_none()) {
+            let warning = format!("⚠ {}", self.t("ammo_no_trader_level"));
+            if ui.link(RichText::new(warning).color(WARNING)).clicked() {
+                self.open(Tab::Character);
+            }
+            ui.add_space(4.0);
+        }
         let label = self.t("keep_show");
         ui.checkbox(&mut self.edit.overlay.fields.ammo_keep, label);
         self.ammo_bands(ui);
+
+        section(ui, self.t("ammo_chart"));
+        grid(ui, "ammo", |ui| {
+            label_help(ui, self.t("ammo_size"), self.t("ammo_size_hint"));
+            pct_slider(ui, &mut self.edit.ammo.size, 40..=100);
+            ui.end_row();
+        });
+    }
+
+    /// Quests that let the traders sell more rounds.
+    fn ammo_quests(&mut self, ui: &mut egui::Ui) {
+        let mode = self.edit.general.game_mode;
+        let l = labels::for_locale(self.ui_locale());
         let texts = self.texts();
         let t = |key: &str| texts.get(&format!("settings.{key}"));
-        let Some(catalog) = &self.catalog else {
-            ui.label(l.data_loading);
-            return;
-        };
+        let Some(catalog) = &self.catalog else { return };
         let tracked = self.tracker.progress.as_ref();
-        let known = crate::app::buyer(&self.edit, catalog, tracked).is_some();
         let progress = self.edit.progress.mode_mut(mode);
-        if !known {
-            let warning = format!("⚠ {}", t("ammo_no_trader_level"));
-            if ui.link(RichText::new(warning).color(WARNING)).clicked() {
-                self.tab = Tab::Tracker;
-            }
-        }
         let offers = ammo_offers(catalog);
         section(ui, t("ammo_quests"));
         hint(ui, t("ammo_quests_hint"));
-        egui::Grid::new("quests").num_columns(3).spacing([18.0, 8.0]).show(ui, |ui| {
+        egui::Grid::new("quests").num_columns(3).min_col_width(0.0).spacing([18.0, 8.0]).show(ui, |ui| {
             for QuestRounds { quest, name, rounds, page } in quest_rounds(catalog, &offers) {
                 let mut done = progress.quests.get(&quest).copied();
                 ui.label(rounds);
-                ui.horizontal(|ui| {
-                    let auto = tracked.map(|p| if p.quests.contains(&quest) { t("yes") } else { t("no") });
-                    ui.selectable_value(&mut done, None, auto.map_or_else(|| t("not_set").to_owned(), |v| format!("TarkovTracker ({v})")));
-                    ui.selectable_value(&mut done, Some(true), t("yes"));
-                    ui.selectable_value(&mut done, Some(false), t("no"));
-                });
+                if let Some(p) = tracked {
+                    let auto = if p.quests.contains(&quest) { t("yes") } else { t("no") };
+                    choice(ui, &mut done, &format!("TarkovTracker ({auto})"), &[(true, t("yes").into()), (false, t("no").into())]);
+                } else {
+                    // Without a tracker, not set is no: nothing is stored, so a
+                    // token added later is not overridden.
+                    ui.horizontal(|ui| {
+                        if ui.selectable_label(done == Some(true), t("yes")).clicked() {
+                            done = Some(true);
+                        }
+                        if quiet(ui, done != Some(true), t("no"), 0.0).clicked() {
+                            done = None;
+                        }
+                    });
+                }
                 let title = l.pair(t("quest"), name.as_deref().unwrap_or("?"));
                 if quest_help(ui, &title, page.is_some().then(|| t("quest_wiki")))
                     && let Some(page) = &page
@@ -734,38 +802,44 @@ impl SettingsApp {
     }
 
     /// Game mode in use, above every tab, and the only place to change it. The
-    /// settings of the character below are those of this mode.
+    /// settings of the character are those of this mode.
     fn mode_bar(&mut self, ui: &mut egui::Ui) {
         let mode = self.edit.general.game_mode;
         let l = labels::for_locale(self.ui_locale());
         let frame = egui::Frame::new().fill(Color32::from_gray(34)).corner_radius(4.0).inner_margin(egui::Margin::symmetric(10, 6));
         frame.show(ui, |ui| {
-            ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
+                ui.set_width(ui.available_width());
                 ui.label(RichText::new(self.t("active_mode")).strong());
                 for m in GameMode::ALL {
                     ui.selectable_value(&mut self.edit.general.game_mode, m, RichText::new(l.game_mode(m)).size(15.0));
                 }
+                ui.add_space(16.0);
+                let label = self.t("follow_the_mode_picked_in_the_game");
+                ui.checkbox(&mut self.edit.general.follow_game_mode, label);
+                help_icon(ui, self.t("read_from_the_game_logs_like"));
             });
-            ui.label(RichText::new(self.t("active_mode_hint")).weak());
         });
-        ui.add_space(6.0);
+        ui.add_space(4.0);
         if mode != self.edit.general.game_mode {
             // Another character.
             self.read_trackers();
         }
     }
 
-    fn tab_tracker(&mut self, ui: &mut egui::Ui) {
+    /// Everything about the player, which each mode has its own.
+    fn tab_character(&mut self, ui: &mut egui::Ui) {
         self.load_catalog();
         let mode = self.edit.general.game_mode;
         let l = labels::for_locale(self.ui_locale());
-        section(ui, "TarkovTracker");
+        ui.add_space(6.0);
+        hint(ui, &self.t("active_mode_hint").replace("{}", l.game_mode(mode)));
+        section(ui, self.t("tracker_title"));
         hint(ui, self.t("tracker_hint"));
         self.token_entry(ui);
         self.token_rows(ui);
-
-        if self.edit.progress.mode(mode).token.token_for(mode).is_some() {
+        if GameMode::ALL.iter().any(|&m| self.edit.progress.mode(m).token.token_for(m).is_some()) {
+            ui.add_space(4.0);
             ui.horizontal(|ui| {
                 ui.label(self.t("tracker_every"));
                 let secs = &mut self.edit.progress.refresh_interval_secs;
@@ -780,34 +854,32 @@ impl SettingsApp {
                 }
             });
         }
-
+        self.hideout(ui);
         self.trader_levels(ui);
+        self.ammo_quests(ui);
+    }
 
-        section(ui, self.t("needs_title"));
-        hint(ui, self.t("needs_hint"));
-        let texts = self.texts();
-        let t = |key: &str| texts.get(&format!("settings.{key}"));
-        let shared = &mut self.edit.needs;
-        let needs = &mut self.edit.progress.mode_mut(mode).needs;
-        egui::Grid::new("needs").num_columns(2).spacing([18.0, 8.0]).show(ui, |ui| {
-            for (name, value) in [(l.need_hideout, &mut needs.hideout), (l.need_quests, &mut needs.quests)] {
-                ui.label(name);
-                ui.horizontal(|ui| {
-                    ui.selectable_value(value, NeedMode::Tracker, t("needs_tracker")).on_hover_text(t("needs_tracker_hint"));
-                    ui.selectable_value(value, NeedMode::Always, t("needs_always")).on_hover_text(t("needs_always_hint"));
-                    ui.selectable_value(value, NeedMode::Off, t("needs_off"));
-                });
-                ui.end_row();
+    /// What sets the flea fee.
+    fn hideout(&mut self, ui: &mut egui::Ui) {
+        section(ui, self.t("hideout"));
+        hint(ui, self.t("hideout_hint"));
+        let mode = self.edit.general.game_mode;
+        let focus = std::mem::take(&mut self.focus_ic);
+        let ic3 = self.resolved().fees.intel_center_level.is_some_and(|l| l >= 3);
+        let auto = self.tracker.progress.as_ref().and_then(|p| p.intel_center_level);
+        let auto = auto.map_or_else(|| self.t("not_set").to_owned(), |l| format!("TarkovTracker ({l})"));
+        grid(ui, "hideout", |ui| {
+            let label = ui.label(self.t("intelligence_center"));
+            if focus {
+                label.scroll_to_me(Some(egui::Align::Center));
             }
+            choice(ui, &mut self.edit.progress.mode_mut(mode).intel_center_level, &auto, &[0, 1, 2, 3].map(|l| (l, l.to_string())));
+            ui.end_row();
+            label_help(ui, self.t("hideout_management"), self.t("hideout_management_hint"));
+            let level = &mut self.edit.progress.mode_mut(mode).hideout_management_level;
+            ui.add_enabled(ic3, egui::Slider::new(level, 0..=51));
+            ui.end_row();
         });
-        let shown = needs.hideout != NeedMode::Off || needs.quests != NeedMode::Off;
-        ui.add_enabled(shown, egui::Checkbox::new(&mut shared.labels, t("needs_labels")));
-        let fir = egui::Checkbox::new(&mut shared.found_in_raid, t("needs_fir"));
-        ui.add_enabled(shown, fir).on_hover_text(t("needs_fir_hint"));
-        let follows = needs.hideout == NeedMode::Tracker || needs.quests == NeedMode::Tracker;
-        if follows && self.tracker.progress.is_none() {
-            ui.label(RichText::new(format!("⚠ {}", t("needs_no_tracker"))).color(WARNING));
-        }
     }
 
     /// Loyalty level of each trader: the one of the tracker, or a number.
@@ -821,21 +893,19 @@ impl SettingsApp {
         let progress = self.edit.progress.mode_mut(mode);
         section(ui, t("trader_levels"));
         hint(ui, t("trader_levels_hint"));
-        if !known {
-            ui.label(RichText::new(format!("⚠ {}", t("trader_levels_missing"))).color(WARNING));
-        }
-        egui::Grid::new("traders").num_columns(2).spacing([18.0, 8.0]).show(ui, |ui| {
+        grid(ui, "traders", |ui| {
             for trader in catalog.traders().iter().filter(|t| t.pays_by_level()) {
                 let mut level = progress.traders.get(&trader.normalized_name).copied();
                 ui.label(trader.display_name());
-                ui.horizontal(|ui| {
-                    // The tracker leaves out the traders at level 1.
-                    let auto = tracked.filter(|p| !p.traders.is_empty()).map(|p| p.traders.get(&trader.id).copied().unwrap_or(1));
-                    ui.selectable_value(&mut level, None, auto.map_or_else(|| t("not_set").to_owned(), |l| format!("TarkovTracker ({l})")));
-                    for l in 1..=MAX_TRADER_LEVEL {
-                        ui.selectable_value(&mut level, Some(l), l.to_string());
-                    }
-                });
+                // The tracker leaves out the traders at level 1.
+                let auto = tracked.filter(|p| !p.traders.is_empty()).map(|p| p.traders.get(&trader.id).copied().unwrap_or(1));
+                let auto = match auto {
+                    Some(l) => format!("TarkovTracker ({l})"),
+                    None if known => t("level_by_default").to_owned(),
+                    None => t("not_set").to_owned(),
+                };
+                let levels: Vec<_> = (1..=MAX_TRADER_LEVEL).map(|l| (l, l.to_string())).collect();
+                choice(ui, &mut level, &auto, &levels);
                 match level {
                     Some(l) => progress.traders.insert(trader.normalized_name.clone(), l),
                     None => progress.traders.remove(&trader.normalized_name),
@@ -849,7 +919,7 @@ impl SettingsApp {
     fn ammo_bands(&mut self, ui: &mut egui::Ui) {
         let l = labels::for_locale(self.ui_locale());
         let names = [self.t("band_rare"), self.t("band_best"), self.t("band_skip")];
-        let rows = [self.t("band_seller"), self.t("band_labels")];
+        let seller = self.t("band_seller");
         let (penetration, neighbors) = (self.t("band_penetration"), self.t("band_neighbors"));
         let text_hint = self.t("band_text_hint");
         let enabled = self.edit.overlay.fields.ammo_keep;
@@ -874,9 +944,7 @@ impl SettingsApp {
             });
             ui.checkbox(&mut ammo.penetration, penetration);
             ui.add_enabled(ammo.penetration, egui::Checkbox::new(&mut ammo.neighbors, neighbors));
-            for (on, name) in [&mut ammo.seller, &mut ammo.labels].into_iter().zip(rows) {
-                ui.checkbox(on, name);
-            }
+            ui.checkbox(&mut ammo.seller, seller);
         });
         ui.add_space(6.0);
     }
@@ -931,16 +999,21 @@ impl SettingsApp {
                 let name = RichText::new(l.game_mode(mode));
                 ui.label(if mode == self.edit.general.game_mode { name.strong().color(GOLD) } else { name });
                 let Some((text, good)) = self.tracker_status(mode) else {
-                    ui.label(RichText::new(self.t("token_none")).weak());
+                    ui.label(RichText::new(self.t("token_none")).color(HINT));
                     ui.end_row();
                     continue;
                 };
                 ui.label(RichText::new(text).color(if good { FINE } else { WARNING }));
                 let sure = self.confirm_token == Some(mode);
-                if ui.button(self.t(if sure { "token_remove_sure" } else { "token_remove" })).clicked() {
-                    self.confirm_token = (!sure).then_some(mode);
-                    removed = sure.then_some(mode);
-                }
+                ui.horizontal(|ui| {
+                    if ui.button(self.t(if sure { "token_remove_sure" } else { "token_remove" })).clicked() {
+                        self.confirm_token = (!sure).then_some(mode);
+                        removed = sure.then_some(mode);
+                    }
+                    if sure && ui.button(self.t("cancel")).clicked() {
+                        self.confirm_token = None;
+                    }
+                });
                 ui.end_row();
             }
         });
@@ -977,11 +1050,11 @@ impl SettingsApp {
 
     /// The preview of these tabs shows a real item.
     fn real_preview(&self) -> bool {
-        matches!(self.tab, Tab::Ammo | Tab::Tracker)
+        matches!(self.tab, Tab::Ammo | Tab::Content | Tab::Character)
     }
 
     /// A real item for the preview: a round with the band being edited in the
-    /// ammo tab, an item needed in the hideout and for quests in the tracker tab.
+    /// ammo tab, else an item needed in the hideout and for quests.
     fn preview_real(&self) -> Option<Card> {
         let catalog = self.catalog.as_ref().filter(|_| self.real_preview())?;
         let s = self.resolved();
@@ -1023,20 +1096,20 @@ impl SettingsApp {
     }
 
     fn tab_general(&mut self, ui: &mut egui::Ui) {
-        section(ui, self.t("game"));
-        egui::Grid::new("general").num_columns(2).spacing([18.0, 8.0]).show(ui, |ui| {
-            ui.label(self.t("mode"));
-            let label = self.t("follow_the_mode_picked_in_the_game");
-            ui.checkbox(&mut self.edit.general.follow_game_mode, label).on_hover_text(self.t("read_from_the_game_logs_like"));
+        section(ui, self.t("languages"));
+        grid(ui, "languages", |ui| {
+            ui.label(self.t("rublens_language"));
+            let auto = self.t("automatic_windows");
+            language_combo(ui, "ui_lang", &mut self.edit.general.ui_language, auto, &crate::i18n::available());
             ui.end_row();
             ui.label(self.t("game_language"));
             let auto = self.t("automatic_game_settings");
             language_combo(ui, "game_lang", &mut self.edit.general.game_language, auto, &Locale::ALL);
             ui.end_row();
-            ui.label(self.t("rublens_language"));
-            let auto = self.t("automatic_windows");
-            language_combo(ui, "ui_lang", &mut self.edit.general.ui_language, auto, &crate::i18n::available());
-            ui.end_row();
+        });
+
+        section(ui, self.t("prices"));
+        grid(ui, "prices", |ui| {
             ui.label(self.t("price_refresh"));
             let mut min = (self.edit.data.refresh_interval_secs / 60) as u32;
             if ui.add(egui::Slider::new(&mut min, 1..=60).suffix(" min")).changed() {
@@ -1046,25 +1119,29 @@ impl SettingsApp {
         });
 
         section(ui, self.t("updates"));
-        ui.label(format!("{} {}", self.t("installed_version"), crate::update::CURRENT));
+        ui.horizontal(|ui| {
+            ui.label(format!("{} {}", self.t("installed_version"), crate::update::CURRENT));
+            if ui.button(self.t("check_now")).clicked() {
+                let msg = if self.notify && ts_overlay::notify_running(external::CHECK_UPDATE) {
+                    self.t("check_started_the_result_shows_on")
+                } else {
+                    self.t("rublens_is_not_running")
+                };
+                self.say(msg);
+            }
+        });
         let label = self.t("check_automatically");
         ui.checkbox(&mut self.edit.update.check, label);
-        let label = self.t("update_at_next_start");
         ui.add_enabled_ui(self.edit.update.check, |ui| {
-            ui.checkbox(&mut self.edit.update.auto_install, label);
-            ui.horizontal(|ui| {
-                ui.label(self.t("every"));
-                ui.add(egui::Slider::new(&mut self.edit.update.interval_hours, 1..=48).suffix(" h"));
+            ui.indent("update", |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(self.t("every"));
+                    ui.add(egui::Slider::new(&mut self.edit.update.interval_hours, 1..=48).suffix(" h"));
+                });
+                let label = self.t("update_at_next_start");
+                ui.checkbox(&mut self.edit.update.auto_install, label);
             });
         });
-        if ui.button(self.t("check_now")).clicked() {
-            let msg = if self.notify && ts_overlay::notify_running(external::CHECK_UPDATE) {
-                self.t("check_started_the_result_shows_on")
-            } else {
-                self.t("rublens_is_not_running")
-            };
-            self.say(msg);
-        }
 
         section(ui, self.t("files"));
         ui.horizontal(|ui| {
@@ -1075,16 +1152,42 @@ impl SettingsApp {
                 crate::app::open_with("explorer.exe", &self.paths.logs_dir);
             }
         });
-        ui.add_space(10.0);
-        let label = if self.confirm_reset { self.t("confirm_reset_everything") } else { self.t("reset_all_settings") };
-        if ui.button(label).clicked() {
-            if self.confirm_reset {
-                self.edit = Settings::default();
-                self.confirm_reset = false;
-            } else {
-                self.confirm_reset = true;
+
+        section(ui, self.t("reset"));
+        hint(ui, self.t("reset_hint"));
+        ui.horizontal(|ui| {
+            if !self.confirm_reset {
+                self.confirm_reset = ui.button(self.t("reset_all_settings")).clicked();
+                return;
             }
+            if ui.button(RichText::new(self.t("confirm_reset_everything")).color(WARNING)).clicked() {
+                self.reset();
+            }
+            if ui.button(self.t("cancel")).clicked() {
+                self.confirm_reset = false;
+            }
+        });
+    }
+
+    /// Back to the default settings. What describes the player is not a
+    /// preference: the tokens, levels and quests stay, with the active mode.
+    fn reset(&mut self) {
+        let old = std::mem::take(&mut self.edit);
+        self.edit.general.game_mode = old.general.game_mode;
+        for mode in GameMode::ALL {
+            let needs = self.edit.progress.mode(mode).needs;
+            *self.edit.progress.mode_mut(mode) = ts_config::ModeProgress { needs, ..old.progress.mode(mode).clone() };
         }
+        self.confirm_reset = false;
+    }
+
+    /// Goes to a tab. What waited for a second click or a key there is dropped.
+    fn open(&mut self, tab: Tab) {
+        self.tab = tab;
+        self.confirm_reset = false;
+        self.confirm_token = None;
+        self.capture = None;
+        self.capture_error = None;
     }
 
     /// Sample card shown in the preview, with the rows the game would show.
@@ -1122,8 +1225,13 @@ impl SettingsApp {
 
     fn preview_panel(&mut self, ui: &mut egui::Ui) {
         ui.heading(self.t("preview"));
-        hint(ui, self.t("actual_size_on_your_game_screen"));
         let ppp = ui.ctx().pixels_per_point();
+        let room = (ui.available_width() - 24.0) * ppp;
+        let shrunk = self.preview.as_ref().map(|(_, (w, _))| room / *w as f32).filter(|k| *k < 0.995);
+        match shrunk {
+            Some(k) => hint(ui, &self.t("preview_shrunk").replace("{}", &format!("{:.0}", k * 100.0))),
+            None => hint(ui, self.t("actual_size_on_your_game_screen")),
+        }
         if let Some((tex, (w, h))) = &self.preview {
             let max_w = ui.available_width() - 24.0;
             let mut size = Vec2::new(*w as f32 / ppp, *h as f32 / ppp);
@@ -1135,9 +1243,6 @@ impl SettingsApp {
                 ui.image((tex.id(), size));
             });
         }
-        ui.add_space(12.0);
-        ui.label(RichText::new(self.t("position_on_screen")).strong());
-        self.placement_map(ui);
         ui.add_space(10.0);
         if ui.button(self.t("test_in_game_5_s")).clicked() {
             if self.edit != self.saved {
@@ -1146,6 +1251,11 @@ impl SettingsApp {
             let ok = self.notify && ts_overlay::notify_running(external::PREVIEW);
             let msg = if ok { self.t("preview_shown_on_the_game_screen") } else { self.t("rublens_is_not_running") };
             self.say(msg);
+        }
+        if self.tab == Tab::Card {
+            ui.add_space(12.0);
+            ui.label(RichText::new(self.t("position_on_screen")).strong());
+            self.placement_map(ui);
         }
     }
 
@@ -1228,50 +1338,50 @@ impl SettingsApp {
         let ctx = ui.ctx().clone();
         self.refresh_preview(&ctx);
 
+        egui::Panel::top("head").show(ui, |ui| {
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.heading(RichText::new("Rublens").color(GOLD));
+                ui.add_space(12.0);
+                for (tab, key) in Tab::ALL {
+                    let label = RichText::new(self.t(key)).size(15.0);
+                    if ui.selectable_label(self.tab == tab, label).clicked() && self.tab != tab {
+                        self.open(tab);
+                    }
+                }
+            });
+            ui.add_space(4.0);
+            self.mode_bar(ui);
+            if self.tab != Tab::Character && !self.resolved().advice_available() && !self.waits_for_tracker() {
+                self.ic_warning(ui);
+            }
+        });
         egui::Panel::bottom("status").show(ui, |ui| {
             ui.horizontal(|ui| {
                 let msg = self.status.as_ref().filter(|(_, at)| at.elapsed() < Duration::from_secs(6)).map(|(m, _)| m.clone());
                 match msg {
                     Some(m) => ui.label(RichText::new(m).color(GOLD)),
-                    None => ui.label(RichText::new(self.t("changes_are_saved_and_applied")).weak()),
+                    None => ui.label(RichText::new(self.t("changes_are_saved_and_applied")).color(HINT)),
                 };
             });
         });
-        egui::Panel::right("preview").resizable(false).exact_size(440.0).show(ui, |ui| {
+        // A small window keeps the room for the settings.
+        let preview = if ui.available_width() < 1040.0 { 330.0 } else { 440.0 };
+        egui::Panel::right("preview").resizable(false).exact_size(preview).show(ui, |ui| {
             ui.add_space(8.0);
             egui::ScrollArea::vertical().id_salt("preview_scroll").show(ui, |ui| self.preview_panel(ui));
         });
         egui::CentralPanel::default().show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.heading(RichText::new("Rublens").color(GOLD));
-                ui.add_space(12.0);
-                for (tab, key) in [
-                    (Tab::Scan, "tab_scan"),
-                    (Tab::Display, "tab_display"),
-                    (Tab::Look, "tab_look"),
-                    (Tab::Content, "tab_content"),
-                    (Tab::Ammo, "tab_ammo"),
-                    (Tab::Tracker, "tab_tracker"),
-                    (Tab::General, "tab_general"),
-                ] {
-                    let label = self.t(key);
-                    ui.selectable_value(&mut self.tab, tab, RichText::new(label).size(15.0));
-                }
-            });
-            ui.separator();
-            self.mode_bar(ui);
-            if !self.resolved().advice_available() {
-                self.ic_warning(ui);
-            }
-            egui::ScrollArea::vertical().id_salt("settings_scroll").show(ui, |ui| {
-                ui.set_max_width(560.0);
+            // Each tab keeps its own place.
+            egui::ScrollArea::vertical().id_salt(("settings_scroll", self.tab)).show(ui, |ui| {
+                ui.set_max_width(ui.available_width().min(570.0));
                 match self.tab {
+                    Tab::Character => self.tab_character(ui),
                     Tab::Scan => self.tab_scan(ui),
-                    Tab::Display => self.tab_display(ui),
-                    Tab::Look => self.tab_look(ui),
+                    Tab::Card => self.tab_card(ui),
                     Tab::Content => self.tab_content(ui),
                     Tab::Ammo => self.tab_ammo(ui),
-                    Tab::Tracker => self.tab_tracker(ui),
+                    Tab::Shortcuts => self.tab_shortcuts(ui),
                     Tab::General => self.tab_general(ui),
                 }
                 ui.add_space(16.0);
@@ -1280,39 +1390,30 @@ impl SettingsApp {
 
         self.autosave(&ctx);
     }
-}
 
-impl SettingsApp {
-    /// Banner shown on every tab until the Intelligence Center level is set;
-    /// a click leads to that setting.
+    /// The first answer for the token of this mode is still to come.
+    fn waits_for_tracker(&self) -> bool {
+        let mode = self.edit.general.game_mode;
+        let token = self.edit.progress.mode(mode).token.token_for(mode).is_some();
+        token && self.tracker.read_at.is_none() && self.tracker.error.is_none()
+    }
+
+    /// Shown until the Intelligence Center level is known; a click leads to it.
     fn ic_warning(&mut self, ui: &mut egui::Ui) {
-        let text = self.t("flea_or_trader_advice_is_off_set");
-        let frame = egui::Frame::new()
-            .fill(Color32::from_rgb(58, 46, 20))
-            .stroke(egui::Stroke::new(1.0, GOLD))
-            .corner_radius(4.0)
-            .inner_margin(egui::Margin::symmetric(10, 6));
-        let response = frame
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.label(RichText::new(text).color(GOLD));
-            })
-            .response
-            .interact(egui::Sense::click())
-            .on_hover_cursor(egui::CursorIcon::PointingHand);
-        if response.clicked() {
-            self.tab = Tab::Content;
+        let text = format!("⚠ {}", self.t("flea_or_trader_advice_is_off_set"));
+        if ui.link(RichText::new(text).color(WARNING)).clicked() {
+            self.open(Tab::Character);
             self.focus_ic = true;
         }
-        ui.add_space(6.0);
+        ui.add_space(4.0);
     }
 }
 
-/// Page where the player creates a token.
 /// Text of something that works, and of something to look at.
 const FINE: Color32 = Color32::from_rgb(0x86, 0xC9, 0x8A);
 const WARNING: Color32 = Color32::from_rgb(0xE6, 0xA0, 0x4A);
 
+/// Page where the player creates a token.
 const TRACKER_PAGE: &str = "https://tarkovtracker.org/settings#api";
 /// Caliber of the round shown in the preview.
 const PREVIEW_CALIBER: &str = "Caliber556x45NATO";
@@ -1384,13 +1485,79 @@ fn section(ui: &mut egui::Ui, title: &str) {
 }
 
 fn hint(ui: &mut egui::Ui, text: &str) {
-    ui.label(RichText::new(text).weak());
+    ui.label(RichText::new(text).color(HINT));
     ui.add_space(4.0);
 }
 
-fn pct_slider(ui: &mut egui::Ui, v: &mut f32) {
+/// Explanations, readable without standing out.
+const HINT: Color32 = Color32::from_gray(155);
+/// Width of the labels and of the lists, the same in every tab: the controls
+/// line up.
+const LABELS: f32 = 225.0;
+const COMBO: f32 = 230.0;
+
+/// Settings one under the other: a label, then its control.
+fn grid(ui: &mut egui::Ui, id: &str, rows: impl FnOnce(&mut egui::Ui)) {
+    egui::Grid::new(id).num_columns(2).min_col_width(LABELS).spacing([18.0, 8.0]).show(ui, rows);
+}
+
+/// "?" icon that explains the setting beside it when hovered.
+fn help_icon(ui: &mut egui::Ui, text: &str) {
+    let icon = egui::Button::new(RichText::new("?").strong()).small().corner_radius(8.0).sense(Sense::hover());
+    ui.add(icon).on_hover_text(text);
+}
+
+fn label_help(ui: &mut egui::Ui, label: &str, help: &str) {
+    ui.horizontal(|ui| {
+        ui.label(label);
+        help_icon(ui, help);
+    });
+}
+
+/// Selected without the accent color: a value nobody chose.
+fn quiet(ui: &mut egui::Ui, selected: bool, text: &str, width: f32) -> egui::Response {
+    ui.scope(|ui| {
+        let selection = &mut ui.visuals_mut().selection;
+        selection.bg_fill = Color32::from_gray(58);
+        selection.stroke.color = Color32::from_gray(215);
+        ui.add(egui::Button::selectable(selected, text).min_size(Vec2::new(width, 0.0)))
+    })
+    .inner
+}
+
+/// An automatic value, or one set by hand. Only the latter stands out.
+fn choice<T: Copy + PartialEq>(ui: &mut egui::Ui, value: &mut Option<T>, auto: &str, values: &[(T, String)]) {
+    ui.horizontal(|ui| {
+        // Same width whatever the text: the values stay in place.
+        if quiet(ui, value.is_none(), auto, 130.0).clicked() {
+            *value = None;
+        }
+        for (v, name) in values {
+            ui.selectable_value(value, Some(*v), name);
+        }
+    });
+}
+
+fn decimals(v: f64, comma: bool) -> String {
+    let text = format!("{v:.1}");
+    if comma { text.replace('.', ",") } else { text }
+}
+
+/// Duration in seconds, stored in milliseconds.
+fn secs_slider(ui: &mut egui::Ui, ms: &mut u64, range: std::ops::RangeInclusive<f64>, comma: bool) {
+    let mut secs = *ms as f64 / 1000.0;
+    let slider = egui::Slider::new(&mut secs, range)
+        .suffix(" s")
+        .custom_formatter(move |v, _| decimals(v, comma))
+        .custom_parser(|text| text.trim().trim_end_matches('s').trim().replace(',', ".").parse().ok());
+    if ui.add(slider).changed() {
+        *ms = (secs * 1000.0).round() as u64;
+    }
+}
+
+fn pct_slider(ui: &mut egui::Ui, v: &mut f32, range: std::ops::RangeInclusive<u32>) {
     let mut pct = (*v * 100.0).round() as u32;
-    if ui.add(egui::Slider::new(&mut pct, 0..=100).suffix(" %")).changed() {
+    if ui.add(egui::Slider::new(&mut pct, range).suffix(" %")).changed() {
         *v = pct as f32 / 100.0;
     }
 }
@@ -1400,7 +1567,7 @@ fn language_combo(ui: &mut egui::Ui, id: &str, value: &mut LanguageSetting, auto
         LanguageSetting::Auto => auto.to_owned(),
         LanguageSetting::Fixed(l) => l.native_name().to_owned(),
     };
-    egui::ComboBox::from_id_salt(id).width(260.0).selected_text(current).show_ui(ui, |ui| {
+    egui::ComboBox::from_id_salt(id).width(COMBO).selected_text(current).show_ui(ui, |ui| {
         ui.selectable_value(value, LanguageSetting::Auto, auto);
         for &l in choices {
             ui.selectable_value(value, LanguageSetting::Fixed(l), l.native_name());
@@ -1418,14 +1585,18 @@ pub fn readme_shots(dir: &std::path::Path) -> Result<()> {
     shots(dir, Some(3), Locale::En, "")
 }
 
-/// Renders the scan and display tabs into `dir`, offscreen.
+/// Size of the documentation images, at twice the size of the window.
+const WINDOW: (u32, u32) = (2120, 1520);
+
+/// Renders the character and card tabs into `dir`, offscreen.
 fn shots(dir: &std::path::Path, intel_center_level: Option<u8>, ui: Locale, prefix: &str) -> Result<()> {
     shots_of(
         dir,
         intel_center_level,
         ui,
         prefix,
-        &[(Tab::Scan, DisplayMode::Card, "settings-scan.png"), (Tab::Display, DisplayMode::Panel, "settings-display.png")],
+        WINDOW,
+        &[(Tab::Character, DisplayMode::Card, "settings-character.png"), (Tab::Card, DisplayMode::Panel, "settings-card.png")],
     )
 }
 
@@ -1434,6 +1605,7 @@ fn shots_of(
     intel_center_level: Option<u8>,
     ui: Locale,
     prefix: &str,
+    size: (u32, u32),
     shots: &[(Tab, DisplayMode, &str)],
 ) -> Result<()> {
     let tmp = std::env::temp_dir().join(format!("ts-readme-{prefix}{}", std::process::id()));
@@ -1447,8 +1619,7 @@ fn shots_of(
     if intel_center_level.is_some() {
         app.edit.progress.pvp.traders = [("prapor", 3), ("peacekeeper", 3), ("jaeger", 2)].map(|(t, l)| (t.to_owned(), l)).into();
     } else {
-        // Shows the settings that need a token.
-        app.edit.progress.pvp.token.0 = "PVP_demo".into();
+        // Shows the settings that need a token, and the warning without one.
         app.edit.progress.season.token.0 = "SZN_demo".into();
     }
     app.edit.scan.auto.enabled = true;
@@ -1468,7 +1639,7 @@ fn shots_of(
         app.saved = app.edit.clone();
         app.changed_at = None;
         app.status = None;
-        let canvas = snap.render((2120, 1520), 2.0, visuals().panel_fill, |ui| app.draw(ui));
+        let canvas = snap.render(size, 2.0, visuals().panel_fill, |ui| app.draw(ui));
         let frame =
             ts_capture::Frame { width: canvas.width, height: canvas.height, origin: ts_platform::Point::new(0, 0), bgra: canvas.to_bgra() };
         frame.save_png(&dir.join(format!("{prefix}{file}")))?;
@@ -1517,16 +1688,18 @@ mod tests {
         let dir = std::path::PathBuf::from(std::env::var("RUBLENS_SHOTS").expect("RUBLENS_SHOTS"));
         std::fs::create_dir_all(&dir).unwrap();
         let all = [
+            (Tab::Character, DisplayMode::Card, "character.png"),
             (Tab::Scan, DisplayMode::Card, "scan.png"),
-            (Tab::Display, DisplayMode::Card, "display-card.png"),
-            (Tab::Display, DisplayMode::Panel, "display-panel.png"),
-            (Tab::Look, DisplayMode::Card, "look.png"),
+            (Tab::Card, DisplayMode::Card, "card.png"),
+            (Tab::Card, DisplayMode::Panel, "panel.png"),
             (Tab::Content, DisplayMode::Card, "content.png"),
             (Tab::Ammo, DisplayMode::Card, "ammo.png"),
-            (Tab::Tracker, DisplayMode::Card, "tracker.png"),
+            (Tab::Shortcuts, DisplayMode::Card, "shortcuts.png"),
             (Tab::General, DisplayMode::Card, "general.png"),
         ];
-        shots_of(&dir, intel_center_level, ui, prefix, &all).unwrap();
+        // Whole tabs, without scrolling, then the smallest window.
+        shots_of(&dir, intel_center_level, ui, prefix, (2120, 2300), &all).unwrap();
+        shots_of(&dir, intel_center_level, ui, &format!("{prefix}small-"), (1800, 1120), &all).unwrap();
     }
 
     /// Temporary folder owned by the test, removed at the end.
@@ -1595,7 +1768,7 @@ mod tests {
         let dir = TempDir::new("tabs");
         let mut app = app(dir.path());
         let ctx = egui::Context::default();
-        for tab in [Tab::Scan, Tab::Display, Tab::Look, Tab::Content, Tab::Ammo, Tab::Tracker, Tab::General] {
+        for (tab, _) in Tab::ALL {
             app.tab = tab;
             for display in [DisplayMode::Card, DisplayMode::Panel] {
                 app.edit.overlay.display = display;
@@ -1748,6 +1921,74 @@ mod tests {
         };
         let (down, up) = (run(vec![button(true)]).0, run(vec![button(false)]).0);
         assert!(!down && up, "one page per click");
+    }
+
+    #[test]
+    fn a_reset_keeps_the_player() {
+        let dir = TempDir::new("reset");
+        let mut app = app(dir.path());
+        app.edit.general.game_mode = GameMode::Season;
+        app.edit.overlay.scale = 2.0;
+        app.edit.progress.refresh_interval_secs = 1200;
+        app.edit.progress.season.token.0 = "SZN_abc".into();
+        app.edit.progress.season.traders.insert("mechanic".into(), 2);
+        app.edit.progress.season.needs.quests = NeedMode::Off;
+        app.reset();
+        let (s, d) = (&app.edit, Settings::default());
+        assert_eq!((s.overlay.scale, s.progress.refresh_interval_secs), (d.overlay.scale, d.progress.refresh_interval_secs));
+        assert_eq!(s.progress.season.needs, d.progress.season.needs);
+        assert_eq!((s.general.game_mode, s.progress.season.token.0.as_str()), (GameMode::Season, "SZN_abc"));
+        assert_eq!(s.progress.season.traders["mechanic"], 2);
+    }
+
+    #[test]
+    fn leaving_a_tab_drops_what_waited_there() {
+        let dir = TempDir::new("leave");
+        let mut app = app(dir.path());
+        (app.confirm_reset, app.confirm_token, app.capture) = (true, Some(GameMode::Pve), Some(Slot::Hover));
+        app.open(Tab::Content);
+        assert_eq!((app.confirm_reset, app.confirm_token, app.capture), (false, None, None));
+    }
+
+    /// Every tab can be reached and nothing is cut, down to the smallest window.
+    #[test]
+    fn everything_fits_in_the_smallest_window() {
+        let dir = TempDir::new("small");
+        let mut app = app(dir.path());
+        for mode in GameMode::ALL {
+            let prefix = ["PVP_a", "PVE_a", "SZN_a"].into_iter().find(|t| ts_config::Secret::mode_of(t) == Some(mode)).unwrap();
+            app.edit.progress.mode_mut(mode).token.0 = prefix.into();
+        }
+        app.trackers.iter_mut().for_each(|t| t.error = Some(TrackerError::Quota));
+        let ctx = egui::Context::default();
+        ctx.set_fonts(fonts());
+        let mut cut = std::collections::BTreeSet::new();
+        for locale in [Locale::Fr, Locale::En] {
+            app.edit.general.ui_language = LanguageSetting::Fixed(locale);
+            for (tab, _) in Tab::ALL {
+                for display in [DisplayMode::Card, DisplayMode::Panel] {
+                    app.tab = tab;
+                    app.edit.overlay.display = display;
+                    // Tall, to see the end of the tab.
+                    let screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(MIN_SIZE[0], 3000.0)));
+                    let mut last = vec![];
+                    for _ in 0..3 {
+                        let mut out = ctx.run_ui(egui::RawInput { screen_rect, ..Default::default() }, |ui| app.draw(ui));
+                        out.textures_delta.clear();
+                        last = out.shapes;
+                    }
+                    for shape in last {
+                        if let egui::Shape::Text(t) = &shape.shape {
+                            let (text, clip) = (t.visual_bounding_rect(), shape.clip_rect);
+                            if !t.galley.text().is_empty() && text.right() > clip.right() + 1.0 {
+                                cut.insert(format!("{locale:?} {tab:?} {display:?}: {}", t.galley.text()));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(cut.is_empty(), "cut: {cut:#?}");
     }
 
     #[test]
