@@ -219,6 +219,14 @@ impl SettingsApp {
     }
 
     fn save_now(&mut self) {
+        // The application may have followed the game to another mode since the
+        // last read: only a choice made here changes it.
+        if self.edit.general.game_mode == self.saved.general.game_mode
+            && mtime(&self.paths.config_file) != self.file_mtime
+            && let Ok(s) = self.store.reload()
+        {
+            self.edit.general.game_mode = s.general.game_mode;
+        }
         let edit = self.edit.clone();
         match self.store.update(move |s| *s = edit) {
             Ok(s) => {
@@ -613,7 +621,7 @@ impl SettingsApp {
         let focus = std::mem::take(&mut self.focus_ic);
         egui::Grid::new("fees").num_columns(2).spacing([18.0, 8.0]).show(ui, |ui| {
             let mode = self.edit.general.game_mode;
-            ui.label(format!("{} ({})", t("intelligence_center"), labels::for_locale(self.ui_locale()).game_mode(mode)));
+            ui.label(t("intelligence_center"));
             let row = ui.horizontal(|ui| {
                 let level = &mut self.edit.progress.mode_mut(mode).intel_center_level;
                 ui.selectable_value(level, None, tracked.map_or_else(|| t("not_set").to_owned(), |l| format!("TarkovTracker ({l})")));
@@ -631,12 +639,15 @@ impl SettingsApp {
                 .on_hover_text(t("30_in_game"));
             ui.end_row();
             ui.label(t("hideout_management"));
-            ui.add_enabled(ic3, egui::Slider::new(&mut self.edit.fees.hideout_management_level, 0..=51).prefix(t("level")));
+            ui.add_enabled(
+                ic3,
+                egui::Slider::new(&mut self.edit.progress.mode_mut(mode).hideout_management_level, 0..=51).prefix(t("level")),
+            );
             ui.end_row();
             ui.label(t("effective_reduction"));
             let f = &self.edit.fees;
-            let eff =
-                if ic3 { f64::from(f.intel_center_discount_percent) * (1.0 + f64::from(f.hideout_management_level) * 0.01) } else { 0.0 };
+            let skill = f64::from(self.edit.progress.mode(mode).hideout_management_level);
+            let eff = if ic3 { f64::from(f.intel_center_discount_percent) * (1.0 + skill * 0.01) } else { 0.0 };
             ui.label(RichText::new(format!("{eff:.1} %")).strong());
             ui.end_row();
         });
@@ -669,10 +680,6 @@ impl SettingsApp {
         let label = self.t("keep_show");
         ui.checkbox(&mut self.edit.overlay.fields.ammo_keep, label);
         self.ammo_bands(ui);
-        if !self.mode_row(ui) {
-            return;
-        }
-
         let texts = self.texts();
         let t = |key: &str| texts.get(&format!("settings.{key}"));
         let Some(catalog) = &self.catalog else {
@@ -712,21 +719,27 @@ impl SettingsApp {
         });
     }
 
-    /// Choice of the game mode. `false` when it just changed: the rest of the
-    /// tab is about the other character.
-    fn mode_row(&mut self, ui: &mut egui::Ui) -> bool {
+    /// Game mode in use, above every tab, and the only place to change it. The
+    /// settings of the character below are those of this mode.
+    fn mode_bar(&mut self, ui: &mut egui::Ui) {
         let mode = self.edit.general.game_mode;
         let l = labels::for_locale(self.ui_locale());
-        ui.horizontal(|ui| {
-            ui.label(self.t("mode"));
-            for m in GameMode::ALL {
-                ui.radio_value(&mut self.edit.general.game_mode, m, l.game_mode(m));
-            }
+        let frame = egui::Frame::new().fill(Color32::from_gray(34)).corner_radius(4.0).inner_margin(egui::Margin::symmetric(10, 6));
+        frame.show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(self.t("active_mode")).strong());
+                for m in GameMode::ALL {
+                    ui.selectable_value(&mut self.edit.general.game_mode, m, RichText::new(l.game_mode(m)).size(15.0));
+                }
+            });
+            ui.label(RichText::new(self.t("active_mode_hint")).weak());
         });
+        ui.add_space(6.0);
         if mode != self.edit.general.game_mode {
+            // Another character.
             self.tracker = tracker_state(&self.edit, &self.paths);
         }
-        mode == self.edit.general.game_mode
     }
 
     fn tab_tracker(&mut self, ui: &mut egui::Ui) {
@@ -735,9 +748,6 @@ impl SettingsApp {
         let l = labels::for_locale(self.ui_locale());
         section(ui, "TarkovTracker");
         hint(ui, self.t("tracker_hint"));
-        if !self.mode_row(ui) {
-            return;
-        }
         ui.horizontal(|ui| {
             ui.label(l.pair(self.t("tracker_token"), "").trim_end());
             let placeholder = format!("{}…", ts_config::Secret::prefix(mode));
@@ -780,7 +790,8 @@ impl SettingsApp {
         hint(ui, self.t("needs_hint"));
         let texts = self.texts();
         let t = |key: &str| texts.get(&format!("settings.{key}"));
-        let needs = &mut self.edit.needs;
+        let shared = &mut self.edit.needs;
+        let needs = &mut self.edit.progress.mode_mut(mode).needs;
         egui::Grid::new("needs").num_columns(2).spacing([18.0, 8.0]).show(ui, |ui| {
             for (name, value) in [(l.need_hideout, &mut needs.hideout), (l.need_quests, &mut needs.quests)] {
                 ui.label(name);
@@ -793,8 +804,8 @@ impl SettingsApp {
             }
         });
         let shown = needs.hideout != NeedMode::Off || needs.quests != NeedMode::Off;
-        ui.add_enabled(shown, egui::Checkbox::new(&mut needs.labels, t("needs_labels")));
-        let fir = egui::Checkbox::new(&mut needs.found_in_raid, t("needs_fir"));
+        ui.add_enabled(shown, egui::Checkbox::new(&mut shared.labels, t("needs_labels")));
+        let fir = egui::Checkbox::new(&mut shared.found_in_raid, t("needs_fir"));
         ui.add_enabled(shown, fir).on_hover_text(t("needs_fir_hint"));
         let follows = needs.hideout == NeedMode::Tracker || needs.quests == NeedMode::Tracker;
         if follows && self.tracker.progress.is_none() {
@@ -915,7 +926,7 @@ impl SettingsApp {
         } else {
             let icons = |i: &ts_core::Item| crate::app::wanted(&i.id, catalog, &s, progress).icons().len();
             // The usual example, unless the player is done with it.
-            let kinds = [s.needs.hideout, s.needs.quests].iter().filter(|&&m| m != ts_core::NeedMode::Off).count();
+            let kinds = [s.character().needs.hideout, s.character().needs.quests].iter().filter(|&&m| m != ts_core::NeedMode::Off).count();
             let usual = catalog.items().iter().find(|i| i.normalized_name == PREVIEW_NEEDED);
             usual.filter(|i| icons(i) == kinds).or_else(|| catalog.items().iter().max_by_key(|i| icons(i)))?
         };
@@ -943,18 +954,9 @@ impl SettingsApp {
     }
 
     fn tab_general(&mut self, ui: &mut egui::Ui) {
-        let l = labels::for_locale(self.ui_locale());
-        let mode = self.edit.general.game_mode;
         section(ui, self.t("game"));
         egui::Grid::new("general").num_columns(2).spacing([18.0, 8.0]).show(ui, |ui| {
             ui.label(self.t("mode"));
-            ui.horizontal(|ui| {
-                for m in GameMode::ALL {
-                    ui.radio_value(&mut self.edit.general.game_mode, m, l.game_mode(m));
-                }
-            });
-            ui.end_row();
-            ui.label("");
             let label = self.t("follow_the_mode_picked_in_the_game");
             ui.checkbox(&mut self.edit.general.follow_game_mode, label).on_hover_text(self.t("read_from_the_game_logs_like"));
             ui.end_row();
@@ -973,10 +975,6 @@ impl SettingsApp {
             }
             ui.end_row();
         });
-        if mode != self.edit.general.game_mode {
-            // Another character.
-            self.tracker = tracker_state(&self.edit, &self.paths);
-        }
 
         section(ui, self.t("updates"));
         ui.label(format!("{} {}", self.t("installed_version"), crate::update::CURRENT));
@@ -1192,6 +1190,7 @@ impl SettingsApp {
                 }
             });
             ui.separator();
+            self.mode_bar(ui);
             if !self.resolved().advice_available() {
                 self.ic_warning(ui);
             }
@@ -1354,7 +1353,7 @@ fn shots_of(
     let mut app = SettingsApp::new(store, paths, false);
     app.edit.general.ui_language = LanguageSetting::Fixed(ui);
     app.edit.progress.pvp.intel_center_level = intel_center_level;
-    app.edit.fees.hideout_management_level = 20;
+    app.edit.progress.pvp.hideout_management_level = 20;
     if intel_center_level.is_some() {
         app.edit.progress.pvp.traders = [("prapor", 3), ("peacekeeper", 3), ("jaeger", 2)].map(|(t, l)| (t.to_owned(), l)).into();
     } else {
@@ -1578,6 +1577,25 @@ mod tests {
         let saved = store.get();
         assert!(saved.scan.auto.enabled);
         assert_eq!(saved.overlay.display, DisplayMode::Panel);
+    }
+
+    /// The application follows the game while a change waits here.
+    #[test]
+    fn a_save_keeps_the_mode_picked_in_the_game() {
+        let dir = TempDir::new("mode");
+        let mut app = app(dir.path());
+        app.edit.progress.pvp.traders.insert("mechanic".into(), 2);
+        let (other, _) = ConfigStore::open(&app.paths.config_file).unwrap();
+        other.update(|s| s.general.game_mode = GameMode::Season).unwrap();
+        app.file_mtime = None;
+        app.save_now();
+        assert_eq!((app.edit.general.game_mode, app.edit.progress.pvp.traders["mechanic"]), (GameMode::Season, 2));
+        // A mode picked here wins.
+        app.edit.general.game_mode = GameMode::Pve;
+        other.update(|s| s.general.game_mode = GameMode::Regular).unwrap();
+        app.file_mtime = None;
+        app.save_now();
+        assert_eq!(app.store.get().general.game_mode, GameMode::Pve);
     }
 
     #[test]

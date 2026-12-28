@@ -140,9 +140,9 @@ By default, the card shows up next to the item. In panel mode, prices always sho
 
 ### PvP, PvE and PvP Seasonal
 
-Prices follow the mode you pick in the game's main menu. Rublens reads it from the game's own log files, like TarkovMonitor. Each mode has its own prices, trader levels, quests and Intelligence Center level. PvP Seasonal always follows the current season.
+Prices follow the mode you pick in the game's main menu. Rublens reads it from the game's own log files, like TarkovMonitor. Each mode has its own prices and its own character: token, trader levels, quests, hideout, Intelligence Center level and Hideout management skill. PvP Seasonal always follows the current season.
 
-You can still switch by hand with Ctrl+Alt+P, which goes to the next mode, or from the ₽ icon. A manual switch holds until you pick a mode in the game again.
+You can still switch by hand with Ctrl+Alt+P, which goes to the next mode, from the ₽ icon, or at the top of the settings. The settings show the active mode on every tab, and what you set for your character goes to that mode. A manual switch holds until you pick a mode in the game again.
 
 ### Settings
 
@@ -156,7 +156,9 @@ Every change applies at once, without a restart. The preview shows the card at i
 | Display | card or panel, side, gap, duration, when the card goes, panel position, ammo chart size, size of the labels on the items, screenshots |
 | Look | size, opacity, font, spacing |
 | Content | rows shown, flea or trader threshold, flea fee |
-| General | PvP, PvE or PvP Seasonal, languages, price refresh, updates |
+| Ammo | rounds to keep, texts of the bands, quests that unlock rounds |
+| Tracking | TarkovTracker token, trader levels, needs of the hideout and the quests |
+| General | following the mode of the game, languages, price refresh, updates |
 
 The game language, the resolution and the interface scale are detected automatically. The interface is available in English and French. A new language is one file in [apps/rublens/locales](apps/rublens/locales).
 

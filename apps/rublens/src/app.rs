@@ -1879,8 +1879,8 @@ pub fn verdict<'a>(item: &'a Item, catalog: &'a Catalog, buyer: Option<&Buyer>) 
 pub fn wanted(item: &str, catalog: &Catalog, s: &Settings, progress: Option<&Progress>) -> Wanted {
     let manual = &s.progress.mode(s.general.game_mode).quests;
     Wanted {
-        hideout: catalog.needs().for_hideout(item, s.needs.hideout, progress),
-        quests: catalog.needs().for_quests(item, s.needs.quests, progress, manual),
+        hideout: catalog.needs().for_hideout(item, s.character().needs.hideout, progress),
+        quests: catalog.needs().for_quests(item, s.character().needs.quests, progress, manual),
         fir: s.needs.found_in_raid,
     }
 }

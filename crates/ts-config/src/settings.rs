@@ -13,7 +13,7 @@ use ts_core::progress::MAX_TRADER_LEVEL;
 use ts_core::{FeeContext, FleaReference, GameMode, Locale, Manual, NeedMode, Progress, SellRules};
 
 /// Configuration schema version, for future migrations.
-pub const SCHEMA_VERSION: u32 = 4;
+pub const SCHEMA_VERSION: u32 = 5;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -155,7 +155,10 @@ pub struct FeeSettings {
     /// schema 4.
     #[serde(skip_serializing)]
     pub intel_center_level: Option<u8>,
-    /// Level of the "Hideout management" skill (0 to 51).
+    /// Level of the "Hideout management" skill (0 to 51) of the character in
+    /// use. Like the level above, it is set per mode; only read here from
+    /// files older than schema 5.
+    #[serde(skip_serializing)]
     pub hideout_management_level: u8,
     /// Flea fee discount at Intelligence Center level 3, in %
     /// (30 in the game).
@@ -282,6 +285,10 @@ pub struct ModeProgress {
     /// Intelligence Center level set by hand (0 to 3): it wins over the tracker.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub intel_center_level: Option<u8>,
+    /// Level of the "Hideout management" skill (0 to 51).
+    pub hideout_management_level: u8,
+    /// Which needs of the hideout and the quests are shown.
+    pub needs: ModeNeeds,
     /// Trader levels set by hand (`prapor = 3`): they win over the tracker.
     pub traders: BTreeMap<String, u8>,
     /// Quests set by hand as completed or not, by identifier.
@@ -381,13 +388,24 @@ impl Default for PriceCopySettings {
     }
 }
 
-/// What an item is needed for: `off`, `always` (every quest or level) or
-/// `tracker` (only what TarkovTracker says is left).
+/// What an item is needed for, by character: `off`, `always` (every quest or
+/// level) or `tracker` (only what TarkovTracker says is left).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ModeNeeds {
+    pub hideout: NeedMode,
+    pub quests: NeedMode,
+}
+
+/// How the needs are shown. What is shown is set per mode in [`ModeNeeds`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct NeedSettings {
-    pub hideout: NeedMode,
-    pub quests: NeedMode,
+    /// Only read from files older than schema 5: one choice for every mode.
+    #[serde(skip_serializing)]
+    hideout: Option<NeedMode>,
+    #[serde(skip_serializing)]
+    quests: Option<NeedMode>,
     /// Icons on the item prices too, not only on the card.
     pub labels: bool,
     /// Tell on the card whether the items must be found in raid.
@@ -396,7 +414,7 @@ pub struct NeedSettings {
 
 impl Default for NeedSettings {
     fn default() -> Self {
-        NeedSettings { hideout: NeedMode::default(), quests: NeedMode::default(), labels: true, found_in_raid: true }
+        NeedSettings { hideout: None, quests: None, labels: true, found_in_raid: true }
     }
 }
 
@@ -858,6 +876,16 @@ impl Settings {
                 mode.intel_center_level.get_or_insert(level);
             }
         }
+        // Before schema 5, the skill and the needs were shared by every mode.
+        let skill = std::mem::take(&mut self.fees.hideout_management_level);
+        let (hideout, quests) = (self.needs.hideout.take(), self.needs.quests.take());
+        if self.schema_version < 5 {
+            for mode in GameMode::ALL {
+                let mode = self.progress.mode_mut(mode);
+                mode.hideout_management_level = skill;
+                mode.needs = ModeNeeds { hideout: hideout.unwrap_or_default(), quests: quests.unwrap_or_default() };
+            }
+        }
         self.schema_version = SCHEMA_VERSION;
 
         let url = self.data.base_url.trim().trim_end_matches('/').to_owned();
@@ -884,7 +912,6 @@ impl Settings {
             warnings.push("scan.auto reads neither the icon name nor the tooltip: tooltip enabled".into());
             self.scan.auto.tooltip = true;
         }
-        clamp_u8(&mut self.fees.hideout_management_level, 0, 51, "fees.hideout_management_level", &mut warnings);
         clamp_u8(&mut self.fees.intel_center_discount_percent, 0, 100, "fees.intel_center_discount_percent", &mut warnings);
         clamp_f32(&mut self.sell.min_gain_percent, 0.0, 1000.0, "sell.min_gain_percent", &mut warnings);
         clamp_u64(&mut self.update.interval_hours, 1, 168, "update.interval_hours", &mut warnings);
@@ -909,6 +936,8 @@ impl Settings {
             if let Some(level) = &mut mode.intel_center_level {
                 clamp_u8(level, 0, 3, &format!("progress.{name}.intel_center_level"), &mut warnings);
             }
+            let skill = &mut mode.hideout_management_level;
+            clamp_u8(skill, 0, 51, &format!("progress.{name}.hideout_management_level"), &mut warnings);
             for (trader, level) in &mut mode.traders {
                 clamp_u8(level, 1, MAX_TRADER_LEVEL, &format!("progress.{name}.traders.{trader}"), &mut warnings);
             }
@@ -1041,12 +1070,18 @@ impl Settings {
         self.fees.intel_center_level.is_some()
     }
 
-    /// These settings, with the Intelligence Center level of the current mode:
-    /// set by hand, else read by the tracker. The result is for use, not for
+    /// What is set for the character of the current mode.
+    pub fn character(&self) -> &ModeProgress {
+        self.progress.mode(self.general.game_mode)
+    }
+
+    /// These settings, with the skill and the Intelligence Center level of the
+    /// current mode: the latter set by hand, else read by the tracker. The result is for use, not for
     /// saving.
     pub fn with_progress(&self, progress: Option<&Progress>) -> Settings {
         let mut s = self.clone();
-        let by_hand = s.progress.mode(s.general.game_mode).intel_center_level;
+        let by_hand = self.character().intel_center_level;
+        s.fees.hideout_management_level = self.character().hideout_management_level;
         s.fees.intel_center_level = by_hand.or(progress.and_then(|p| p.intel_center_level));
         s
     }
@@ -1370,6 +1405,28 @@ mod tests {
         let mut s: Settings = toml::from_str("[general]\ngame_mode = \"season\"\n[progress.season]\ntraders = { prapor = 9 }").unwrap();
         assert_eq!(s.validate().len(), 1);
         assert_eq!((s.general.game_mode, s.progress.season.traders["prapor"]), (GameMode::Season, 4));
+    }
+
+    #[test]
+    fn each_mode_has_its_skill_and_its_needs() {
+        // The shared choices of the old files go to every character.
+        let old =
+            "schema_version = 4\n[fees]\nhideout_management_level = 12\n[needs]\nhideout = \"off\"\nquests = \"always\"\nlabels = false";
+        let mut s: Settings = toml::from_str(old).unwrap();
+        assert!(s.validate().is_empty());
+        let shared = ModeNeeds { hideout: NeedMode::Off, quests: NeedMode::Always };
+        assert!(GameMode::ALL.iter().all(|&m| s.progress.mode(m).needs == shared && !s.needs.labels));
+        // Then each mode has its own, kept across a save.
+        s.progress.season.needs.hideout = NeedMode::Always;
+        s.progress.season.hideout_management_level = 3;
+        let mut back: Settings = toml::from_str(&toml::to_string(&s).unwrap()).unwrap();
+        assert!(back.validate().is_empty());
+        assert_eq!(back, s);
+        assert_eq!((back.character().needs, back.with_progress(None).fees.hideout_management_level), (shared, 12));
+        back.general.game_mode = GameMode::Season;
+        assert_eq!((back.character().needs.hideout, back.with_progress(None).fees.hideout_management_level), (NeedMode::Always, 3));
+        back.progress.season.hideout_management_level = 90;
+        assert_eq!(back.validate().len(), 1);
     }
 
     #[test]
