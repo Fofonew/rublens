@@ -35,6 +35,8 @@ pub struct PriceInput<'a> {
 pub struct Wanted {
     pub hideout: Vec<Want>,
     pub quests: Vec<Want>,
+    /// Tell whether they must be found in raid.
+    pub fir: bool,
 }
 
 impl Wanted {
@@ -46,8 +48,9 @@ impl Wanted {
 /// Longest list of quests or levels on a card, in characters.
 const MAX_NAMES: usize = 44;
 
-/// "⌂ Hideout  ×6  Medstation 2, Lavatory 3 +1".
-fn wanted_row(icon: Icon, label: &str, wants: &[Want], l: &Labels) -> Option<Row> {
+/// "⌂ Hideout  ×6  FIR  Medstation 2, Lavatory 3 +1". `fir`: tell whether they
+/// must be found in raid.
+fn wanted_row(icon: Icon, label: &str, wants: &[Want], fir: bool, l: &Labels) -> Option<Row> {
     let first = wants.first()?;
     let mut names = first.name.clone();
     let mut told = 1;
@@ -63,13 +66,17 @@ fn wanted_row(icon: Icon, label: &str, wants: &[Want], l: &Labels) -> Option<Row
         names.push_str(&format!(" +{}", wants.len() - told));
     }
     let total = ts_core::needs::total(wants);
-    match wants.iter().map(|w| w.in_raid).sum::<u32>() {
-        0 => {}
-        n if n == total => names.push_str(&format!(" · {}", l.need_in_raid)),
-        n => names.push_str(&format!(" · {}", l.need_some_in_raid.replace("{n}", &n.to_string()))),
-    }
     let value = if total == 0 { l.need_key.to_owned() } else { format!("×{}", group_thousands(u64::from(total))) };
-    Some(Row { accent: Accent::Normal, ..Row::new(label, value) }.detail(names).icon(icon))
+    let row = Row::new(label, value).detail(names).icon(icon);
+    // A key is never handed over.
+    if !fir || total == 0 {
+        return Some(row);
+    }
+    Some(match wants.iter().map(|w| w.in_raid).sum::<u32>() {
+        0 => row.badge(l.need_not_fir, Accent::Muted),
+        n if n == total => row.badge(l.need_fir, Accent::Best),
+        n => row.badge(format!("{n} {}", l.need_fir), Accent::Best),
+    })
 }
 
 /// Price card of an identified item.
@@ -90,8 +97,8 @@ pub fn price_card(p: &PriceInput) -> Card {
             rows.extend(locked_row(a, l));
         }
     }
-    rows.extend(wanted_row(Icon::Hideout, l.need_hideout, &p.wanted.hideout, l));
-    rows.extend(wanted_row(Icon::Quest, l.need_quests, &p.wanted.quests, l));
+    rows.extend(wanted_row(Icon::Hideout, l.need_hideout, &p.wanted.hideout, p.wanted.fir, l));
+    rows.extend(wanted_row(Icon::Quest, l.need_quests, &p.wanted.quests, p.wanted.fir, l));
     // A doubt on the round marks nothing: the same short name exists in several
     // calibers. A doubt on the size of a pack does not matter here.
     let banner = ammo.filter(|_| p.ident.sure_round(p.catalog)).and_then(|a| {
@@ -947,9 +954,13 @@ mod tests {
     fn found_in_raid_is_said_only_for_those_that_must_be() {
         let want = |left, in_raid| Want { name: "Q".into(), left, in_raid, key: false };
         let l = crate::labels::for_locale(ts_core::Locale::En);
-        let detail = |wants: &[Want]| format!("{:?}", wanted_row(Icon::Quest, "Quests", wants, l).unwrap());
-        assert!(!detail(&[want(4, 0)]).contains("in raid"));
-        assert!(detail(&[want(4, 4)]).contains("Q · found in raid"));
-        assert!(detail(&[want(2, 0), want(2, 2)]).contains("Q, Q · 2 found in raid"));
+        let badge = |fir, wants: &[Want]| wanted_row(Icon::Quest, "Quests", wants, fir, l).unwrap().badge;
+        let told = |text: &str, accent| Some((text.to_owned(), accent));
+        assert_eq!(badge(true, &[want(4, 0)]), told("not FIR", Accent::Muted));
+        assert_eq!(badge(true, &[want(4, 4)]), told("FIR", Accent::Best));
+        assert_eq!(badge(true, &[want(2, 0), want(2, 2)]), told("2 FIR", Accent::Best));
+        // Turned off, or a key: nothing.
+        assert_eq!(badge(false, &[want(4, 4)]), None);
+        assert_eq!(badge(true, &[Want { key: true, ..want(1, 0) }]), None);
     }
 }

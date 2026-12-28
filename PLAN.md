@@ -630,6 +630,10 @@ Wanted: know at a glance whether an item is still needed, before selling it.
 
 **Cache.** The stored progress has a format number. A file from an older version is asked for again in full, else the tracker would answer "not modified" and the new fields would stay empty.
 
+**A card left behind** (0.12.0). A card could outlive its item for up to ten minutes. Back in raid, the card of an inspect window was forgotten without being hidden. After a menu change under a still cursor, anything that looked like a slot counted as the item. After 20 s on an item, nothing was checked any more. Now only the same name, the same slot or a tooltip keeps a card. Otherwise it goes after 1.2 s, the time a tooltip may need to appear. The checks never stop, they go down to one per second. Tab and Escape are read by polling, like the mouse buttons: right after one of them, a missing item hides its card at once. If the player uses other keys, the 1.2 s apply. Not measured in game yet.
+
+**Found in raid or not** (0.12.0). 79 of the 320 hideout needs and 237 of the 539 quest needs of the PvP data ask for it, so it has to be told. A sentence at the end of the line was long and easy to miss. It is now a short mark right after the number: "FIR" in gold, "2 FIR" when only a part must be, "not FIR" in gray. No line is added to the card, the item prices stay as they are, and a setting turns it off (`needs.found_in_raid`).
+
 **Items to sell to a trader** (0.11.1). Their frame shows a price in place of the short name. The automatic scan found the frame, saw no name, and stopped there without looking for the tooltip. The card only came for grayed items, whose frame is not detected. A frame without a name now gives way to the tooltip.
 
 ## Wiki page of a quest (2026-12-28)

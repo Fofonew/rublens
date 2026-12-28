@@ -30,8 +30,8 @@ use ts_platform::game_logs::ModeWatcher;
 use ts_platform::{GameWindow, Point, Rect};
 use ts_scan::{
     AutoTiming, Confidence, Dwell, IconPolicy, IconSample, Identification, InspectLooks, Located, MatchPolicy, OcrMismatch, QuestRead,
-    Reading, ScanContext, ScanError, ScanKind, ScanTimings, Scanner, ScannerConfig, Step, Target, cursor_locked, icon_candidates, identify,
-    identify_lines, identify_short, resolve_with_icons,
+    Reading, ScanContext, ScanError, ScanKind, ScanTimings, Scanner, ScannerConfig, Step, Target, card_gone, cursor_locked,
+    icon_candidates, identify, identify_lines, identify_short, resolve_with_icons, same_slot,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -77,9 +77,6 @@ const PREVIEW_DURATION: Duration = Duration::from_secs(5);
 const CHECK_AFTER_UPDATE: Duration = Duration::from_secs(20);
 /// Automatic reads kept in memory (name fingerprint → item).
 const AUTO_CACHE: usize = 512;
-/// When the auto scan no longer finds the item (a tooltip covering its name
-/// while it appears…), the card stays at least this long.
-const MISS_GRACE: Duration = Duration::from_millis(1200);
 /// How often the title of an inspect window with a card is checked, to hide
 /// the card once the window closes.
 const INSPECT_CHECK: Duration = Duration::from_millis(500);
@@ -148,6 +145,9 @@ struct AutoScan {
     inspect_looks: InspectLooks,
     /// Inspect window whose card is shown.
     inspect: Option<InspectShown>,
+    /// Is a key that closes menus down, and when was one last pressed.
+    menu_key_down: bool,
+    menu_key: Option<Instant>,
 }
 
 /// Card shown next to an inspect window, until the window closes.
@@ -211,6 +211,22 @@ impl AutoScan {
             doubt: None,
             inspect_looks: InspectLooks::default(),
             inspect: None,
+            menu_key_down: false,
+            menu_key: None,
+        }
+    }
+
+    /// The shown item is there, or has to be looked for again.
+    fn found_again(&mut self) {
+        if let Some(shown) = self.shown.as_mut() {
+            shown.missing_since = None;
+        }
+    }
+
+    /// The shown item was not found by this read.
+    fn missed(&mut self, now: Instant) {
+        if let Some(shown) = self.shown.as_mut() {
+            shown.missing_since.get_or_insert(now);
         }
     }
 }
@@ -738,22 +754,30 @@ impl App {
         self.refresh_game(now, false);
         // The ammo chart is over the game: what it covers is not read.
         let covered = self.ammo_process().is_some_and(|pid| ts_platform::system::process_at(cursor) == Some(pid));
-        let game = self.game.clone().filter(|g| {
-            !covered
-                && !g.minimized
-                && ts_platform::game::is_foreground(g.hwnd)
-                && g.client_rect.contains(cursor)
-                && !cursor_locked(g.client_rect, cursor)
-        });
+        let in_menu = self.game_foreground() && self.game.as_ref().is_some_and(|g| !cursor_locked(g.client_rect, cursor));
+        let game = self.game.clone().filter(|g| in_menu && !covered && g.client_rect.contains(cursor));
         let card_mode = self.settings.overlay.display == DisplayMode::Card;
         let Some(game) = game else {
             auto.dwell.away();
             self.end_doubt(auto);
-            if auto.shown.take().is_some() && card_mode {
+            let hovered = auto.shown.take().is_some();
+            // Back in raid or out of the game, no inspect window is left. With
+            // the cursor on another screen it may still be there.
+            let inspected = !in_menu && auto.inspect.take().is_some();
+            if (hovered || inspected) && card_mode {
                 self.overlay.hide();
             }
+            self.check_inspect(auto, now);
             return;
         };
+        // A menu closed with the keyboard leaves the cursor where it was.
+        let menu_key_down = ts_platform::system::menu_key_down();
+        if menu_key_down && !auto.menu_key_down {
+            auto.menu_key = Some(now);
+            auto.found_again();
+            auto.dwell.recheck(now);
+        }
+        auto.menu_key_down = menu_key_down;
         let ctx = ScanContext { cursor, bounds: game.client_rect, ui_scale: game.ui_scale() };
         let button_down = ts_platform::system::mouse_button_down();
         if auto.inspect_looks.observe(now, button_down) && self.settings.scan.auto.inspect {
@@ -769,7 +793,7 @@ impl App {
         }
         // The cursor left the shown item: the card goes away (the display
         // handles that on its side).
-        if auto.shown.is_some_and(|s| !s.area.contains(cursor)) {
+        if auto.shown.is_some_and(|s| !kept_area(s.area, ctx.ui_scale).contains(cursor)) {
             auto.shown = None;
         }
         let search = auto.dwell.timing().search;
@@ -777,7 +801,20 @@ impl App {
             self.end_doubt(auto);
         }
         self.settle_doubt_with_icons(auto, cursor);
-        if auto.dwell.observe(now, cursor) != Step::Probe {
+        let step = auto.dwell.observe(now, cursor);
+        if !auto.dwell.rests(now) {
+            // Moving over the item: the next read tells whether it is there.
+            auto.found_again();
+        }
+        // Nothing left under the still cursor: the card stays for a moment (a
+        // tooltip may be appearing), then goes away.
+        if auto.shown.is_some_and(|s| card_gone(now, s.missing_since, auto.menu_key, s.manual)) {
+            auto.shown = None;
+            if card_mode {
+                self.overlay.hide();
+            }
+        }
+        if step != Step::Probe {
             return;
         }
 
@@ -792,31 +829,30 @@ impl App {
         };
         let Some(found) = found else {
             auto.dwell.probed(now, false);
-            // Nothing left under the still cursor: the card stays for a
-            // moment (a tooltip may be appearing), then goes away.
-            if let Some(shown) = auto.shown.as_mut().filter(|s| !s.manual) {
-                let since = *shown.missing_since.get_or_insert(now);
-                if now.duration_since(since) >= MISS_GRACE {
-                    auto.shown = None;
-                    if card_mode {
-                        self.overlay.hide();
-                    }
-                }
-            }
+            auto.missed(now);
             return;
         };
         let signature = found.signature();
+        // What is there now is not the shown item until its name says so: the
+        // next menu may have something that looks like a slot. The slot itself
+        // or a tooltip is enough, unless a menu was just closed.
+        let closing = auto.menu_key.is_some_and(|k| now.duration_since(k) < Duration::from_secs(1));
+        if let Some(shown) = auto.shown.as_mut() {
+            let there = found.target == Target::Tooltip || same_slot(shown.area, found.anchor);
+            if shown.signature == signature || (there && !closing) {
+                shown.missing_since = None;
+            } else {
+                auto.missed(now);
+            }
+        }
         if auto.doubt.as_ref().is_some_and(|d| d.signature == signature) {
             // Same doubtful name: keep looking for the tooltip.
             auto.dwell.probed(now, false);
             return;
         }
         auto.dwell.probed(now, true);
-        if let Some(shown) = auto.shown.as_mut() {
-            shown.missing_since = None;
-            if shown.signature == signature {
-                return; // already shown
-            }
+        if auto.shown.is_some_and(|s| s.signature == signature) {
+            return; // already shown
         }
         let ident = match auto.cache.get(&signature) {
             Some(cached) => cached.clone(),
@@ -885,6 +921,7 @@ impl App {
         // does not move.
         if let Some(shown) = auto.shown.as_mut().filter(|s| s.item == ident.item_index) {
             shown.signature = signature;
+            shown.missing_since = None;
             return;
         }
         // The item of the open inspect window: its card stays there.
@@ -1079,7 +1116,7 @@ impl App {
                 let duration = if auto { Duration::from_secs(600) } else { Duration::from_millis(o.duration_ms) };
                 let mut req = self.request(anchor, ctx.cursor, ctx.bounds, ctx.ui_scale, duration, side);
                 if let Some(r) = keep_inside {
-                    req.keep_inside = Some(inflate(r, (4.0 * ctx.ui_scale) as i32));
+                    req.keep_inside = Some(kept_area(r, ctx.ui_scale));
                     req.hide_on_move = None;
                 }
                 // An automatic inspect card stays until the window closes.
@@ -1794,6 +1831,11 @@ fn hover_area(s: &Settings, target: Target, anchor: Rect, cursor: Point, ui_scal
     }
 }
 
+/// `area` with the margin the display leaves around it before it hides the card.
+fn kept_area(area: Rect, ui_scale: f32) -> Rect {
+    inflate(area, (4.0 * ui_scale) as i32)
+}
+
 /// Reference icons, when icon comparison is on.
 fn icon_store(s: &Settings, paths: &AppPaths) -> Option<Arc<IconStore>> {
     s.scan.icons.enabled.then(|| {
@@ -1839,6 +1881,7 @@ pub fn wanted(item: &str, catalog: &Catalog, s: &Settings, progress: Option<&Pro
     Wanted {
         hideout: catalog.needs().for_hideout(item, s.needs.hideout, progress),
         quests: catalog.needs().for_quests(item, s.needs.quests, progress, manual),
+        fir: s.needs.found_in_raid,
     }
 }
 
@@ -2293,8 +2336,7 @@ mod tests {
             let built = Progress { modules: needs.hideout().iter().map(|l| l.id.clone()).collect(), ..Progress::default() };
             assert_eq!(icons(&s, Some(&built), &cell), [ts_overlay::Icon::Quest]);
             // It may be an item nobody needs: nothing is claimed.
-            let useless =
-                (0..catalog.items().len()).find(|&i| wanted(&catalog.item(i).unwrap().id, &catalog, &s, None) == Wanted::default());
+            let useless = (0..catalog.items().len()).find(|&i| wanted(&catalog.item(i).unwrap().id, &catalog, &s, None).icons().is_empty());
             assert!(icons(&s, None, &StashItem { twins: vec![useless.unwrap()], ..cell.clone() }).is_empty());
             s.needs.labels = false;
             assert!(icons(&s, None, &cell).is_empty());

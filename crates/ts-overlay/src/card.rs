@@ -43,6 +43,8 @@ pub struct Row {
     pub colored: bool,
     /// Discreet extra on the right of the value (₽/slot, trend…).
     pub detail: Option<String>,
+    /// Word or two in front of the detail, in their own color.
+    pub badge: Option<(String, Accent)>,
     pub icon: Option<Icon>,
 }
 
@@ -58,6 +60,11 @@ impl Row {
 
     pub fn icon(mut self, icon: Icon) -> Self {
         self.icon = Some(icon);
+        self
+    }
+
+    pub fn badge(mut self, text: impl Into<String>, accent: Accent) -> Self {
+        self.badge = Some((text.into(), accent));
         self
     }
 

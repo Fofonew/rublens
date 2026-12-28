@@ -82,6 +82,11 @@ fn what_an_item_is_needed_for_has_a_pictogram() {
         assert!(iw >= w && ih == h);
         assert!(count(&bgra, icon.color()) > count(&plain, icon.color()) + 100, "{icon:?}");
     }
+    // A badge has its own color and room in front of the detail.
+    let marked = Row::new("Hideout", "×6").detail("Medstation 2").badge("FIR", ts_overlay::Accent::Best);
+    let (bw, bh, bgra) = render_preview(&card(vec![marked]), &style, 2.0).unwrap();
+    assert!(bw >= w && bh == h);
+    assert!(count(&bgra, style.palette.best) > count(&plain, style.palette.best) + 10);
     let tag = |icons: &[Icon], mark| Tag {
         cell: ts_platform::Rect::from_xywh(0, 0, 84, 84),
         kind: TagKind::Flea,

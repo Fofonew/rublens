@@ -69,7 +69,12 @@ In the offer window or the flea list, point at a price and press Ctrl+C. Rublens
 
 ### Items to keep for the hideout and the quests
 
-The card tells what an item is still needed for: a house for the hideout, an exclamation mark for the quests. Each line gives the number of items, then the hideout levels or the quests, and says when they must be found in raid. A key that opens a door for a quest is marked too.
+The card tells what an item is still needed for: a house for the hideout, an exclamation mark for the quests. Each line gives the number of items, then the hideout levels or the quests, with a short mark before them:
+
+- **FIR**: all of them must be found in raid. **2 FIR**: only two of them.
+- **not FIR**: bought ones will do.
+
+This mark can be turned off in the Tracking tab of the settings. A key that opens a door for a quest is marked too.
 
 The same icons show next to the prices on the items (F6).
 

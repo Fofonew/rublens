@@ -5,7 +5,8 @@
 //! the cursor moves. Once it is still, a first read happens after `rest`, then
 //! new attempts every `retry` while nothing is found (for at most `search`).
 //! Once the item is found, a check every `confirm` detects a change without
-//! movement (mouse wheel, item moved), for at most `hold`.
+//! movement (mouse wheel, item moved, menu closed). Past `hold` the checks are
+//! spaced out but never stop: a card is only right while its item is there.
 
 use std::time::{Duration, Instant};
 use ts_platform::{Point, Rect};
@@ -87,12 +88,26 @@ impl Dwell {
         }
     }
 
+    /// Was the cursor still at the last sample, taken at `now`?
+    pub fn rests(&self, now: Instant) -> bool {
+        self.still_since.is_some_and(|s| s < now)
+    }
+
+    /// The screen may be changing under a still cursor: read it again soon.
+    pub fn recheck(&mut self, now: Instant) {
+        if self.last.is_some() {
+            self.still_since = Some(now);
+            self.next = Some(now + MENU_SETTLE);
+        }
+    }
+
     /// Result of the requested read: was an item found?
     pub fn probed(&mut self, now: Instant, found: bool) {
         let timing = self.timing;
         if found {
             let since = *self.found_since.get_or_insert(now);
-            self.next = (now - since < timing.hold).then(|| now + timing.confirm);
+            let wait = if now - since < timing.hold { timing.confirm } else { timing.confirm.max(IDLE_CONFIRM) };
+            self.next = Some(now + wait);
             return;
         }
         if self.found_since.take().is_some() {
@@ -102,6 +117,32 @@ impl Dwell {
         let searching = self.still_since.is_some_and(|s| now - s < timing.search);
         self.next = searching.then(|| now + timing.retry);
     }
+}
+
+/// Between two checks of an item shown for longer than `hold`.
+const IDLE_CONFIRM: Duration = Duration::from_secs(1);
+/// Time left to a menu to close before the screen is read again.
+const MENU_SETTLE: Duration = Duration::from_millis(150);
+/// When the item is no longer found (a tooltip covering its name while it
+/// appears...), its card stays at least this long.
+const MISS_GRACE: Duration = Duration::from_millis(1200);
+/// How long a key that closes a menu explains a missing item.
+const MENU_KEY_WINDOW: Duration = Duration::from_millis(1500);
+
+/// Must the card go, its item being missing since `missing_since`? Right after
+/// a key that closes menus, there is no doubt left: it goes at once, even one
+/// asked for by hand, which otherwise only follows its own duration.
+pub fn card_gone(now: Instant, missing_since: Option<Instant>, menu_key: Option<Instant>, manual: bool) -> bool {
+    let Some(since) = missing_since else { return false };
+    let menu_closed = menu_key.is_some_and(|k| since >= k && now.duration_since(k) < MENU_KEY_WINDOW);
+    menu_closed || (!manual && now.duration_since(since) >= MISS_GRACE)
+}
+
+/// Is `found` the same slot as `shown`? The borders move by a pixel or two
+/// from one read to the next.
+pub fn same_slot(shown: Rect, found: Rect) -> bool {
+    let near = |a: i32, b: i32| (a - b).abs() <= 4;
+    near(shown.left, found.left) && near(shown.top, found.top) && near(shown.right, found.right) && near(shown.bottom, found.bottom)
 }
 
 /// In raid, the game puts the cursor back at the exact centre of its window
@@ -196,7 +237,7 @@ mod tests {
     }
 
     #[test]
-    fn confirms_while_found_then_stops() {
+    fn checks_never_stop_while_the_item_is_shown() {
         let t0 = Instant::now();
         let mut d = Dwell::new(AutoTiming::default());
         let p = Point::new(5, 5);
@@ -206,9 +247,46 @@ mod tests {
         assert_eq!(d.observe(ms(t0, 500), p), Step::Wait);
         assert_eq!(d.observe(ms(t0, 560), p), Step::Probe);
         d.probed(ms(t0, 560), true);
-        // After `hold`, no more checks.
+        // After `hold`, checks are only spaced out.
         d.probed(ms(t0, 21_000), true);
-        assert_eq!(d.observe(ms(t0, 30_000), p), Step::Wait);
+        assert_eq!(d.observe(ms(t0, 21_500), p), Step::Wait);
+        assert_eq!(d.observe(ms(t0, 22_000), p), Step::Probe);
+    }
+
+    #[test]
+    fn a_menu_key_reads_the_screen_again() {
+        let t0 = Instant::now();
+        let mut d = Dwell::new(AutoTiming::default());
+        let p = Point::new(5, 5);
+        d.observe(t0, p);
+        d.probed(ms(t0, 2600), false);
+        assert_eq!(d.observe(ms(t0, 3000), p), Step::Wait, "gave up");
+        d.recheck(ms(t0, 3000));
+        assert_eq!(d.observe(ms(t0, 3100), p), Step::Wait);
+        assert_eq!(d.observe(ms(t0, 3150), p), Step::Probe);
+    }
+
+    #[test]
+    fn a_card_goes_with_its_item() {
+        let t0 = Instant::now();
+        assert!(!card_gone(ms(t0, 9000), None, Some(t0), false), "still there");
+        // A tooltip may be appearing.
+        assert!(!card_gone(ms(t0, 1000), Some(t0), None, false));
+        assert!(card_gone(ms(t0, 1200), Some(t0), None, false));
+        assert!(!card_gone(ms(t0, 9000), Some(t0), None, true), "asked for by hand");
+        // Tab or Escape was pressed: no wait.
+        let missing = Some(ms(t0, 150));
+        assert!(card_gone(ms(t0, 150), missing, Some(t0), false));
+        assert!(card_gone(ms(t0, 150), missing, Some(t0), true));
+        assert!(!card_gone(ms(t0, 1700), Some(ms(t0, 1690)), Some(t0), false), "old key press");
+    }
+
+    #[test]
+    fn a_slot_is_recognized_within_a_few_pixels() {
+        let slot = Rect::new(100, 100, 184, 184);
+        assert!(same_slot(slot, Rect::new(101, 99, 184, 185)));
+        assert!(!same_slot(slot, Rect::new(100, 100, 268, 184)));
+        assert!(!same_slot(slot, Rect::new(140, 100, 224, 184)));
     }
 
     #[test]

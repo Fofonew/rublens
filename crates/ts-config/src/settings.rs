@@ -390,11 +390,13 @@ pub struct NeedSettings {
     pub quests: NeedMode,
     /// Icons on the item prices too, not only on the card.
     pub labels: bool,
+    /// Tell on the card whether the items must be found in raid.
+    pub found_in_raid: bool,
 }
 
 impl Default for NeedSettings {
     fn default() -> Self {
-        NeedSettings { hideout: NeedMode::default(), quests: NeedMode::default(), labels: true }
+        NeedSettings { hideout: NeedMode::default(), quests: NeedMode::default(), labels: true, found_in_raid: true }
     }
 }
 
@@ -497,7 +499,7 @@ pub struct AutoScanSettings {
     /// the card goes away with it, or changes if the item under the cursor
     /// changes (mouse wheel).
     pub confirm_ms: u64,
-    /// Stops the checks after this time on the same item (ms).
+    /// Spaces the checks out after this time on the same item (ms).
     pub hold_ms: u64,
     /// Cursor position polling (ms). Read only, negligible cost.
     pub poll_ms: u64,

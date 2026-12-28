@@ -347,13 +347,17 @@ impl Renderer {
             let value = measure(dw, &r.value, &f.value, max_w, false)?;
             let detail = r.detail.as_deref().map(|d| measure(dw, d, &f.detail, max_w, false)).transpose()?;
             let icon_w = if r.icon.is_some() { ICON * k + 5.0 * k } else { 0.0 };
-            rows.push(RowText { label, value, detail, icon_w, y: 0.0 });
+            let badge = r.badge.as_ref().map(|(b, _)| measure(dw, b, &f.detail, max_w, false)).transpose()?;
+            rows.push(RowText { label, value, badge, detail, icon_w, y: 0.0 });
         }
 
         let m = Metrics::new(k, spacing);
         let label_w = rows.iter().map(|r| r.icon_w + r.label.width).fold(0.0, f32::max);
         let value_w = rows.iter().map(|r| r.value.width).fold(0.0, f32::max);
-        let detail_w = rows.iter().filter_map(|r| r.detail.as_ref().map(|d| d.width)).fold(0.0, f32::max);
+        // The details that follow a badge start at the same place.
+        let badge_w = rows.iter().filter_map(|r| r.badge.as_ref()).map(|b| b.width + m.detail_gap * 0.7).fold(0.0, f32::max);
+        let after_badge = |r: &RowText| if r.badge.is_some() { badge_w } else { 0.0 };
+        let detail_w = rows.iter().map(|r| after_badge(r) + r.detail.as_ref().map_or(0.0, |d| d.width)).fold(0.0, f32::max);
         let rows_w =
             if rows.is_empty() { 0.0 } else { label_w + m.col_gap + value_w + if detail_w > 0.0 { m.detail_gap + detail_w } else { 0.0 } };
         let m_banner = banner.as_ref().map_or(0.0, |b| b.width);
@@ -399,6 +403,7 @@ impl Renderer {
             content_w,
             label_w,
             value_w,
+            badge_w,
             banner,
             banner_h,
             title: (title, title_y),
@@ -469,13 +474,14 @@ impl Renderer {
             let value_right = x + l.label_w + m.col_gap + l.value_w;
             for (r, row) in l.rows.iter().zip(&card.rows) {
                 let (y, row_h) = (r.y, r.height());
-                let color = match row.accent {
+                let tint = |accent| match accent {
                     Accent::Normal => p.text,
                     Accent::Best => p.best,
                     Accent::Good => p.good,
                     Accent::Bad => p.bad,
                     Accent::Muted => p.muted,
                 };
+                let color = tint(row.accent);
                 if let Some(icon) = row.icon {
                     let size = ICON * k;
                     let at = Vector2::new(x, y + (row_h - size) / 2.0 + 0.5 * k);
@@ -495,10 +501,16 @@ impl Renderer {
                     &brush,
                     D2D1_DRAW_TEXT_OPTIONS_NONE,
                 );
+                let detail_x = value_right + m.detail_gap;
+                if let (Some(b), Some((_, accent))) = (&r.badge, &row.badge) {
+                    set(tint(*accent));
+                    let at = Vector2::new(detail_x, y + (row_h - b.height) / 2.0 + 0.5 * k);
+                    target.DrawTextLayout(at, &b.layout, &brush, D2D1_DRAW_TEXT_OPTIONS_NONE);
+                }
                 if let Some(d) = &r.detail {
                     set(p.muted);
                     target.DrawTextLayout(
-                        Vector2::new(value_right + m.detail_gap, y + (row_h - d.height) / 2.0 + 0.5 * k),
+                        Vector2::new(detail_x + if r.badge.is_some() { l.badge_w } else { 0.0 }, y + (row_h - d.height) / 2.0 + 0.5 * k),
                         &d.layout,
                         &brush,
                         D2D1_DRAW_TEXT_OPTIONS_NONE,
@@ -611,6 +623,8 @@ struct CardLayout {
     footer: Option<(Text, f32)>,
     separator_y: Option<f32>,
     rows: Vec<RowText>,
+    /// From a badge to the detail after it.
+    badge_w: f32,
     metrics: Metrics,
 }
 
@@ -620,6 +634,7 @@ struct RowText {
     icon_w: f32,
     label: Text,
     value: Text,
+    badge: Option<Text>,
     detail: Option<Text>,
     y: f32,
 }

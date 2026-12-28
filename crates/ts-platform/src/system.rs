@@ -61,6 +61,18 @@ pub fn mouse_button_down() -> bool {
     false
 }
 
+/// Is a key that closes the game's menus (Tab, Escape) down? A plain state
+/// read, like [`mouse_button_down`].
+pub fn menu_key_down() -> bool {
+    #[cfg(windows)]
+    unsafe {
+        use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_ESCAPE, VK_TAB};
+        [VK_TAB, VK_ESCAPE].iter().any(|vk| GetAsyncKeyState(vk.0 as i32) as u16 & 0x8000 != 0)
+    }
+    #[cfg(not(windows))]
+    false
+}
+
 /// Language tag of the Windows user (`fr-FR`).
 pub fn user_locale_tag() -> Option<String> {
     #[cfg(windows)]

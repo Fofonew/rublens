@@ -811,6 +811,8 @@ impl SettingsApp {
         });
         let shown = needs.hideout != NeedMode::Off || needs.quests != NeedMode::Off;
         ui.add_enabled(shown, egui::Checkbox::new(&mut needs.labels, t("needs_labels")));
+        let fir = egui::Checkbox::new(&mut needs.found_in_raid, t("needs_fir"));
+        ui.add_enabled(shown, fir).on_hover_text(t("needs_fir_hint"));
         let follows = needs.hideout == NeedMode::Tracker || needs.quests == NeedMode::Tracker;
         if follows && self.tracker.progress.is_none() {
             ui.label(RichText::new(format!("⚠ {}", t("needs_no_tracker"))).color(Color32::from_rgb(0xE6, 0xA0, 0x4A)));
