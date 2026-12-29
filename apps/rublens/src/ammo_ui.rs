@@ -51,7 +51,7 @@ pub fn run(paths: AppPaths) -> Result<()> {
     let title = title(ui_locale);
     let catalog = local_catalog(&settings, &paths)?;
 
-    let rect = window_rect(screen(), settings.ammo.size);
+    let rect = window_rect(LAYOUT, screen(), settings.ammo.size);
     let scale = rect.height() as f32 / LAYOUT.y;
     let hide_from_captures = settings.overlay.hide_from_captures;
     let app = AmmoApp::new(&catalog, ui_locale, settings.ammo.toggle, &settings.ammo.calibers, Some(store));
@@ -98,7 +98,7 @@ pub fn local_catalog(settings: &ts_config::Settings, paths: &AppPaths) -> Result
 }
 
 /// Area of the game, otherwise the screen under the cursor.
-fn screen() -> ts_platform::Rect {
+pub fn screen() -> ts_platform::Rect {
     ts_platform::game::find_game_window()
         .filter(|g| !g.minimized)
         .map(|g| g.client_rect)
@@ -107,11 +107,11 @@ fn screen() -> ts_platform::Rect {
 }
 
 /// Window centered in `bounds`, `size` of its height, with the proportions of
-/// the layout.
-fn window_rect(bounds: ts_platform::Rect, size: f32) -> ts_platform::Rect {
+/// `layout`.
+pub fn window_rect(layout: Vec2, bounds: ts_platform::Rect, size: f32) -> ts_platform::Rect {
     let (bw, bh) = (bounds.width() as f32, bounds.height() as f32);
-    let k = (bh * size / LAYOUT.y).min(bw * MAX_WIDTH / LAYOUT.x);
-    let (w, h) = ((LAYOUT.x * k).round(), (LAYOUT.y * k).round());
+    let k = (bh * size / layout.y).min(bw * MAX_WIDTH / layout.x);
+    let (w, h) = ((layout.x * k).round(), (layout.y * k).round());
     ts_platform::Rect::from_xywh(
         bounds.left + ((bw - w) / 2.0).round() as i32,
         bounds.top + ((bh - h) / 2.0).round() as i32,
@@ -1031,11 +1031,11 @@ mod tests {
 
     #[test]
     fn the_window_fits_the_screen() {
-        let r = window_rect(ts_platform::Rect::new(0, 0, 2560, 1440), 0.7);
+        let r = window_rect(LAYOUT, ts_platform::Rect::new(0, 0, 2560, 1440), 0.7);
         assert_eq!((r.height(), r.width()), (1008, 1652));
         assert_eq!((r.left, r.top), (454, 216));
         // Narrow or portrait screen: limited by the width, second screen kept.
-        let r = window_rect(ts_platform::Rect::new(2560, 0, 3640, 1920), 1.0);
+        let r = window_rect(LAYOUT, ts_platform::Rect::new(2560, 0, 3640, 1920), 1.0);
         assert!(r.left >= 2560 && r.right <= 3640 && r.top >= 0 && r.bottom <= 1920, "{r:?}");
     }
 

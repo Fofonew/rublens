@@ -17,6 +17,7 @@ mod i18n;
 mod labels;
 mod logging;
 mod map;
+mod report_ui;
 mod settings_ui;
 mod snapshot;
 mod stash;
@@ -49,6 +50,9 @@ struct Cli {
     /// running.
     #[arg(long)]
     ammo: bool,
+    /// Internal use: shows the report left by the shortcut, to send it.
+    #[arg(long, hide = true)]
+    report: bool,
     /// Opens the raid map: position from the screenshots, layers, squad.
     #[arg(long)]
     map: bool,
@@ -222,6 +226,13 @@ fn main() -> ExitCode {
         };
     }
 
+    if cli.report {
+        return match report_ui::run(paths) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => fatal(&format!("{e:#}")),
+        };
+    }
+
     if cli.map {
         return match map::run(paths) {
             Ok(()) => ExitCode::SUCCESS,
@@ -238,6 +249,7 @@ fn main() -> ExitCode {
             Err(e) => fatal(&format!("{e:#}")),
         };
     };
+    report_ui::discard_draft(&paths);
     match app::run(paths, cli.updated) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => fatal(&format!("{e:#}")),
@@ -262,6 +274,7 @@ fn quit_running() -> ExitCode {
         }
     }
     settings_ui::close_open(TIMEOUT);
+    report_ui::close_open(TIMEOUT);
     map::close_open(TIMEOUT);
     if ts_platform::system::instance_running(&lock) { ExitCode::FAILURE } else { ExitCode::SUCCESS }
 }

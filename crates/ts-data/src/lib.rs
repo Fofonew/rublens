@@ -26,6 +26,7 @@ pub mod files;
 pub mod icons;
 pub mod loader;
 mod raw;
+pub mod report;
 pub mod resource;
 pub mod service;
 pub mod snapshot;

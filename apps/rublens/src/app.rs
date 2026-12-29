@@ -23,6 +23,7 @@ use ts_core::amount::undercut;
 use ts_core::pricing::summarize;
 use ts_core::progress::SeenTraders;
 use ts_core::{AmmoAdvice, AmmoVerdict, Buyer, Catalog, GameMode, Item, Locale, Progress};
+use ts_data::report::Report;
 use ts_data::{CatalogStore, DataConfig, DataService, IconConfig, IconStore, TrackerConfig, TrackerService, TrackerState};
 use ts_input::{HotkeyEvent, HotkeyListener};
 use ts_ocr::WinOcr;
@@ -47,6 +48,7 @@ enum Action {
     ToggleStash(StashKind),
     CopyPrice,
     OpenWiki,
+    Report,
 }
 
 /// What is shown on the items of the stash.
@@ -138,6 +140,8 @@ struct App {
     key_answer: (crossbeam_channel::Sender<KeyAnswer>, Receiver<KeyAnswer>),
     /// Ammo chart opened by the application.
     ammo: Option<Child>,
+    /// Report window, while it is open.
+    report: Option<Child>,
     /// Raid map opened by the application.
     map: Option<Child>,
     map_auto: map::AutoOpen,
@@ -436,6 +440,7 @@ pub fn run(paths: AppPaths, just_updated: bool) -> Result<()> {
         key_maps: None,
         key_answer: crossbeam_channel::unbounded(),
         ammo: None,
+        report: None,
         map: None,
         map_auto: map::AutoOpen::default(),
         map_purge: map::Purge::default(),
@@ -530,6 +535,11 @@ pub fn run(paths: AppPaths, just_updated: bool) -> Result<()> {
         ts_platform::system::close_windows_of(pid);
         ts_platform::system::wait_for_process(pid, CLOSE_TIMEOUT);
     }
+    if let Some(pid) = app.report_process() {
+        ts_platform::system::close_windows_of(pid);
+        ts_platform::system::wait_for_process(pid, CLOSE_TIMEOUT);
+    }
+    crate::report_ui::discard_draft(&app.paths);
     // A map still opening has no window to close yet: asked again.
     let end = Instant::now() + CLOSE_TIMEOUT;
     while app.map_process().is_some() && Instant::now() < end {
@@ -777,9 +787,9 @@ impl App {
         }
     }
 
-    /// Is the ammo chart or the map over the game there (pixels of the screen)?
+    /// Is one of our windows over the game there (pixels of the screen)?
     fn is_covered(&mut self, at: Point) -> bool {
-        let windows = [self.ammo_process(), self.map_process()];
+        let windows = [self.ammo_process(), self.map_process(), self.report_process()];
         windows.iter().any(|w| w.is_some()) && windows.contains(&ts_platform::system::process_at(at))
     }
 
@@ -825,6 +835,7 @@ impl App {
             Action::ToggleStash(kind) => self.toggle_stash(kind),
             Action::CopyPrice => self.copy_price(),
             Action::OpenWiki => self.open_wiki(),
+            Action::Report => self.report(),
         }
     }
 
@@ -1637,6 +1648,85 @@ impl App {
         }
     }
 
+    /// The item under the cursor is read wrong: opens a window with the picture
+    /// around it and what was read, to send them.
+    fn report(&mut self) {
+        // One at a time: the player may be writing.
+        if self.report_process().is_some() {
+            return;
+        }
+        let Some(cursor) = self.pointer(Instant::now(), true) else { return };
+        if self.game.as_ref().is_some_and(|g| self.game_foreground() && cursor_locked(g.client_rect, cursor)) {
+            return;
+        }
+        let ctx = match self.scan_context(cursor) {
+            Ok(c) => c,
+            Err(Some((bounds, scale))) => return self.show_failure(&Failure::OutsideGame, cursor, bounds, scale),
+            Err(None) => return,
+        };
+        match self.draft_report(&ctx) {
+            Ok(child) => {
+                ts_platform::system::allow_foreground(child.id());
+                self.report = Some(child);
+            }
+            Err(e) => {
+                tracing::warn!("report: {e:#}");
+                crate::report_ui::discard_draft(&self.paths);
+                self.show_failure(&Failure::Capture, cursor, ctx.bounds, ctx.ui_scale);
+            }
+        }
+    }
+
+    fn draft_report(&mut self, ctx: &ScanContext) -> Result<Child> {
+        let started = Instant::now();
+        // As it is on the screen, before anything is undone: that is what may
+        // be read wrong.
+        let on_screen = |r: Rect| self.stretch().map_or(r, |s| s.rect_to_screen(r));
+        let window = on_screen(ctx.bounds);
+        let cursor = self.stretch().map_or(ctx.cursor, |s| s.point_to_screen(ctx.cursor));
+        let zoom = self.stretch().map_or(1.0, |s| s.zoom());
+        let around = report_area(cursor, ctx.ui_scale * zoom, window).context("cursor outside the game")?;
+        let frame = self.capturer.inner.capture(around)?;
+        let (area, png) = small_png(&frame, cursor)?;
+        let interface = self.settings.general.ui_language.resolve(ts_platform::system::user_locale());
+        let report = Report {
+            version: env!("CARGO_PKG_VERSION").into(),
+            game_language: self.locale.code().into(),
+            interface_language: interface.code().into(),
+            game_mode: self.settings.general.game_mode.api_path().into(),
+            screen: [window.width(), window.height()],
+            game: [ctx.bounds.width(), ctx.bounds.height()],
+            cursor: [cursor.x - area.left, cursor.y - area.top],
+            reading: self.reading_report(ctx),
+            comment: String::new(),
+        };
+        crate::report_ui::leave_draft(&self.paths, &report, &png)?;
+        tracing::info!("report: {}x{}, {} KB, {} ms", area.width(), area.height(), png.len() / 1024, started.elapsed().as_millis());
+        Ok(std::process::Command::new(std::env::current_exe()?).arg("--report").spawn()?)
+    }
+
+    /// What is read under the cursor, and what becomes of it.
+    fn reading_report(&mut self, ctx: &ScanContext) -> String {
+        let catalog = self.catalogs.catalog();
+        self.scanner.know(&catalog);
+        let name = |i: usize| catalog.item(i).map_or_else(|| "?".to_owned(), |it| it.display_name());
+        let mut lines = Vec::new();
+        match self.scanner.scan(&mut self.capturer, ctx, ScanKind::Hover, &mut ScanTimings::default()) {
+            Ok(reading) => {
+                lines.push(format!("read: {:?} {:?}, cells {:?}", reading.target, reading.text, reading.cells));
+                lines.push(match self.identify(&reading) {
+                    Some(id) => format!("matched: {} ({:.0} %), doubt {:?}", name(id.item_index), id.score * 100.0, id.doubt),
+                    None => "matched: nothing".into(),
+                });
+            }
+            Err(e) => lines.push(format!("read: {e}")),
+        }
+        if let Some(shown) = self.auto.as_ref().and_then(|a| a.shown.as_ref()) {
+            lines.push(format!("card: {}", name(shown.item)));
+        }
+        lines.join("\n")
+    }
+
     fn wiki_language(&self) -> Locale {
         let interface = self.settings.general.ui_language.resolve(ts_platform::system::user_locale());
         self.settings.wiki.quest_locale(interface)
@@ -1968,6 +2058,15 @@ impl App {
             return Some(child.id());
         }
         self.ammo = None;
+        None
+    }
+
+    fn report_process(&mut self) -> Option<u32> {
+        let child = self.report.as_mut()?;
+        if matches!(child.try_wait(), Ok(None)) {
+            return Some(child.id());
+        }
+        self.report = None;
         None
     }
 
@@ -2373,7 +2472,33 @@ fn bindings(s: &Settings) -> Vec<(Action, Hotkey)> {
     if let Some(h) = s.wiki.hotkey {
         b.push((Action::OpenWiki, h));
     }
+    if let Some(h) = s.report.hotkey {
+        b.push((Action::Report, h));
+    }
     b
+}
+
+/// Part of the screen that goes with a report: the item under the cursor and
+/// its tooltip, never the whole screen.
+fn report_area(cursor: Point, ui_scale: f32, window: Rect) -> Option<Rect> {
+    ts_scan::RelRect::new(-420, -240, 1080, 480).around(cursor, ui_scale).intersect(&window)
+}
+
+/// The picture as a PNG the service takes: cut around the cursor when it is too
+/// heavy.
+fn small_png(frame: &ts_capture::Frame, cursor: Point) -> Result<(Rect, Vec<u8>)> {
+    let mut area = frame.rect();
+    loop {
+        if area.width().max(area.height()) <= ts_data::report::MAX_SIDE {
+            let png = frame.crop(area).context("empty picture")?.to_png()?;
+            if png.len() <= ts_data::report::MAX_PICTURE {
+                return Ok((area, png));
+            }
+        }
+        let closer = |edge: i32, at: i32| at + (edge - at) * 3 / 4;
+        area =
+            Rect::new(closer(area.left, cursor.x), closer(area.top, cursor.y), closer(area.right, cursor.x), closer(area.bottom, cursor.y));
+    }
 }
 
 /// What the automatic scan does with a read.
@@ -2649,7 +2774,7 @@ pub fn check(paths: &AppPaths) -> Result<()> {
     let s = &settings.scan;
     let opt = |h: Option<Hotkey>| h.map_or_else(|| "none".into(), |h| h.to_string());
     println!(
-        "Shortcuts: scan {}; quick read {}; inspect {}; game mode {}; auto scan {}; ammo chart {}; raid map {}; item prices {}; price copy {}; wiki {}; only in game: {}",
+        "Shortcuts: scan {}; quick read {}; inspect {}; game mode {}; auto scan {}; ammo chart {}; raid map {}; item prices {}; price copy {}; wiki {}; report {}; only in game: {}",
         s.hover.hotkey,
         if s.quick.enabled { s.quick.hotkey.to_string() } else { "disabled".into() },
         s.inspect.hotkey,
@@ -2660,6 +2785,7 @@ pub fn check(paths: &AppPaths) -> Result<()> {
         opt(settings.stash.toggle),
         opt(settings.price_copy.hotkey),
         opt(settings.wiki.hotkey),
+        opt(settings.report.hotkey),
         s.hotkeys_only_in_game
     );
     println!("Auto scan: {}; display: {:?}", if s.auto.enabled { "enabled" } else { "disabled" }, settings.overlay.display);
@@ -3166,6 +3292,28 @@ mod tests {
         drawn.saw(None, here);
         assert!(!drawn.is_time(now + Duration::from_secs(5)));
         assert!(drawn.is_time(now + Duration::from_secs(12)));
+    }
+
+    #[test]
+    fn a_report_shows_the_item_and_fits_the_service() {
+        let window = Rect::from_xywh(0, 0, 3840, 2160);
+        let cursor = Point::new(3700, 1000);
+        let area = report_area(cursor, 2.0, window).unwrap();
+        assert!(area.contains(cursor) && area.right == 3840 && area.width() < 2000 && area.height() == 960);
+        assert!(report_area(Point::new(5000, 5000), 1.0, window).is_none());
+        // Noise: the heaviest picture there is.
+        let mut seed = 1_u32;
+        let mut noise = || {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 24) as u8
+        };
+        let bgra = (0..area.width() * area.height() * 4).map(|_| noise()).collect();
+        let frame = ts_capture::Frame { width: area.width(), height: area.height(), origin: Point::new(area.left, area.top), bgra };
+        let (kept, png) = small_png(&frame, cursor).unwrap();
+        assert!(png.len() <= ts_data::report::MAX_PICTURE && kept.contains(cursor) && kept.width() < area.width());
+        // An 8K screen: light, but wider than the service takes.
+        let wide = ts_capture::Frame { width: 4320, height: 40, origin: Point::new(0, 0), bgra: vec![0; 4320 * 40 * 4] };
+        assert!(small_png(&wide, Point::new(1700, 20)).unwrap().0.width() <= ts_data::report::MAX_SIDE);
     }
 
     #[test]

@@ -1,0 +1,34 @@
+[Unit]
+Description=Reports sent by Rublens
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/bin/python3 -I /opt/rublens-reports/rublens_reports.py
+EnvironmentFile=/etc/rublens-reports.env
+Environment=REPORTS_DIR=/var/lib/rublens-reports PYTHONUNBUFFERED=1
+Restart=on-failure
+RestartSec=5
+
+# A user made for the service, that can write its reports and nothing else.
+DynamicUser=yes
+StateDirectory=rublens-reports
+StateDirectoryMode=0700
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+NoNewPrivileges=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallFilter=@system-service
+CapabilityBoundingSet=
+MemoryMax=384M
+
+[Install]
+WantedBy=multi-user.target

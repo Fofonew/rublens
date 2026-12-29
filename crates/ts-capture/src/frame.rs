@@ -106,6 +106,20 @@ impl Frame {
         out
     }
 
+    /// PNG image in memory, as small as it gets quickly, without transparency.
+    pub fn to_png(&self) -> std::io::Result<Vec<u8>> {
+        let mut out = Vec::new();
+        let mut enc = png::Encoder::new(&mut out, self.width, self.height);
+        enc.set_color(png::ColorType::Rgb);
+        enc.set_depth(png::BitDepth::Eight);
+        enc.set_compression(png::Compression::Balanced);
+        let mut writer = enc.write_header().map_err(std::io::Error::other)?;
+        let rgb: Vec<u8> = self.bgra.as_chunks::<4>().0.iter().flat_map(|p| [p[2], p[1], p[0]]).collect();
+        writer.write_image_data(&rgb).map_err(std::io::Error::other)?;
+        writer.finish().map_err(std::io::Error::other)?;
+        Ok(out)
+    }
+
     /// Saves the image as PNG.
     pub fn save_png(&self, path: &Path) -> std::io::Result<()> {
         let file = std::fs::File::create(path)?;

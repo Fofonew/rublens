@@ -120,10 +120,11 @@ enum Slot {
     StashKeys,
     CopyPrice,
     OpenWiki,
+    Report,
 }
 
 impl Slot {
-    const ALL: [Slot; 12] = [
+    const ALL: [Slot; 13] = [
         Slot::Hover,
         Slot::Quick,
         Slot::Inspect,
@@ -136,6 +137,7 @@ impl Slot {
         Slot::StashKeys,
         Slot::CopyPrice,
         Slot::OpenWiki,
+        Slot::Report,
     ];
 
     /// Name in [`Settings::duplicate_hotkeys`], and key of the name shown.
@@ -153,6 +155,7 @@ impl Slot {
             Slot::StashKeys => ("stash.keys", "stash_keys"),
             Slot::CopyPrice => ("price_copy.hotkey", "price_copy"),
             Slot::OpenWiki => ("wiki.hotkey", "wiki"),
+            Slot::Report => ("report.hotkey", "report_item"),
         }
     }
 }
@@ -191,6 +194,8 @@ struct SettingsApp {
     new_token: String,
     /// Address of the relay while it is typed.
     relay: Option<String>,
+    /// Address of the reports being typed.
+    reports: Option<String>,
     /// What came of the last token entered, and whether it was taken.
     token_result: Option<(String, bool)>,
     /// Mode whose token goes at the next click.
@@ -234,6 +239,7 @@ impl SettingsApp {
             trackers,
             new_token: String::new(),
             relay: None,
+            reports: None,
             token_result: None,
             confirm_token: None,
             notify,
@@ -376,6 +382,7 @@ impl SettingsApp {
             Slot::StashKeys => s.stash.keys,
             Slot::CopyPrice => s.price_copy.hotkey,
             Slot::OpenWiki => s.wiki.hotkey,
+            Slot::Report => s.report.hotkey,
         }
     }
 
@@ -394,6 +401,7 @@ impl SettingsApp {
             Slot::StashKeys => return s.stash.keys = hk,
             Slot::CopyPrice => return s.price_copy.hotkey = hk,
             Slot::OpenWiki => return s.wiki.hotkey = hk,
+            Slot::Report => return s.report.hotkey = hk,
         };
         // These are turned off with their checkbox.
         if let Some(hk) = hk {
@@ -513,6 +521,20 @@ impl SettingsApp {
             self.hotkey_row(ui, Slot::CopyPrice, Some(self.t("price_copy_hint")));
             label_help(ui, self.t("price_copy_step"), self.t("price_copy_step_hint"));
             ui.add(egui::DragValue::new(&mut self.edit.price_copy.step).range(0..=100_000).speed(10.0).suffix(" ₽"));
+            ui.end_row();
+        });
+        section(ui, self.t("keys_report"));
+        grid(ui, "keys_report", |ui| {
+            self.hotkey_row(ui, Slot::Report, Some(self.t("report_item_hint")));
+            label_help(ui, self.t("report_address"), self.t("report_address_hint"));
+            let mut text = self.reports.take().unwrap_or_else(|| self.edit.report.url.clone());
+            let field = ui.add(egui::TextEdit::singleline(&mut text).desired_width(COMBO));
+            if field.lost_focus() {
+                self.edit.report.url = text;
+                self.edit.validate();
+            } else if field.has_focus() {
+                self.reports = Some(text);
+            }
             ui.end_row();
         });
         section(ui, self.t("keys_toggle"));

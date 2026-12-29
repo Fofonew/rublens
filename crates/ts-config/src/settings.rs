@@ -31,6 +31,7 @@ pub struct Settings {
     pub stash: StashSettings,
     pub price_copy: PriceCopySettings,
     pub wiki: WikiSettings,
+    pub report: ReportSettings,
     pub needs: NeedSettings,
     pub update: UpdateSettings,
     pub collector: CollectorSettings,
@@ -52,6 +53,7 @@ impl Default for Settings {
             stash: StashSettings::default(),
             price_copy: PriceCopySettings::default(),
             wiki: WikiSettings::default(),
+            report: ReportSettings::default(),
             needs: NeedSettings::default(),
             update: UpdateSettings::default(),
             collector: CollectorSettings::default(),
@@ -608,6 +610,26 @@ impl WikiSettings {
 impl Default for WikiSettings {
     fn default() -> Self {
         WikiSettings { hotkey: Some(Hotkey::must("F7")), quest_language: LanguageSetting::Auto }
+    }
+}
+
+/// Address of the reports service.
+pub const DEFAULT_REPORT_URL: &str = "https://rublens-reports.fofow.fr";
+
+/// Report of an item that is read wrong. Nothing is sent without a click on
+/// "Send", in a window that shows all of it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ReportSettings {
+    #[serde(with = "optional_hotkey")]
+    pub hotkey: Option<Hotkey>,
+    /// Address of the service (`server/`), in https.
+    pub url: String,
+}
+
+impl Default for ReportSettings {
+    fn default() -> Self {
+        ReportSettings { hotkey: Some(Hotkey::must("Shift+F7")), url: DEFAULT_REPORT_URL.into() }
     }
 }
 
@@ -1219,6 +1241,14 @@ impl Settings {
             map.squad.relay_url = url;
         }
 
+        let url = self.report.url.trim().trim_end_matches('/').to_owned();
+        if url.is_empty() || url.starts_with("https://") {
+            self.report.url = url;
+        } else {
+            warnings.push(format!("report.url \"{}\" must use https, default used", self.report.url));
+            self.report.url = DEFAULT_REPORT_URL.into();
+        }
+
         clamp_f32(&mut self.stash.size, 0.7, 1.6, "stash.size", &mut warnings);
         clamp_u64(&mut self.stash.refresh_ms, 100, 5000, "stash.refresh_ms", &mut warnings);
         clamp_u64(&mut self.stash.remember_ms, 200, 10_000, "stash.remember_ms", &mut warnings);
@@ -1276,6 +1306,7 @@ impl Settings {
             ("stash.keys", self.stash.keys),
             ("price_copy.hotkey", self.price_copy.hotkey),
             ("wiki.hotkey", self.wiki.hotkey),
+            ("report.hotkey", self.report.hotkey),
         ]
         .into_iter()
         .filter_map(|(n, h)| h.map(|h| (n, h)))
@@ -1471,6 +1502,17 @@ mod tests {
         assert_eq!(s.wiki.quest_locale(Locale::Fr), Locale::En);
         s.wiki.hotkey = s.stash.toggle;
         assert_eq!(s.duplicate_hotkeys()[0].1, "wiki.hotkey");
+    }
+
+    #[test]
+    fn reports_go_to_an_https_address() {
+        let mut s: Settings = toml::from_str("[report]\nurl = \" https://reports.test/ \"\n").unwrap();
+        assert_eq!(s.report.hotkey.unwrap().to_string(), "Shift+F7");
+        assert!(s.validate().is_empty());
+        assert_eq!(s.report.url, "https://reports.test");
+        s.report.url = "http://reports.test".into();
+        assert!(s.validate()[0].contains("report.url"));
+        assert_eq!(s.report.url, DEFAULT_REPORT_URL);
     }
 
     #[test]

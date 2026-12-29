@@ -224,6 +224,7 @@ Requirements: Windows 10 (version 2004 or later) or Windows 11, 64-bit. Quest na
 | Show or hide the raid map | F8 |
 | Copy a price just below the pointed one | Ctrl+C |
 | Open the wiki page of the item or the quest | F7 |
+| Report an item that is read wrong | Shift+F7 |
 | Open the settings | double-click on the ₽ icon, or start Rublens again |
 
 Shortcuts only work while the game is in the foreground. A right click on the ₽ icon gives the mode, the automatic scan, the panel, the ammo chart, the raid map, the settings, the price refresh and the logs.
@@ -248,6 +249,7 @@ To install updates only with a click, clear "Download, then install at the next 
 
 - Prices and reference icons come from [tarkov.dev](https://tarkov.dev). They are cached and stay available offline.
 - No account is needed. No personal data is sent, unless you join a squad: your name and your positions then go to your mates, encrypted, through the relay.
+- A report (Shift+F7) is only sent when you click "Send", in a window that shows all of it: a picture around the cursor, what was read there, the sizes of the screen and of the game, the languages, the game mode, the version and your comment. The service that receives it does not keep your address. Its code is in `server/`.
 - If you enter a TarkovTracker token, it is sent to TarkovTracker, and nowhere else, to read your progress.
 - The app only reads the image of the game window, at the time of a scan, the game's log files to know the mode and the raid, and the names of its screenshots to place you on the map. It does not read the game's memory, injects nothing and never simulates a key.
 - Screen captures are not saved. The card is left out of screen captures, so that a read never sees it over the game's text. Untick "Hide the card from captures" to see it in your screenshots and streams.

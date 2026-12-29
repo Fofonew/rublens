@@ -828,3 +828,23 @@ Everything read is in pixels of the game; only the cursor, the capture and the o
 The icons of all the items with the same short name are compared, up to 40, or none: 26 are named "FMJ" and only 12 were compared, so the right one could be missing. Beyond 40 (sealed weapons, streaming drops), no price is shown rather than a guess.
 
 Reviewed before 0.16.2. Fixed: a name shared by too many items passed for certain; the size was only looked for with the automatic scan on; another program over the game could turn a right size off (two looks at two places must now agree); the cursor was converted before the size was known.
+
+## Reports of wrong reads (2026-12-29)
+
+A screenshot sent by hand says neither the size the game draws at nor what was read. Shift+F7 on an item prepares a
+report: the picture around the cursor as it is on the screen (before a stretch is undone), the text read, the item
+matched, the sizes, the languages and the version. A window of its own process shows all of it; nothing leaves before
+"Send". The draft is deleted from the disk as soon as the window has read it. A picture too heavy for the service is
+cut around the cursor.
+
+Service that receives them, on a home server behind a reverse proxy that does the HTTPS:
+
+| Option | For | Against |
+|---|---|---|
+| **One Python file, standard library** (kept) | nothing to install or update besides Debian, easy to read | the limits and the pages are written by hand (tested) |
+| Rust binary | same language as the application | a Linux build and its deployment for a few reports a day |
+| GitHub issues | no server | an account for each player, or a token in the application; pictures made public |
+| Hosted service (Sentry and the like) | dashboards | pictures of the players sent to a third party |
+
+The application only talks to an `https` address (`report.url`). The service refuses any unknown field, limits each
+sender, and never writes an address (the access log of the proxy is turned off). See `server/README.md`.
