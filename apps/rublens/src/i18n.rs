@@ -117,7 +117,8 @@ mod tests {
                 used_keys(&path, out);
                 continue;
             }
-            let source = std::fs::read_to_string(&path).unwrap();
+            // Git may write the line ends of Windows.
+            let source = std::fs::read_to_string(&path).unwrap().replace("\r\n", "\n");
             let code = source.split("#[cfg(test)]\nmod tests").next().unwrap();
             for call in ["t(\"", "get(\""] {
                 for (i, _) in code.match_indices(call) {
