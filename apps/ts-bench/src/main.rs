@@ -56,6 +56,8 @@ enum GameModeArg {
 
 #[derive(Subcommand)]
 enum Cmd {
+    /// Size the game seems to draw at, from each part of full-screen captures.
+    Size { png: Vec<std::path::PathBuf> },
     /// Prints the detected environment.
     Env,
     /// Downloads / revalidates the data and prints the timings.
@@ -244,6 +246,7 @@ fn main() -> Result<()> {
         Cmd::Detect { dir } => detect(&dir),
         Cmd::Scan { dir, quick } => scan_replay(&ctx, &dir, quick),
         Cmd::Cells { png, points, scale, dump, icons, prep } => cells(&ctx, &png, &points, scale, dump.as_deref(), icons, &prep),
+        Cmd::Size { png } => drawn_size(&png),
         Cmd::Hover { png, points, seed, all } => hover::run(&std::sync::Arc::new(catalog(&ctx)?), &png, points, seed, all),
         Cmd::Amount { png, points, scale } => amount(&png, &points, scale),
         Cmd::Quest { png, points } => quest(&ctx, &png, &points),
@@ -1055,4 +1058,56 @@ impl ts_capture::ScreenCapturer for Still<'_> {
         let r = region.intersect(&self.0.rect()).ok_or(ts_capture::CaptureError::OutsideScreen(region))?;
         self.0.crop(r).ok_or(ts_capture::CaptureError::OutsideScreen(region))
     }
+}
+
+/// What [`ts_capture::Stretch::seen`] says of each part of these captures, as
+/// they are, then shown on a larger screen.
+fn drawn_size(files: &[std::path::PathBuf]) -> Result<()> {
+    use ts_capture::{Frame, Stretch};
+    use ts_platform::{Point, Rect};
+    let (mut native, mut stretched) = ([0; 3], [0; 3]);
+    let mut slowest = std::time::Duration::ZERO;
+    for file in files {
+        let frame = Frame::load_png(file, Point::new(0, 0))?;
+        let window = Rect::from_xywh(0, 0, frame.width * 3 / 2, frame.height * 3 / 2);
+        let larger = Stretch::new(window, (frame.width, frame.height));
+        for (x, y) in (0..frame.height as i32 / 200).flat_map(|y| (0..frame.width as i32 / 300).map(move |x| (x * 300, y * 200))) {
+            let region = Rect::from_xywh(x, y, 300, 200);
+            let Some(part) = frame.crop(region) else { continue };
+            let started = std::time::Instant::now();
+            // As a 16:9 window: the usual sizes have this shape.
+            let as_window = Rect::from_xywh(0, 0, (frame.height * 16 / 9).max(x as u32 + 300), frame.height);
+            let as_window = if as_window.width() * 9 == frame.height * 16 { as_window } else { frame.rect() };
+            let seen = Stretch::seen(as_window, None, &part);
+            slowest = slowest.max(started.elapsed());
+            native[seen.map_or(0, |s| if s.is_none() { 1 } else { 2 })] += 1;
+            if let Some(Some(s)) = seen {
+                println!(
+                    "{} {x},{y}: taken for {}x{}, error {:.2}",
+                    file.display(),
+                    s.bounds().width(),
+                    s.bounds().height(),
+                    s.error(&part)
+                );
+            }
+            if let Some(s) = larger {
+                let seen = Stretch::seen(window, None, &s.show(&frame, region));
+                stretched[seen.map_or(0, |found| if found == Some(s) { 1 } else { 2 })] += 1;
+            }
+        }
+    }
+    println!("as is: {} too plain, {} right, {} wrong", native[0], native[1], native[2]);
+    println!("stretched 1.5 times: {} too plain, {} right, {} wrong", stretched[0], stretched[1], stretched[2]);
+    // What a read under the cursor costs more, on a 4K screen showing 1440p.
+    let window = Rect::from_xywh(0, 0, 3840, 2160);
+    if let Some(s) = Stretch::new(window, (2560, 1440)) {
+        for (name, w, h) in [("item", 400, 400), ("tooltip", 2600, 560), ("whole window", 3840, 2160)] {
+            let shown = Frame { width: w, height: h, origin: Point::new(0, 0), bgra: vec![90; (w * h * 4) as usize] };
+            let started = std::time::Instant::now();
+            (0..5).for_each(|_| drop(std::hint::black_box(s.restore(&shown))));
+            println!("restore, {name}: {:.1} ms", started.elapsed().as_secs_f64() * 200.0);
+        }
+    }
+    println!("slowest look: {:.1} ms", slowest.as_secs_f64() * 1000.0);
+    Ok(())
 }

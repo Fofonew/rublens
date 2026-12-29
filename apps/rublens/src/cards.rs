@@ -662,13 +662,13 @@ pub fn sample_card(fields: OverlayFields, rules: &SellRules, labels: &Labels, mo
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::labels::for_locale;
     use ts_core::matcher::NameField;
     use ts_core::{FleaMarket, ItemFlags, Match, Trader, TraderOffer};
 
-    fn item() -> Item {
+    pub(crate) fn item() -> Item {
         Item {
             id: "salewa".into(),
             name: "Salewa first aid kit".into(),

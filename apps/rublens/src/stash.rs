@@ -12,7 +12,7 @@ use crossbeam_channel::{Receiver, Sender, bounded};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use ts_capture::{Frame, ScreenCapturer};
+use ts_capture::{Frame, ScreenCapturer, Stretch, Unstretch};
 use ts_core::progress::SeenTraders;
 use ts_core::{Catalog, Locale};
 use ts_data::{IconLookup, IconStore};
@@ -47,6 +47,8 @@ pub struct Job {
     pub task: Task,
     pub bounds: Rect,
     pub ui_scale: f32,
+    /// The places are then in pixels of the game.
+    pub stretch: Option<Stretch>,
     pub cursor: Point,
     pub catalog: Arc<Catalog>,
     pub icons: Option<Arc<IconStore>>,
@@ -73,6 +75,8 @@ pub enum Outcome {
     Items {
         items: Vec<StashItem>,
         catalog: Arc<Catalog>,
+        /// Of the job: the places are in these pixels.
+        stretch: Option<Stretch>,
     },
     /// Visible part of the stash.
     Stash(Look),
@@ -151,7 +155,7 @@ struct Seen {
 
 /// Reads the screen, and remembers what was read.
 pub struct Engine<C, R> {
-    capturer: C,
+    capturer: Unstretch<C>,
     scanner: Scanner<R>,
     /// Names shared by no other item: fingerprint of the name → item.
     names: HashMap<u64, Option<Identification>>,
@@ -172,7 +176,7 @@ pub struct Engine<C, R> {
 impl<C: ScreenCapturer, R: TextRecognizer> Engine<C, R> {
     pub fn new(capturer: C, ocr: R) -> Self {
         Engine {
-            capturer,
+            capturer: Unstretch::new(capturer),
             scanner: Scanner::new(ocr, ScannerConfig::default()),
             names: HashMap::new(),
             settled: HashMap::new(),
@@ -201,6 +205,7 @@ impl<C: ScreenCapturer, R: TextRecognizer> Engine<C, R> {
             self.seen.clear();
             self.full_read = None;
         }
+        self.capturer.stretch = job.stretch;
         let frame = match self.capturer.capture(job.bounds) {
             Ok(f) => f,
             Err(e) => return Outcome::Failed(e.to_string()),
@@ -241,7 +246,7 @@ impl<C: ScreenCapturer, R: TextRecognizer> Engine<C, R> {
         if items == before && !items.is_empty() {
             return Outcome::Unchanged;
         }
-        Outcome::Items { items, catalog: Arc::clone(&job.catalog) }
+        Outcome::Items { items, catalog: Arc::clone(&job.catalog), stretch: job.stretch }
     }
 
     /// Level of each trader whose name is read for certain.
@@ -364,6 +369,10 @@ fn settle(cell: &ts_scan::Located, ident: &Identification, job: &Job) -> (Option
         return (None, false);
     }
     let candidates = icon_candidates(&job.catalog, ident, cell.cells, &job.icon_policy);
+    if candidates.is_empty() {
+        // Too many share the name: any price would be a guess.
+        return (None, false);
+    }
     let sample = cell.cells.and_then(|cells| IconSample::from_frame(&cell.frame, cell.anchor, cells));
     let (scores, pending) = match (job.icons.as_ref(), sample) {
         (Some(store), Some(sample)) => compare_icons(store, &job.catalog, &sample, &candidates),
@@ -434,6 +443,55 @@ mod tests {
 
     fn items(v: &[Seen]) -> Vec<usize> {
         v.iter().map(|s| s.item.item).collect()
+    }
+
+    /// 49 sealed weapons have the same name: none of them is certain.
+    #[test]
+    fn a_name_too_many_items_share_is_not_settled() {
+        let settled = |count: usize| {
+            let items = (0..count)
+                .map(|i| ts_core::Item {
+                    id: format!("weapon {i}"),
+                    name: format!("Weapon {i}"),
+                    short_name: "Weapon".into(),
+                    ..crate::cards::tests::item()
+                })
+                .collect();
+            let catalog = Catalog::new(
+                ts_core::GameMode::Regular,
+                Locale::En,
+                ts_core::DataOrigin::Network,
+                0,
+                items,
+                vec![],
+                ts_core::FleaMarket::default(),
+            );
+            let frame = Frame { width: 84, height: 84, origin: ts_platform::Point::new(0, 0), bgra: vec![0; 84 * 84 * 4] };
+            let job = Job {
+                task: Task::Labels,
+                bounds: frame.rect(),
+                ui_scale: 4.0 / 3.0,
+                stretch: None,
+                cursor: ts_platform::Point::new(0, 0),
+                catalog: Arc::new(catalog),
+                icons: None,
+                policy: MatchPolicy::default(),
+                icon_policy: IconPolicy::default(),
+            };
+            let ident = identify_short(&job.catalog, "Weapon", None, &job.policy).unwrap();
+            let cell = ts_scan::Located {
+                target: ts_scan::Target::Cell,
+                anchor: frame.rect(),
+                frame,
+                text_rect: None,
+                clipped: false,
+                cells: None,
+                ui_scale: job.ui_scale,
+            };
+            settle(&cell, &ident, &job).0
+        };
+        assert_eq!(settled(5).map(|(_, twins)| twins.len()), Some(4), "any of the five");
+        assert_eq!(settled(49), None);
     }
 
     #[test]

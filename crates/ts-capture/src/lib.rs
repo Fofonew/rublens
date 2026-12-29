@@ -10,10 +10,12 @@
 mod frame;
 #[cfg(windows)]
 mod gdi;
+mod stretch;
 
 pub use frame::Frame;
 #[cfg(windows)]
 pub use gdi::GdiCapturer;
+pub use stretch::{Stretch, Unstretch};
 
 use ts_platform::Rect;
 

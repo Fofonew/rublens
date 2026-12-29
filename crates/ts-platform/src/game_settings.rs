@@ -106,6 +106,29 @@ impl LanguageWatcher {
     }
 }
 
+/// Follows the size the game draws at, which can be smaller than its window.
+#[derive(Debug, Default)]
+pub struct ResolutionWatcher {
+    read_at: Option<SystemTime>,
+    size: Option<(u32, u32)>,
+}
+
+impl ResolutionWatcher {
+    /// Size in the settings of the game, read again when the file changes.
+    pub fn poll(&mut self, dir: &Path) -> Option<(u32, u32)> {
+        let file = dir.join("Graphics.ini");
+        let modified = std::fs::metadata(&file).and_then(|m| m.modified()).ok();
+        if modified != self.read_at
+            && let Some(json) = read_json(&file)
+        {
+            let mut info = GameSettingsInfo::default();
+            parse_graphics(&json, &mut info);
+            (self.read_at, self.size) = (modified, info.resolution);
+        }
+        self.size
+    }
+}
+
 fn read_json(path: &Path) -> Option<serde_json::Value> {
     let text = std::fs::read_to_string(path).ok()?;
     let text = text.trim_start_matches('\u{feff}');
@@ -157,6 +180,26 @@ mod tests {
         assert_eq!(info.fullscreen_mode, Some(FullScreenMode::Borderless));
         assert_eq!(info.resolution, Some((3440, 1440)));
         assert_eq!(info.display_index, Some(0));
+    }
+
+    #[test]
+    fn the_size_of_the_game_is_followed() {
+        let dir = std::env::temp_dir().join(format!("ts-game-size-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let write = |w: u32, at: u64| {
+            let file = dir.join("Graphics.ini");
+            std::fs::write(&file, format!(r#"{{"DisplaySettings":{{"Resolution":{{"Width":{w},"Height":1440}}}}}}"#)).unwrap();
+            let at = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(at);
+            std::fs::File::options().write(true).open(&file).unwrap().set_modified(at).unwrap();
+        };
+        let mut watcher = ResolutionWatcher::default();
+        assert_eq!(watcher.poll(&dir), None);
+        write(2560, 1000);
+        assert_eq!(watcher.poll(&dir), Some((2560, 1440)));
+        assert_eq!(watcher.poll(&dir), Some((2560, 1440)), "kept between two changes");
+        write(3440, 2000);
+        assert_eq!(watcher.poll(&dir), Some((3440, 1440)));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

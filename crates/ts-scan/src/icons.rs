@@ -24,13 +24,15 @@ impl Default for IconPolicy {
     /// Measured on 25 real stash captures: the right icon scores 0.48 to 0.96
     /// and leads the next candidate by 0.1 to 0.5.
     fn default() -> Self {
-        IconPolicy { min_similarity: 0.55, min_margin: 0.12, max_candidates: 12 }
+        IconPolicy { min_similarity: 0.55, min_margin: 0.12, max_candidates: 40 }
     }
 }
 
 /// Items worth comparing for a short-name read: the text's best match, every
 /// item sharing its short name with a fitting size, then the other text
-/// candidates. No duplicates, at most `policy.max_candidates`.
+/// candidates. No duplicates. Empty when more than `policy.max_candidates`
+/// share the name: the right one could be among those left out, and one that
+/// looks like it would pass for sure.
 pub fn icon_candidates(catalog: &Catalog, ident: &Identification, cells: Option<(u32, u32)>, policy: &IconPolicy) -> Vec<usize> {
     let fits = |index: usize| {
         let Some((w, h)) = cells else { return true };
@@ -55,7 +57,9 @@ pub fn icon_candidates(catalog: &Catalog, ident: &Identification, cells: Option<
     out.extend(ident.alternatives.iter().map(|m| m.item_index));
     let mut seen = std::collections::HashSet::new();
     out.retain(|i| seen.insert(*i));
-    out.truncate(policy.max_candidates.max(1));
+    if out.len() > policy.max_candidates {
+        out.clear();
+    }
     out
 }
 
@@ -167,6 +171,20 @@ mod tests {
         assert_eq!(icon_candidates(&c, &ident, Some((1, 1)), &IconPolicy::default()), vec![0, 1, 3]);
         // Size unknown: every namesake.
         assert_eq!(icon_candidates(&c, &ident, None, &IconPolicy::default()), vec![0, 1, 2, 3]);
+    }
+
+    /// 26 rounds and packs are named "FMJ": with twelve compared, the pack
+    /// under the cursor was left out and never settled.
+    #[test]
+    fn every_namesake_is_compared_or_none() {
+        let named = |n: usize| {
+            let items = (0..n).map(|i| item(&format!("fmj{i}"), "FMJ", 1, 1)).collect();
+            Catalog::new(GameMode::Regular, Locale::En, DataOrigin::Network, 0, items, vec![], FleaMarket::default())
+        };
+        let count = |n| icon_candidates(&named(n), &doubtful(0, &[]), Some((1, 1)), &IconPolicy::default()).len();
+        assert_eq!(count(26), 26);
+        assert_eq!(count(82), 0, "the right one could be among those left out");
+        assert!(resolve_with_icons(&doubtful(0, &[]), &[], &IconPolicy::default()).is_none());
     }
 
     #[test]

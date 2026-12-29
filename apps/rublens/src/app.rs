@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use std::process::Child;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
-use ts_capture::{GdiCapturer, ScreenCapturer};
+use ts_capture::{GdiCapturer, ScreenCapturer, Stretch, Unstretch};
 use ts_config::{AppPaths, ConfigStore, DisplayMode, Hotkey, LanguageSetting, Settings};
 use ts_core::amount::undercut;
 use ts_core::pricing::summarize;
@@ -29,7 +29,7 @@ use ts_ocr::WinOcr;
 use ts_overlay::{Card, Overlay, OverlayEvent, PanelRequest, ShowRequest, Style, TrayEntry, TrayMenu, external};
 use ts_platform::game::{find_game_window, refresh_game_window, ui_scale_for};
 use ts_platform::game_logs::{GameWatcher, LogsFolder};
-use ts_platform::game_settings::LanguageWatcher;
+use ts_platform::game_settings::{LanguageWatcher, ResolutionWatcher};
 use ts_platform::{GameWindow, Point, Rect};
 use ts_scan::{
     AutoTiming, Confidence, Dwell, IconPolicy, IconSample, Identification, InspectLooks, Inventory, Located, MatchPolicy, OcrMismatch,
@@ -111,13 +111,19 @@ struct App {
     progress: Option<Progress>,
     detected_game_locale: Option<Locale>,
     language_watcher: LanguageWatcher,
+    resolution_watcher: ResolutionWatcher,
     locale: Locale,
     labels: &'static Labels,
     data: DataService,
     catalogs: Arc<CatalogStore>,
     scanner: Scanner<WinOcr>,
     ocr_warning: Option<OcrMismatch>,
-    capturer: GdiCapturer,
+    /// Captures in pixels of the game, like every place read on screen: see
+    /// [`ts_capture::Stretch`]. Only [`App::cursor`] and what goes to the overlay
+    /// know the pixels of the screen.
+    capturer: Unstretch<GdiCapturer>,
+    /// Size of the game compared to its window: the screen tells.
+    drawn: DrawnSize,
     policy: MatchPolicy,
     /// Reference icons, to settle doubtful icon-name reads.
     icons: Option<Arc<IconStore>>,
@@ -247,6 +253,14 @@ impl AutoScan {
     }
 
     /// The shown item is there, or has to be looked for again.
+    /// Places were in other pixels: everything is read again.
+    fn start_over(&mut self) {
+        self.shown = None;
+        self.inspect = None;
+        self.doubt = None;
+        self.dwell.away();
+    }
+
     fn found_again(&mut self) {
         if let Some(shown) = self.shown.as_mut() {
             shown.missing_since = None;
@@ -434,13 +448,15 @@ pub fn run(paths: AppPaths, just_updated: bool) -> Result<()> {
         progress,
         detected_game_locale,
         language_watcher: LanguageWatcher::new(),
+        resolution_watcher: ResolutionWatcher::default(),
         locale,
         labels,
         data,
         catalogs,
         scanner: Scanner::new(ocr.engine, ScannerConfig::default()),
         ocr_warning: ocr.warning,
-        capturer: GdiCapturer::new(),
+        capturer: Unstretch::new(GdiCapturer::new()),
+        drawn: DrawnSize::default(),
         policy: MatchPolicy::default(),
         icons,
         overlay,
@@ -699,7 +715,98 @@ impl App {
             }
         }
         self.game = game;
+        self.follow_stretch();
         self.follow_raid();
+    }
+
+    /// Is the game drawn smaller than its window? Its window is then kept in
+    /// pixels of the game.
+    fn follow_stretch(&mut self) {
+        let window = self.game.as_ref().filter(|g| !g.minimized).map(|g| g.client_rect);
+        let size = ts_platform::game_settings::settings_dir().and_then(|dir| self.resolution_watcher.poll(&dir));
+        let stretch = self.drawn.follow(window, size);
+        if stretch != self.capturer.stretch {
+            match stretch {
+                Some(s) => {
+                    tracing::info!("the game draws at {}x{}, shown {:.3} times larger", s.bounds().width(), s.bounds().height(), s.zoom())
+                }
+                None => tracing::info!("the game fills its window"),
+            }
+            self.capturer.stretch = stretch;
+            // Places in other pixels: nothing shown is where it was.
+            if let Some(auto) = self.auto.as_mut() {
+                auto.start_over();
+            }
+            if let Some(view) = self.stash.as_mut() {
+                view.items.clear();
+                self.overlay.tags(Vec::new(), 1.0);
+            }
+            self.overlay.hide();
+            self.overlay.progress_hide();
+        }
+        if let (Some(s), Some(game)) = (stretch, self.game.as_mut()) {
+            game.client_rect = s.bounds();
+        }
+    }
+
+    /// The cursor in pixels of the game, once its window and the size it draws
+    /// at are up to date: to call before anything is read.
+    fn pointer(&mut self, now: Instant, force: bool) -> Option<Point> {
+        self.refresh_game(now, force);
+        self.check_stretch(now);
+        self.cursor()
+    }
+
+    /// Looks at the screen for the size the game draws at: its settings may say
+    /// something else.
+    fn check_stretch(&mut self, now: Instant) {
+        let (Some(c), Some(window)) = (ts_platform::system::cursor_pos(), self.drawn.window) else { return };
+        // Only a menu of the game tells, not what is over it.
+        if !window.contains(c) || cursor_locked(window, c) || !self.game_foreground() || self.is_covered(c) {
+            return;
+        }
+        if !self.drawn.is_time(now) {
+            return;
+        }
+        let Some(region) = Rect::new(c.x - 150, c.y - 100, c.x + 150, c.y + 100).intersect(&window) else { return };
+        let Ok(frame) = self.capturer.inner.capture(region) else { return };
+        if let Some(seen) = Stretch::seen(window, self.drawn.said, &frame)
+            && self.drawn.saw(seen, c)
+        {
+            self.refresh_game(now, true);
+        }
+    }
+
+    /// Is the ammo chart or the map over the game there (pixels of the screen)?
+    fn is_covered(&mut self, at: Point) -> bool {
+        let windows = [self.ammo_process(), self.map_process()];
+        windows.iter().any(|w| w.is_some()) && windows.contains(&ts_platform::system::process_at(at))
+    }
+
+    fn stretch(&self) -> Option<Stretch> {
+        self.capturer.stretch
+    }
+
+    /// The cursor, in pixels of the game.
+    fn cursor(&self) -> Option<Point> {
+        let cursor = ts_platform::system::cursor_pos()?;
+        Some(self.stretch().map_or(cursor, |s| s.point_to_game(cursor)))
+    }
+
+    /// The screen under a cursor in pixels of the game, and its UI scale.
+    fn monitor(&self, cursor: Point) -> Option<(Rect, f32)> {
+        let stretch = self.stretch();
+        let monitor = ts_platform::display::monitor_at(stretch.map_or(cursor, |s| s.point_to_screen(cursor)))?;
+        let scale = ui_scale_for(monitor.rect.width(), monitor.rect.height());
+        Some(stretch.map_or((monitor.rect, scale), |s| (s.rect_to_game(monitor.rect), scale / s.zoom())))
+    }
+
+    /// A request in pixels of the game, in those of the screen.
+    fn on_screen(&self, req: ShowRequest) -> ShowRequest {
+        match self.stretch() {
+            Some(s) => to_screen(req, s),
+            None => req,
+        }
     }
 
     fn on_hotkey(&mut self, ev: HotkeyEvent<Action>) {
@@ -804,7 +911,7 @@ impl App {
     /// Scan area and scale: the game window if the cursor is in it, otherwise
     /// the screen under the cursor (if shortcuts outside the game are allowed).
     fn scan_context(&self, cursor: Point) -> Result<ScanContext, Option<(Rect, f32)>> {
-        let monitor = || ts_platform::display::monitor_at(cursor).map(|m| (m.rect, ui_scale_for(m.rect.width(), m.rect.height())));
+        let monitor = || self.monitor(cursor);
         match &self.game {
             Some(g) if !g.minimized && g.client_rect.contains(cursor) => {
                 Ok(ScanContext { cursor, bounds: g.client_rect, ui_scale: g.ui_scale() })
@@ -817,8 +924,7 @@ impl App {
     /// On-demand scan: capture → read → identification → card.
     fn scan(&mut self, kind: ScanKind) {
         let started = Instant::now();
-        let Some(cursor) = ts_platform::system::cursor_pos() else { return };
-        self.refresh_game(started, true);
+        let Some(cursor) = self.pointer(started, true) else { return };
         // Read on click: never in raid (Shift+click fires while running
         // there), never outside the game, and with no failure message.
         let quiet = kind == ScanKind::Quick;
@@ -900,12 +1006,16 @@ impl App {
 
     fn auto_step(&mut self, auto: &mut AutoScan) {
         let now = Instant::now();
-        let Some(cursor) = ts_platform::system::cursor_pos() else { return };
-        self.refresh_game(now, false);
+        let before = self.stretch();
+        let Some(cursor) = self.pointer(now, false) else { return };
+        if self.stretch() != before {
+            // `auto` is out of `self` for now: `follow_stretch` did not see it.
+            auto.start_over();
+            return;
+        }
         // The ammo chart and the map are over the game: what they cover is not
         // read.
-        let windows = [self.ammo_process(), self.map_process()];
-        let covered = windows.iter().any(|w| w.is_some()) && windows.contains(&ts_platform::system::process_at(cursor));
+        let covered = self.is_covered(self.stretch().map_or(cursor, |s| s.point_to_screen(cursor)));
         let in_menu = self.game_foreground() && self.game.as_ref().is_some_and(|g| !cursor_locked(g.client_rect, cursor));
         let game = self.game.clone().filter(|g| in_menu && !covered && g.client_rect.contains(cursor));
         let card_mode = self.settings.overlay.display == DisplayMode::Card;
@@ -1206,7 +1316,8 @@ impl App {
     fn start_doubt(&mut self, auto: &mut AutoScan, doubt: Doubtful) {
         let waiting = doubt.icons_pending || self.settings.scan.auto.tooltip;
         if self.settings.scan.auto.progress && waiting {
-            self.overlay.progress(doubt.cell, doubt.ctx.ui_scale);
+            let (cell, zoom) = self.stretch().map_or((doubt.cell, 1.0), |s| (s.rect_to_screen(doubt.cell), s.zoom()));
+            self.overlay.progress(cell, doubt.ctx.ui_scale * zoom);
         }
         auto.doubt = Some(doubt);
     }
@@ -1288,7 +1399,7 @@ impl App {
                 if auto && target == Target::Inspect {
                     req.hide_on_move = None;
                 }
-                self.overlay.show(card, req);
+                self.overlay.show(card, self.on_screen(req));
             }
             DisplayMode::Panel => self.set_panel_content(card),
         }
@@ -1325,7 +1436,7 @@ impl App {
             return;
         }
         let req = self.request(anchor, cursor, bounds, ui_scale, duration, self.settings.overlay.tooltip_side);
-        self.overlay.show(card, req);
+        self.overlay.show(card, self.on_screen(req));
     }
 
     /// Startup card (or first content of the panel).
@@ -1361,8 +1472,8 @@ impl App {
         match &self.game {
             Some(g) if !g.minimized => Some((g.client_rect, g.ui_scale())),
             _ => {
-                let cursor = ts_platform::system::cursor_pos().unwrap_or(Point::new(0, 0));
-                ts_platform::display::monitor_at(cursor).map(|m| (m.rect, ui_scale_for(m.rect.width(), m.rect.height())))
+                let cursor = self.cursor().unwrap_or(Point::new(0, 0));
+                self.monitor(cursor)
             }
         }
     }
@@ -1381,7 +1492,16 @@ impl App {
         let anchor = Rect::new(bounds.right - margin - 1, bounds.bottom - margin, bounds.right - margin, bounds.bottom - margin + 1);
         self.overlay.show(
             card,
-            ShowRequest { anchor, bounds, scale, duration, hide_on_move: None, keep_inside: None, side: ts_overlay::Side::Above, gap: 0 },
+            self.on_screen(ShowRequest {
+                anchor,
+                bounds,
+                scale,
+                duration,
+                hide_on_move: None,
+                keep_inside: None,
+                side: ts_overlay::Side::Above,
+                gap: 0,
+            }),
         );
     }
 
@@ -1397,7 +1517,7 @@ impl App {
                 let (w, h) = ((126.0 * ui_scale) as u32, (63.0 * ui_scale) as u32);
                 let anchor = Rect::from_xywh(c.x - w as i32 / 2, c.y - h as i32 / 2, w, h);
                 let req = self.request(anchor, c, bounds, ui_scale, PREVIEW_DURATION, self.settings.overlay.tooltip_side);
-                self.overlay.show(card, ShowRequest { hide_on_move: None, ..req });
+                self.overlay.show(card, self.on_screen(ShowRequest { hide_on_move: None, ..req }));
             }
             DisplayMode::Panel => {
                 self.panel.preview_until = Some(Instant::now() + PREVIEW_DURATION);
@@ -1413,7 +1533,8 @@ impl App {
     fn panel_request(&self) -> Option<PanelRequest> {
         let (bounds, ui_scale) = self.screen()?;
         let o = &self.settings.overlay;
-        Some(PanelRequest { bounds, scale: ui_scale * o.scale, x: o.panel.x, y: o.panel.y, locked: o.panel.locked })
+        let (bounds, zoom) = self.stretch().map_or((bounds, 1.0), |s| (s.rect_to_screen(bounds), s.zoom()));
+        Some(PanelRequest { bounds, scale: ui_scale * zoom * o.scale, x: o.panel.x, y: o.panel.y, locked: o.panel.locked })
     }
 
     /// When unlocked, the panel recalls how to move and lock it.
@@ -1465,8 +1586,7 @@ impl App {
     /// there, since the same keys copy text elsewhere in the game.
     fn copy_price(&mut self) {
         let started = Instant::now();
-        let Some(cursor) = ts_platform::system::cursor_pos() else { return };
-        self.refresh_game(started, true);
+        let Some(cursor) = self.pointer(started, true) else { return };
         let Some(game) = self.game.as_ref().filter(|g| !g.minimized && ts_platform::game::is_foreground(g.hwnd)) else { return };
         let (bounds, ui_scale) = (game.client_rect, game.ui_scale());
         if !bounds.contains(cursor) || cursor_locked(bounds, cursor) {
@@ -1492,8 +1612,7 @@ impl App {
 
     /// Opens the wiki page of the item under the cursor in the browser.
     fn open_wiki(&mut self) {
-        let Some(cursor) = ts_platform::system::cursor_pos() else { return };
-        self.refresh_game(Instant::now(), true);
+        let Some(cursor) = self.pointer(Instant::now(), true) else { return };
         // In raid, without a menu, there is no item to point at.
         if self.game.as_ref().is_some_and(|g| self.game_foreground() && cursor_locked(g.client_rect, cursor)) {
             return;
@@ -1760,8 +1879,7 @@ impl App {
 
     /// Job for the whole game window; `None` when its interface is not there.
     fn stash_job(&mut self) -> Option<Job> {
-        self.refresh_game(Instant::now(), false);
-        let cursor = ts_platform::system::cursor_pos()?;
+        let cursor = self.pointer(Instant::now(), false)?;
         let game = self.game.as_ref().filter(|g| !g.minimized && ts_platform::game::is_foreground(g.hwnd))?;
         if cursor_locked(game.client_rect, cursor) {
             return None;
@@ -1770,6 +1888,7 @@ impl App {
             task: Task::Labels,
             bounds: game.client_rect,
             ui_scale: game.ui_scale(),
+            stretch: self.stretch(),
             cursor,
             catalog: self.catalogs.catalog(),
             icons: self.icons.clone(),
@@ -1790,7 +1909,9 @@ impl App {
         let Some(view) = self.stash.as_mut() else { return };
         let (items, catalog) = match outcome {
             Outcome::Unchanged | Outcome::Stash(_) | Outcome::Traders(_) => return,
-            Outcome::Items { items, catalog } => (items, catalog),
+            // Places of another size of the game: the next read is right.
+            Outcome::Items { stretch, .. } if stretch != self.capturer.stretch => return,
+            Outcome::Items { items, catalog, .. } => (items, catalog),
             Outcome::Failed(e) => {
                 tracing::warn!("item prices: {e}");
                 return self.hide_stash();
@@ -1831,7 +1952,12 @@ impl App {
                 key_tags(&view.items, &view.catalog, s, progress, maps)
             }
         };
-        let scale = self.game.as_ref().map_or(1.0, |g| g.ui_scale()) * self.settings.stash.size;
+        let mut scale = self.game.as_ref().map_or(1.0, |g| g.ui_scale()) * self.settings.stash.size;
+        let mut tags = tags;
+        if let Some(s) = self.stretch() {
+            scale *= s.zoom();
+            tags.iter_mut().for_each(|t| t.cell = s.rect_to_screen(t.cell));
+        }
         self.overlay.tags(tags, scale);
     }
 
@@ -2278,6 +2404,81 @@ fn only_hesitates(ident: &Identification, shown: usize) -> bool {
     ident.confidence == Confidence::Low && ident.alternatives.iter().any(|m| m.item_index == shown)
 }
 
+/// Size the game draws at: the one of its settings until the screen has shown it.
+#[derive(Debug, Default)]
+struct DrawnSize {
+    /// Window of the game on the screen, and the size in its settings.
+    window: Option<Rect>,
+    said: Option<(u32, u32)>,
+    stretch: Option<Stretch>,
+    /// Seen on the screen for this window.
+    known: bool,
+    /// A look that says otherwise, and where the cursor was.
+    other: Option<(Option<Stretch>, Point)>,
+    looked: Option<Instant>,
+}
+
+impl DrawnSize {
+    fn follow(&mut self, window: Option<Rect>, said: Option<(u32, u32)>) -> Option<Stretch> {
+        // Minimized or closed: nothing changes until it is back.
+        if window.is_some() && (window, said) != (self.window, self.said) {
+            let stretch = window.zip(said).and_then(|(window, size)| Stretch::new(window, size));
+            *self = DrawnSize { window, said, stretch, ..DrawnSize::default() };
+        }
+        self.stretch.filter(|_| window.is_some())
+    }
+
+    /// Is it time for a look? Often until the size is known, then now and then,
+    /// since it can change without a trace.
+    fn is_time(&mut self, now: Instant) -> bool {
+        let wait = if self.known && self.other.is_none() { Duration::from_secs(10) } else { Duration::from_millis(300) };
+        let due = self.looked.is_none_or(|t| now.duration_since(t) >= wait);
+        if due {
+            self.looked = Some(now);
+        }
+        due
+    }
+
+    /// What a look at the screen around `at` shows; `true` when the size changes.
+    /// The first look is right. Later, two of them must agree, at two places:
+    /// another program may be over the game.
+    fn saw(&mut self, seen: Option<Stretch>, at: Point) -> bool {
+        if seen == self.stretch {
+            (self.known, self.other) = (true, None);
+            return false;
+        }
+        let elsewhere = |from: Point| (from.x - at.x).abs() > 500 || (from.y - at.y).abs() > 350;
+        match self.other {
+            _ if !self.known => {}
+            Some((other, from)) if other == seen => {
+                if !elsewhere(from) {
+                    return false;
+                }
+            }
+            _ => {
+                self.other = Some((seen, at));
+                return false;
+            }
+        }
+        (self.stretch, self.known, self.other) = (seen, true, None);
+        true
+    }
+}
+
+/// A request in pixels of the game, in those of the screen.
+fn to_screen(req: ShowRequest, s: Stretch) -> ShowRequest {
+    let long = |v: f32| (v * s.zoom()).round();
+    ShowRequest {
+        anchor: s.rect_to_screen(req.anchor),
+        bounds: s.rect_to_screen(req.bounds),
+        scale: req.scale * s.zoom(),
+        hide_on_move: req.hide_on_move.map(|(from, distance)| (s.point_to_screen(from), long(distance as f32) as u32)),
+        keep_inside: req.keep_inside.map(|r| s.rect_to_screen(r)),
+        gap: long(req.gap as f32) as i32,
+        ..req
+    }
+}
+
 /// Area the cursor must stay in for the card of the item it points at: the
 /// item's frame, or a square around the cursor when only a tooltip was read.
 /// The automatic card must go as soon as the cursor reaches the next item, so
@@ -2561,16 +2762,17 @@ impl ts_capture::ScreenCapturer for Still {
 
 /// Off-screen preview of the prices on a full-screen capture of the game, with
 /// the local data.
-pub fn stash_preview(paths: &AppPaths, png: &Path, out: &Path) -> Result<()> {
+pub fn stash_preview(paths: &AppPaths, png: &Path, out: &Path, drawn_at: Option<(u32, u32)>) -> Result<()> {
     let settings = documentation_settings(paths)?;
     let labels = labels::for_locale(Locale::En);
     let catalog = fresh_catalog(&settings, paths, Locale::En);
-    let frame = ts_capture::Frame::load_png(png, Point::new(0, 0))?;
+    let (frame, _) = game_image(png, drawn_at)?;
     let ui_scale = ui_scale_for(frame.width, frame.height);
     let job = Job {
         task: Task::Labels,
         bounds: frame.rect(),
         ui_scale,
+        stretch: None,
         cursor: Point::new(-1000, -1000),
         catalog,
         icons: icon_store(&settings, paths),
@@ -2633,16 +2835,28 @@ pub fn stash_preview(paths: &AppPaths, png: &Path, out: &Path) -> Result<()> {
     Ok(())
 }
 
+/// The image the game drew on a full-screen capture, at the size `drawn_at` if
+/// it was stretched to the screen.
+fn game_image(file: &Path, drawn_at: Option<(u32, u32)>) -> Result<(ts_capture::Frame, Option<Stretch>)> {
+    let screen = ts_capture::Frame::load_png(file, Point::new(0, 0))?;
+    let Some(stretch) = drawn_at.and_then(|size| Stretch::new(screen.rect(), size)) else { return Ok((screen, None)) };
+    let started = Instant::now();
+    let frame = stretch.restore(&screen);
+    println!("restored in {} ms", started.elapsed().as_millis());
+    Ok((frame, Some(stretch)))
+}
+
 /// Reads the levels of the traders on a full-screen capture.
-pub fn traders_preview(paths: &AppPaths, language: &str, file: &Path) -> Result<()> {
+pub fn traders_preview(paths: &AppPaths, language: &str, file: &Path, drawn_at: Option<(u32, u32)>) -> Result<()> {
     let locale: Locale = language.parse().map_err(|_| anyhow::anyhow!("unknown language: {language}"))?;
     let catalog = fresh_catalog(&documentation_settings(paths)?, paths, locale);
-    let frame = ts_capture::Frame::load_png(file, Point::new(0, 0))?;
+    let (frame, _) = game_image(file, drawn_at)?;
     let ui_scale = ui_scale_for(frame.width, frame.height);
     let job = Job {
         task: Task::Traders,
         bounds: ts_vision::traders_area(frame.rect(), ui_scale),
         ui_scale,
+        stretch: None,
         cursor: Point::new(-1000, -1000),
         catalog: Arc::clone(&catalog),
         icons: None,
@@ -2678,6 +2892,7 @@ pub fn inventory_preview(paths: &AppPaths, language: &str, folder: &Path) -> Res
             task: Task::Remember,
             bounds: ts_vision::stash_area(frame.rect(), ui_scale),
             ui_scale,
+            stretch: None,
             cursor: Point::new(-1000, -1000),
             catalog: Arc::clone(&catalog),
             icons: icons.clone(),
@@ -2740,10 +2955,11 @@ fn draw_over(frame: &mut ts_capture::Frame, at: Point, (w, h): (u32, u32), bgra:
 /// Off-screen preview of the card shown for a cursor position on a full-screen
 /// capture of the game: the price copy on a price, else the item pointed at or
 /// the inspect window. The read, the card and its place are those of the game.
-pub fn scene_preview(paths: &AppPaths, png: &Path, cursor: Point, out: &Path) -> Result<()> {
+pub fn scene_preview(paths: &AppPaths, png: &Path, cursor: Point, out: &Path, drawn_at: Option<(u32, u32)>) -> Result<()> {
     let settings = documentation_settings(paths)?;
     let labels = labels::for_locale(Locale::En);
-    let mut frame = ts_capture::Frame::load_png(png, Point::new(0, 0))?;
+    let (mut frame, stretch) = game_image(png, drawn_at)?;
+    let cursor = stretch.map_or(cursor, |s| s.point_to_game(cursor));
     let ui_scale = ui_scale_for(frame.width, frame.height);
     let bounds = frame.rect();
     let (card, anchor, side) = if let Some((read, anchor)) = ts_vision::read_amount(&frame, cursor, ui_scale) {
@@ -2917,6 +3133,62 @@ pub fn open_quest_page(url: String, language: Locale) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_screen_has_the_last_word_on_the_size_of_the_game() {
+        let screen = Rect::from_xywh(0, 0, 3840, 2160);
+        let (window, small) = (Some(screen), Stretch::new(screen, (2560, 1440)));
+        let (here, there) = (Point::new(900, 900), Point::new(2500, 900));
+        let said = Some((3840, 2160));
+        let mut drawn = DrawnSize::default();
+        // The settings of the game say that it fills the screen.
+        assert_eq!(drawn.follow(window, said), None);
+        assert!(drawn.saw(small, here), "the first look is right");
+        assert_eq!(drawn.follow(window, said), small);
+        // Another program over the game, under a cursor that rests.
+        for _ in 0..5 {
+            assert!(!drawn.saw(None, here));
+        }
+        assert!(!drawn.saw(small, there));
+        assert_eq!(drawn.follow(window, said), small);
+        // The size did change: seen at two places.
+        assert!(!drawn.saw(None, here) && drawn.saw(None, there));
+        assert_eq!(drawn.follow(window, said), None);
+        assert_eq!(drawn.follow(None, said), None, "minimized");
+        // Another size picked in the game: the settings are right until seen.
+        assert_eq!(drawn.follow(window, Some((1920, 1080))), Stretch::new(screen, (1920, 1080)));
+        // Out of date, and the game fills the screen.
+        assert!(drawn.saw(None, here));
+        // Looked at often until it is known, then now and then.
+        drawn.follow(window, said);
+        let now = Instant::now();
+        assert!(drawn.is_time(now) && drawn.is_time(now + Duration::from_secs(1)));
+        drawn.saw(None, here);
+        assert!(!drawn.is_time(now + Duration::from_secs(5)));
+        assert!(drawn.is_time(now + Duration::from_secs(12)));
+    }
+
+    #[test]
+    fn a_card_is_placed_in_pixels_of_the_screen() {
+        // Drawn at 1440p on a 4K screen, right of another one.
+        let s = Stretch::new(Rect::from_xywh(1920, 0, 3840, 2160), (2560, 1440)).unwrap();
+        let req = ShowRequest {
+            anchor: Rect::from_xywh(1920 + 100, 200, 84, 84),
+            bounds: s.bounds(),
+            scale: ui_scale_for(2560, 1440),
+            duration: Duration::from_secs(1),
+            hide_on_move: Some((Point::new(1920 + 100, 200), 40)),
+            keep_inside: Some(Rect::from_xywh(1920 + 100, 200, 84, 84)),
+            side: ts_overlay::Side::Right,
+            gap: 8,
+        };
+        let shown = to_screen(req, s);
+        assert_eq!(shown.anchor, Rect::from_xywh(1920 + 150, 300, 126, 126));
+        assert_eq!(shown.keep_inside, Some(shown.anchor));
+        assert_eq!(shown.bounds, Rect::from_xywh(1920, 0, 3840, 2160));
+        assert!((shown.scale - 2.0).abs() < 1e-3);
+        assert_eq!((shown.hide_on_move.unwrap().1, shown.gap), (60, 12));
+    }
 
     #[test]
     fn the_stash_is_read_more_often_than_the_traders() {

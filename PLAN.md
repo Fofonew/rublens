@@ -814,3 +814,17 @@ Sources: [RatScanner](https://github.com/RatScanner/RatScanner) · [RatEye](http
 The badges are read by counting strokes (I, II, III) or by the solid foot of the crown, and the names with the letters of the game font: 9 traders in 27 ms on a real capture, nothing found on the other captures. Two reads in a row must agree. The latest of the two wins between a level set by hand and one read in the game: a level read replaces the one set by hand, which was often forgotten, once it is saved and when the logs tell the mode. Badges under 13 pixels (below 1600×900) are not read: a crown looks like III there. Two screens are read: the page of a trader (one row at the top) and the list of the traders (centered rows, larger names, no badge on a locked trader). I, II and the crown come from real captures; III was only checked on drawn badges, no capture of it was found.
 
 **View of each map (0.16.1).** The window came back to its place, but the map started whole at each raid. Its center and zoom are now kept by map, in the cache rather than in the settings: they change at every drag, and each change of the settings makes the application read them again. They are written after one second at rest, and when the window closes.
+
+**A game drawn smaller than its screen (0.16.2).** A player saw nothing on some items, and cards that came and went on others. On their pictures, the lines of the interface are 5/6, 1/2 and 1/6 of their color: a 1440p game stretched to a 4K screen, to 0.14 level near (1.5 to 3.5 for any other hypothesis). On five real captures stretched the same way, 81 names were read instead of 119.
+
+| Option | For | Against | Kept |
+|---|---|---|---|
+| Wider color thresholds | Short | Every detector to loosen, more false finds, letters still blurred | No |
+| Plain reduction of the capture | Simple | Lines stay blurred: nothing found on the pictures of the player | No |
+| **Undo the stretch** (least squares on each axis) | The image of the game to a few levels: same names as native (119 for 119, one more and one less) | On a 4K screen: 2.5 ms for the zone of an item, 23 ms for a tooltip, 0.14 s for the whole window (four threads gained nothing) | Yes |
+
+Everything read is in pixels of the game; only the cursor, the capture and the overlay know the screen (`ts-capture/src/stretch.rs`). The screen tells the size: the usual ones are undone then shown again on a 300×200 zone around the cursor, and the one that gives the same image is right. The settings of the game (`Graphics.ini`) are only the first guess, since they were wrong for that player. Measured on 44 captures: 6776 zones, native and stretched, none wrong; about a third are too plain to tell; 12 ms at most for a look, every 10 s once known (`ts-bench size`). Not covered: another shape than the screen (black bars), and a stretch that is not bilinear, which is refuted and read as before.
+
+The icons of all the items with the same short name are compared, up to 40, or none: 26 are named "FMJ" and only 12 were compared, so the right one could be missing. Beyond 40 (sealed weapons, streaming drops), no price is shown rather than a guess.
+
+Reviewed before 0.16.2. Fixed: a name shared by too many items passed for certain; the size was only looked for with the automatic scan on; another program over the game could turn a right size off (two looks at two places must now agree); the cursor was converted before the size was known.

@@ -79,10 +79,20 @@ struct Cli {
     /// capture IN.png of the game into OUT.png, without showing anything.
     #[arg(long, num_args = 4, value_names = ["IN", "X", "Y", "OUT"], hide = true)]
     scene_preview: Option<Vec<String>>,
+    /// Internal use, with the previews: the capture shows a game that draws at
+    /// this size, stretched to the screen (2560x1440).
+    #[arg(long, value_name = "WxH", value_parser = size, hide = true)]
+    drawn_at: Option<(u32, u32)>,
     /// Internal use: generates the README images into FOLDER, without showing
     /// anything.
     #[arg(long, value_name = "FOLDER", hide = true)]
     readme_images: Option<std::path::PathBuf>,
+}
+
+/// "2560x1440".
+fn size(s: &str) -> Result<(u32, u32), String> {
+    let parts = s.split_once('x').and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?)));
+    parts.ok_or_else(|| format!("{s}: not a size such as 2560x1440"))
 }
 
 fn main() -> ExitCode {
@@ -133,7 +143,7 @@ fn main() -> ExitCode {
     }
 
     if let Some(files) = &cli.stash_preview {
-        return match app::stash_preview(&paths, &files[0], &files[1]) {
+        return match app::stash_preview(&paths, &files[0], &files[1], cli.drawn_at) {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
                 eprintln!("{e:#}");
@@ -151,7 +161,7 @@ fn main() -> ExitCode {
         };
     }
     if let Some([language, file]) = cli.traders_preview.as_deref() {
-        return match app::traders_preview(&paths, language, std::path::Path::new(file)) {
+        return match app::traders_preview(&paths, language, std::path::Path::new(file), cli.drawn_at) {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
                 eprintln!("{e:#}");
@@ -162,7 +172,7 @@ fn main() -> ExitCode {
     if let Some([input, x, y, output]) = cli.scene_preview.as_deref() {
         let run = || -> anyhow::Result<()> {
             let cursor = ts_platform::Point::new(x.parse()?, y.parse()?);
-            app::scene_preview(&paths, input.as_ref(), cursor, output.as_ref())
+            app::scene_preview(&paths, input.as_ref(), cursor, output.as_ref(), cli.drawn_at)
         };
         return match run() {
             Ok(()) => ExitCode::SUCCESS,

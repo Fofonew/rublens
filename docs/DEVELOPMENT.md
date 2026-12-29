@@ -77,6 +77,10 @@ rublens --stash-preview IN.png OUT.png       # prices on the items, with the tim
 rublens --traders-preview fr IN.png          # levels of the traders, from their list or the page of one of them (fr: language of the game)
 ```
 
+With `--drawn-at 2560x1440`, the capture is that of a game drawn at this size and stretched to the screen.
+
+`crates/ts-scan/tests/resolutions.rs` reads the same scenes for 12 sizes of game, as is and stretched to 7 sizes of screen, from 720p to 4K and from 4:3 to 21:9.
+
 The images `hover.jpg`, `inspect.jpg`, `offer.jpg` and `stash.jpg` of `docs/img` are crops of their output. Crop out player names and balances before publishing one.
 
 ## `ts-bench`
@@ -94,6 +98,7 @@ ts-bench detect captures/session_…    # replays the detectors on a capture fol
 ts-bench ocr captures/session_…       # compares OCR settings on the detected tooltips and titles
 ts-bench scan captures/session_…      # replays the application pipeline with the real cursor position
 ts-bench hover shot.png               # random cursor positions in every item: the same item must come out
+ts-bench size shot.png                # size the game seems to draw at, on each part of a capture
 ts-bench quest shot.png 1000,390      # quest at a point of a full-screen capture, like F7
 ts-bench probe                        # what the automatic collection sees (read-only)
 ```
