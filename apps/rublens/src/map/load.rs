@@ -1,0 +1,229 @@
+//! Image and markers of a map, read on their own thread.
+
+use anyhow::{Context, Result, anyhow};
+use eframe::egui::{Color32, ColorImage};
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::time::Duration;
+use ts_core::{GameMode, Locale, Progress};
+use ts_data::resource::{NamesPayload, ResourceKey};
+use ts_data::{DiskCache, FileCache};
+use ts_map::meta::{MapMeta, TILE_SIZE};
+use ts_map::{MapData, Marker, Mesh, Projection, extracts, markers, meta};
+
+/// The maps change with the game patches: asked for again once a day.
+const FRESH: Duration = Duration::from_secs(24 * 3600);
+const EXTRACTS: &str = "extracts.json";
+/// Zoom level of the tiles: 8 × 8 of them, 16 MB on the graphics card.
+const TILE_ZOOM: u32 = 3;
+
+/// Where the data comes from.
+#[derive(Clone, PartialEq)]
+pub struct Source {
+    pub base_url: String,
+    /// Conditions of the extracts, kept up to date in the repository.
+    pub extracts_url: String,
+    /// Language of the interface.
+    pub language: &'static str,
+    pub cache_dir: PathBuf,
+    pub timeout: Duration,
+    pub mode: GameMode,
+    pub locale: Locale,
+    /// `None`: the quests of the player are not known.
+    pub progress: Option<Progress>,
+}
+
+/// Image made of tiles, for the maps without a drawing.
+pub struct TileImage {
+    pub image: ColorImage,
+    /// Left, top, right, bottom, in map units.
+    pub area: [f32; 4],
+}
+
+pub enum Picture {
+    Drawing(Mesh),
+    Tiles(TileImage),
+}
+
+pub struct Loaded {
+    pub key: String,
+    pub name: String,
+    pub meta: &'static MapMeta,
+    pub projection: Projection,
+    /// Size of the map, in map units.
+    pub area: [f32; 4],
+    pub picture: Result<Picture, String>,
+    pub markers: Vec<Marker>,
+    /// Name of every map, by key.
+    pub all_names: HashMap<String, String>,
+    /// The data could not be read: the image is alone.
+    pub no_data: bool,
+    /// Are the exits of the season all described?
+    pub season_complete: bool,
+}
+
+impl Source {
+    fn files(&self) -> FileCache {
+        FileCache::new(self.cache_dir.join("maps"), self.timeout, &ts_data::default_user_agent(), FRESH)
+    }
+
+    pub fn load(&self, key: &str) -> Result<Loaded> {
+        let meta = meta::by_key(key).ok_or_else(|| anyhow!("no map for {key}"))?;
+        let files = self.files();
+        let picture = match &meta.svg {
+            Some(url) => drawing(&files, url).map(Picture::Drawing),
+            None => tiles(&files, meta, meta.tiles.as_deref().unwrap_or_default()).map(Picture::Tiles),
+        };
+        let size = match &picture {
+            Ok(Picture::Drawing(m)) => m.size,
+            _ => [1000.0, 1000.0],
+        };
+        let projection = meta.projection(size);
+        let area = if meta.svg.is_some() { [0.0, 0.0, size[0], size[1]] } else { ground(meta, &projection) };
+        let downloaded = files.get(&self.extracts_url, EXTRACTS).map_err(anyhow::Error::from);
+        let downloaded = downloaded.and_then(|json| Ok(readable(&files, EXTRACTS, extracts::read(&json))?));
+        if let Err(e) = &downloaded {
+            tracing::info!("built-in conditions of the extracts used: {e:#}");
+        }
+        let table = extracts::newest(downloaded.as_ref().ok());
+        let data = self.data(&files, key, table);
+        if let Err(e) = &data {
+            tracing::warn!("markers of {key}: {e:#}");
+        }
+        let no_data = data.is_err();
+        let MapData { name, markers, all_names, .. } = data.unwrap_or_default();
+        Ok(Loaded {
+            key: key.to_owned(),
+            name: if name.is_empty() { key.replace('-', " ") } else { name },
+            meta,
+            projection,
+            area,
+            picture: picture.map_err(|e| {
+                tracing::warn!("image of {key}: {e:#}");
+                format!("{e:#}")
+            }),
+            markers,
+            all_names,
+            no_data,
+            season_complete: table.season_complete,
+        })
+    }
+
+    /// Image of another floor, for the tiled maps.
+    pub fn floor(&self, meta: &'static MapMeta, floor: usize) -> Result<TileImage> {
+        let url = meta.floors.get(floor).and_then(|f| f.tiles.as_deref()).context("no image")?;
+        tiles(&self.files(), meta, url)
+    }
+
+    fn data(&self, files: &FileCache, key: &str, table: &extracts::Table) -> Result<MapData> {
+        let mode = self.mode.api_path();
+        let file = |name: &str| format!("{mode}_{name}.json");
+        let get = |name: &str| files.get(&format!("{}/{mode}/{name}", self.base_url), &file(name));
+        // Without a translation, the English names.
+        let names = |name: &str| -> markers::Names {
+            [self.locale, Locale::En]
+                .iter()
+                .find_map(|l| {
+                    let name = format!("{name}_{}", l.code());
+                    readable(files, &file(&name), markers::read_names(&get(&name).ok()?)).ok()
+                })
+                .unwrap_or_default()
+        };
+        // The item names are those the application already keeps.
+        let items = [self.mode, GameMode::Regular]
+            .iter()
+            .find_map(|m| DiskCache::new(&self.cache_dir).read::<NamesPayload>(&ResourceKey::ItemNames(*m, self.locale)))
+            .map(|e| e.payload)
+            .unwrap_or_default();
+        let exits = extracts::Reader { table, mode, language: self.language };
+        let maps = get("maps")?;
+        let read = markers::read_map(&maps, key, &names("maps"), &exits, &|id| items.get(id, "Name").map(str::to_owned));
+        let mut map = readable(files, &file("maps"), read)?.with_context(|| format!("{key} is not in the data"))?;
+        drop(maps);
+        if let Some(progress) = &self.progress {
+            let quests = get("tasks").map_err(anyhow::Error::from).and_then(|t| {
+                let read = markers::read_quests(&t, &map.id, &names("tasks"), progress);
+                Ok(readable(files, &file("tasks"), read)?)
+            });
+            match quests {
+                Ok(quests) => map.markers.extend(quests),
+                Err(e) => tracing::warn!("quests: {e:#}"),
+            }
+        }
+        Ok(map)
+    }
+}
+
+fn drawing(files: &FileCache, url: &str) -> Result<Mesh> {
+    let name = url.rsplit('/').next().unwrap_or("map.svg");
+    let bytes = files.get(url, name)?;
+    let read = || -> Result<Mesh> { Ok(Mesh::from_svg(std::str::from_utf8(&bytes)?)?) };
+    readable(files, name, read())
+}
+
+/// Passes on what came of reading a file; an unreadable one is not kept.
+fn readable<T, E>(files: &FileCache, name: &str, read: Result<T, E>) -> Result<T, E> {
+    if read.is_err() {
+        files.forget(name);
+    }
+    read
+}
+
+/// Ground covered by a tiled map.
+fn ground(meta: &MapMeta, projection: &Projection) -> [f32; 4] {
+    let [a, b] = meta.bounds.map(|c| projection.to_map(ts_map::Vec3::new(c[0], 0.0, c[1])));
+    [a[0].min(b[0]), a[1].min(b[1]), a[0].max(b[0]), a[1].max(b[1])]
+}
+
+/// Puts the tiles that cover the map side by side.
+fn tiles(files: &FileCache, meta: &MapMeta, url: &str) -> Result<TileImage> {
+    let count = 1u32 << TILE_ZOOM;
+    let units = meta.tile_size / count as f32;
+    let area = ground(meta, &meta.projection([TILE_SIZE; 2]));
+    let index = |v: f32, up: bool| {
+        let t = v / units;
+        (if up { t.ceil() } else { t.floor() }).clamp(0.0, count as f32) as u32
+    };
+    let (x0, y0, x1, y1) = (index(area[0], false), index(area[1], false), index(area[2], true), index(area[3], true));
+    let side = TILE_SIZE as usize;
+    let (w, h) = ((x1.saturating_sub(x0)) as usize * side, (y1.saturating_sub(y0)) as usize * side);
+    let mut pixels = vec![Color32::TRANSPARENT; w * h];
+    let folder = url.trim_start_matches("https://").replace(['/', '{', '}', '.'], "_");
+    let mut found = 0;
+    let mut last = None;
+    for y in y0..y1 {
+        for x in x0..x1 {
+            let address = url.replace("{z}", &TILE_ZOOM.to_string()).replace("{x}", &x.to_string()).replace("{y}", &y.to_string());
+            // Empty tiles are missing on the server.
+            let name = format!("{folder}_{TILE_ZOOM}_{x}_{y}.png");
+            let tile = files.get(&address, &name).map_err(anyhow::Error::from);
+            let tile = match tile.and_then(|bytes| Ok(readable(files, &name, ts_capture::Frame::from_png(&bytes))?)) {
+                Ok(tile) => tile,
+                Err(e) => {
+                    last = Some(e);
+                    continue;
+                }
+            };
+            found += 1;
+            let (left, top) = ((x - x0) as usize * side, (y - y0) as usize * side);
+            for (row, line) in tile.bgra.chunks_exact(tile.width as usize * 4).take(side).enumerate() {
+                for (col, p) in line.as_chunks::<4>().0.iter().take(side).enumerate() {
+                    pixels[(top + row) * w + left + col] = Color32::from_rgba_unmultiplied(p[2], p[1], p[0], p[3]);
+                }
+            }
+        }
+    }
+    if found == 0 {
+        return Err(last.unwrap_or_else(|| anyhow!("no tile")));
+    }
+    let edge = |i: u32| i as f32 * units;
+    let image = ColorImage::new([w, h], pixels);
+    Ok(TileImage { image, area: [edge(x0), edge(y0), edge(x1), edge(y1)] })
+}
+
+/// Loads on a thread, then calls `done`.
+pub fn spawn<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static, done: impl FnOnce(T) + Send + 'static) {
+    if let Err(e) = std::thread::Builder::new().name("map-load".into()).spawn(move || done(work())) {
+        tracing::warn!("map not loaded: {e}");
+    }
+}

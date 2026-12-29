@@ -16,6 +16,7 @@ mod cards;
 mod i18n;
 mod labels;
 mod logging;
+mod map;
 mod settings_ui;
 mod snapshot;
 mod stash;
@@ -48,6 +49,13 @@ struct Cli {
     /// running.
     #[arg(long)]
     ammo: bool,
+    /// Opens the raid map: position from the screenshots, layers, squad.
+    #[arg(long)]
+    map: bool,
+    /// Internal use: draws the map KEY into FILE.png with the positions of the
+    /// SCREENSHOT names, without showing anything.
+    #[arg(long, num_args = 2.., value_names = ["KEY", "FILE", "SCREENSHOT"], hide = true)]
+    map_preview: Option<Vec<String>>,
     /// Closes the running application and waits for it to exit (used by the
     /// installer).
     #[arg(long)]
@@ -154,6 +162,16 @@ fn main() -> ExitCode {
         };
     }
 
+    if let Some([key, file, shots @ ..]) = cli.map_preview.as_deref() {
+        return match map::preview(&paths, key, shots, file.as_ref()) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("failed: {e:#}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+
     if cli.settings {
         return match settings_ui::run(paths) {
             Ok(()) => ExitCode::SUCCESS,
@@ -163,6 +181,13 @@ fn main() -> ExitCode {
 
     if cli.ammo {
         return match ammo_ui::run(paths) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => fatal(&format!("{e:#}")),
+        };
+    }
+
+    if cli.map {
+        return match map::run(paths) {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => fatal(&format!("{e:#}")),
         };
@@ -183,8 +208,8 @@ fn main() -> ExitCode {
     }
 }
 
-/// Asks the running application to exit, then closes a settings window left
-/// open. Creates no file: the installer runs it from a temporary copy.
+/// Asks the running application to exit, then closes a settings window or a
+/// map left open. Creates no file: the installer runs it from a temporary copy.
 fn quit_running() -> ExitCode {
     const TIMEOUT: Duration = Duration::from_secs(10);
     let Ok(paths) = AppPaths::resolve() else { return ExitCode::FAILURE };
@@ -201,6 +226,7 @@ fn quit_running() -> ExitCode {
         }
     }
     settings_ui::close_open(TIMEOUT);
+    map::close_open(TIMEOUT);
     if ts_platform::system::instance_running(&lock) { ExitCode::FAILURE } else { ExitCode::SUCCESS }
 }
 

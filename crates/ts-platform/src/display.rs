@@ -27,14 +27,16 @@ mod imp {
         DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO, DISPLAYCONFIG_MODE_INFO, DISPLAYCONFIG_PATH_INFO, DISPLAYCONFIG_SOURCE_DEVICE_NAME,
         DisplayConfigGetDeviceInfo, GetDisplayConfigBufferSizes, QDC_ONLY_ACTIVE_PATHS, QueryDisplayConfig,
     };
-    use windows::Win32::Foundation::{POINT, RECT};
+    use windows::Win32::Foundation::{LPARAM, POINT, RECT};
     use windows::Win32::Graphics::Gdi::{
-        GetMonitorInfoW, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITORINFO, MONITORINFOEXW, MonitorFromPoint,
+        EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITORINFO, MONITORINFOEXW, MonitorFromPoint,
     };
     use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
     use windows::Win32::UI::WindowsAndMessaging::{
         GetSystemMetrics, MONITORINFOF_PRIMARY, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
     };
+
+    use windows::core::BOOL;
 
     pub(crate) fn rect(r: RECT) -> Rect {
         Rect::new(r.left, r.top, r.right, r.bottom)
@@ -70,6 +72,18 @@ mod imp {
             dpi,
             scale: dpi as f32 / 96.0,
         })
+    }
+
+    /// Every monitor of the desktop.
+    pub fn monitors() -> Vec<MonitorInfo> {
+        unsafe extern "system" fn visit(monitor: HMONITOR, _: HDC, _: *mut RECT, found: LPARAM) -> BOOL {
+            let found = unsafe { &mut *(found.0 as *mut Vec<HMONITOR>) };
+            found.push(monitor);
+            BOOL(1)
+        }
+        let mut found: Vec<HMONITOR> = Vec::new();
+        let _ = unsafe { EnumDisplayMonitors(None, None, Some(visit), LPARAM(&mut found as *mut Vec<HMONITOR> as isize)) };
+        found.into_iter().filter_map(monitor_info).collect()
     }
 
     pub fn virtual_screen() -> Rect {
@@ -125,7 +139,7 @@ mod imp {
 }
 
 #[cfg(windows)]
-pub use imp::{advanced_color_by_device, monitor_at, virtual_screen};
+pub use imp::{advanced_color_by_device, monitor_at, monitors, virtual_screen};
 
 #[cfg(windows)]
 pub(crate) use imp::{monitor_info, rect as rect_from_win32};

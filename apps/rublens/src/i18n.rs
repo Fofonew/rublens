@@ -109,6 +109,41 @@ mod tests {
         }
     }
 
+    /// `t("x")` and `get("section.x")` in the code, tests left out.
+    fn used_keys(dir: &std::path::Path, out: &mut Vec<String>) {
+        for entry in std::fs::read_dir(dir).unwrap().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                used_keys(&path, out);
+                continue;
+            }
+            let source = std::fs::read_to_string(&path).unwrap();
+            let code = source.split("#[cfg(test)]\nmod tests").next().unwrap();
+            for call in ["t(\"", "get(\""] {
+                for (i, _) in code.match_indices(call) {
+                    let word = code[..i].chars().next_back().is_some_and(|c| c.is_alphanumeric() || c == '_');
+                    let key = code[i + call.len()..].split('"').next().unwrap();
+                    if !word && (call == "t(\"" || key.contains('.')) {
+                        out.push(key.to_owned());
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn every_text_used_exists() {
+        let mut used = Vec::new();
+        used_keys(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut used);
+        assert!(used.len() > 200, "{} found", used.len());
+        // The windows look in their own section: its name is not in the call.
+        let known: Vec<&str> = texts(Locale::En).keys().collect();
+        let exists =
+            |key: &str| known.iter().any(|k| k.strip_suffix(key).is_some_and(|section| section.is_empty() || section.ends_with('.')));
+        used.retain(|key| !exists(key));
+        assert!(used.is_empty(), "no text for {used:?}");
+    }
+
     #[test]
     fn missing_texts_fall_back_to_english() {
         // No file for Japanese: English.

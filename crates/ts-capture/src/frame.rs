@@ -62,7 +62,16 @@ impl Frame {
 
     /// Reads a PNG (grey, RGB or RGBA; 8 or 16 bits), placed at `origin`.
     pub fn load_png(path: &Path, origin: Point) -> std::io::Result<Frame> {
-        let mut dec = png::Decoder::new(BufReader::new(std::fs::File::open(path)?));
+        Self::decode(BufReader::new(std::fs::File::open(path)?), origin, false)
+    }
+
+    /// PNG image in memory, with its transparency.
+    pub fn from_png(bytes: &[u8]) -> std::io::Result<Frame> {
+        Self::decode(std::io::Cursor::new(bytes), Point::new(0, 0), true)
+    }
+
+    fn decode(reader: impl std::io::BufRead + std::io::Seek, origin: Point, alpha: bool) -> std::io::Result<Frame> {
+        let mut dec = png::Decoder::new(reader);
         dec.set_transformations(png::Transformations::normalize_to_color8());
         let mut reader = dec.read_info().map_err(std::io::Error::other)?;
         let size = reader.output_buffer_size().ok_or_else(|| std::io::Error::other("image too large"))?;
@@ -81,7 +90,8 @@ impl Frame {
             let line = &buf[y * info.line_size..y * info.line_size + w as usize * channels];
             for px in line.chunks_exact(channels) {
                 let (r, g, b) = if channels < 3 { (px[0], px[0], px[0]) } else { (px[0], px[1], px[2]) };
-                bgra.extend_from_slice(&[b, g, r, 255]);
+                let a = if alpha && channels % 2 == 0 { px[channels - 1] } else { 255 };
+                bgra.extend_from_slice(&[b, g, r, a]);
             }
         }
         Ok(Frame { width: w, height: h, origin, bgra })

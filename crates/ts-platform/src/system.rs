@@ -255,6 +255,144 @@ pub fn place_own_window(title: &str, rect: crate::Rect, hide_from_captures: bool
     }
 }
 
+/// A window of this process that stays over the game without disturbing it.
+///
+/// A click on it does not take the focus from the game, unless it is allowed
+/// to for typing ([`set_typing`](Self::set_typing)).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct QuietWindow(isize);
+
+impl QuietWindow {
+    /// The window titled `title` of this process.
+    pub fn find(title: &str) -> Option<QuietWindow> {
+        Self::find_of(std::process::id(), title)
+    }
+
+    /// The window titled `title` of the process `owner`, even hidden.
+    pub fn find_of(owner: u32, title: &str) -> Option<QuietWindow> {
+        #[cfg(windows)]
+        unsafe {
+            use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, GetWindowThreadProcessId};
+            let hwnd = FindWindowW(None, &windows::core::HSTRING::from(title)).ok().filter(|h| !h.is_invalid())?;
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(hwnd, Some(&mut pid));
+            (pid == owner).then_some(QuietWindow(hwnd.0 as isize))
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (owner, title);
+            None
+        }
+    }
+
+    #[cfg(windows)]
+    fn hwnd(self) -> windows::Win32::Foundation::HWND {
+        windows::Win32::Foundation::HWND(self.0 as *mut core::ffi::c_void)
+    }
+
+    /// Gives the keyboard to the window, or back to `before`, the window that
+    /// had it. Cheap when nothing changes: the window library resets the
+    /// styles, so this is called again and again.
+    pub fn set_typing(self, typing: bool, before: &mut Option<QuietWindow>) {
+        #[cfg(windows)]
+        unsafe {
+            use windows::Win32::UI::WindowsAndMessaging::{
+                GWL_EXSTYLE, GetForegroundWindow, GetWindowLongPtrW, SetForegroundWindow, SetWindowLongPtrW, WS_EX_NOACTIVATE,
+            };
+            let flag = WS_EX_NOACTIVATE.0 as isize;
+            let style = GetWindowLongPtrW(self.hwnd(), GWL_EXSTYLE);
+            let wanted = if typing { style & !flag } else { style | flag };
+            if wanted != style {
+                SetWindowLongPtrW(self.hwnd(), GWL_EXSTYLE, wanted);
+                let front = GetForegroundWindow();
+                let ours = front == self.hwnd();
+                if typing {
+                    if !ours && !front.is_invalid() {
+                        *before = Some(QuietWindow(front.0 as isize));
+                    }
+                    let _ = SetForegroundWindow(self.hwnd());
+                } else if let Some(game) = before.take().filter(|_| ours) {
+                    // Unless the player went elsewhere meanwhile.
+                    let _ = SetForegroundWindow(game.hwnd());
+                }
+            }
+        }
+        #[cfg(not(windows))]
+        let _ = (typing, before);
+    }
+
+    /// Shows the window if it was hidden, hides it otherwise. The focus stays
+    /// where it is.
+    pub fn toggle(self) {
+        #[cfg(windows)]
+        unsafe {
+            use windows::Win32::UI::WindowsAndMessaging::{IsWindowVisible, SW_HIDE, SW_SHOWNOACTIVATE, ShowWindowAsync};
+            let visible = IsWindowVisible(self.hwnd()).as_bool();
+            let _ = ShowWindowAsync(self.hwnd(), if visible { SW_HIDE } else { SW_SHOWNOACTIVATE });
+        }
+    }
+
+    /// Shows the window if it is hidden, without giving it the keyboard.
+    pub fn show(self) {
+        #[cfg(windows)]
+        unsafe {
+            use windows::Win32::UI::WindowsAndMessaging::{IsWindowVisible, SW_SHOWNOACTIVATE, ShowWindowAsync};
+            if !IsWindowVisible(self.hwnd()).as_bool() {
+                let _ = ShowWindowAsync(self.hwnd(), SW_SHOWNOACTIVATE);
+            }
+        }
+    }
+
+    /// Asks the window to close, hidden or not.
+    pub fn close(self) {
+        #[cfg(windows)]
+        unsafe {
+            use windows::Win32::Foundation::{LPARAM, WPARAM};
+            use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_CLOSE};
+            let _ = PostMessageW(Some(self.hwnd()), WM_CLOSE, WPARAM(0), LPARAM(0));
+        }
+    }
+
+    pub fn rect(self) -> Option<crate::Rect> {
+        #[cfg(windows)]
+        unsafe {
+            use windows::Win32::Foundation::RECT;
+            use windows::Win32::UI::WindowsAndMessaging::GetWindowRect;
+            let mut r = RECT::default();
+            GetWindowRect(self.hwnd(), &mut r).ok()?;
+            Some(crate::Rect::new(r.left, r.top, r.right, r.bottom))
+        }
+        #[cfg(not(windows))]
+        None
+    }
+
+    /// Moves the window, always on top, without giving it the focus.
+    pub fn place(self, rect: crate::Rect) {
+        #[cfg(windows)]
+        unsafe {
+            use windows::Win32::UI::WindowsAndMessaging::{HWND_TOPMOST, SWP_NOACTIVATE, SetWindowPos};
+            let (w, h) = (rect.width() as i32, rect.height() as i32);
+            if let Err(e) = SetWindowPos(self.hwnd(), Some(HWND_TOPMOST), rect.left, rect.top, w, h, SWP_NOACTIVATE) {
+                tracing::warn!("window not placed: {e}");
+            }
+        }
+        #[cfg(not(windows))]
+        let _ = rect;
+    }
+
+    /// Leaves the window out of screen captures: the scan reads the game under
+    /// it.
+    pub fn hide_from_captures(self) {
+        #[cfg(windows)]
+        unsafe {
+            use windows::Win32::UI::WindowsAndMessaging::{SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE};
+            if let Err(e) = SetWindowDisplayAffinity(self.hwnd(), WDA_EXCLUDEFROMCAPTURE) {
+                tracing::warn!("capture exclusion unavailable: {e}");
+            }
+        }
+    }
+}
+
 /// Opens a web page in the default browser. Only `https` addresses: anything
 /// else could start a program. On its own thread, since a browser that starts
 /// can take a while to answer.

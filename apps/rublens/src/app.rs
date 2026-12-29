@@ -7,6 +7,7 @@
 
 use crate::cards::{self, Failure, PriceInput, ReadyInput, Wanted};
 use crate::labels::{self, Labels};
+use crate::map;
 use crate::stash::{Engine, Job, Outcome, StashItem, StashReader, compare_icons};
 use crate::update::{self, UpdateWorker};
 use anyhow::{Context, Result};
@@ -26,7 +27,8 @@ use ts_input::{HotkeyEvent, HotkeyListener};
 use ts_ocr::WinOcr;
 use ts_overlay::{Card, Overlay, OverlayEvent, PanelRequest, ShowRequest, Style, TrayEntry, TrayMenu, external};
 use ts_platform::game::{find_game_window, refresh_game_window, ui_scale_for};
-use ts_platform::game_logs::ModeWatcher;
+use ts_platform::game_logs::GameWatcher;
+use ts_platform::game_settings::LanguageWatcher;
 use ts_platform::{GameWindow, Point, Rect};
 use ts_scan::{
     AutoTiming, Confidence, Dwell, IconPolicy, IconSample, Identification, InspectLooks, Located, MatchPolicy, OcrMismatch, QuestRead,
@@ -40,6 +42,7 @@ enum Action {
     ToggleMode,
     ToggleAuto,
     ToggleAmmo,
+    ToggleMap,
     ToggleStash,
     CopyPrice,
     OpenWiki,
@@ -60,6 +63,7 @@ mod menu {
     pub const INSTALL_UPDATE: u32 = 11;
     pub const AMMO: u32 = 12;
     pub const SEASON: u32 = 13;
+    pub const MAP: u32 = 14;
 }
 
 /// A scan request older than this (key repeated during a scan) is ignored.
@@ -90,6 +94,7 @@ struct App {
     /// Progress of the player in the current mode, from the tracker.
     progress: Option<Progress>,
     detected_game_locale: Option<Locale>,
+    language_watcher: LanguageWatcher,
     locale: Locale,
     labels: &'static Labels,
     data: DataService,
@@ -108,10 +113,15 @@ struct App {
     stash: Option<StashView>,
     /// Ammo chart opened by the application.
     ammo: Option<Child>,
+    /// Raid map opened by the application.
+    map: Option<Child>,
+    map_auto: map::AutoOpen,
+    /// Asked to close, not gone yet.
+    map_closing: bool,
     game: Option<GameWindow>,
     game_checked: Option<Instant>,
     /// Follows the PvP / PvE mode the player picks in the game.
-    mode_watcher: ModeWatcher,
+    game_watcher: GameWatcher,
     game_logs: Option<std::path::PathBuf>,
     config_mtime: Option<SystemTime>,
     config_checked: Instant,
@@ -262,6 +272,7 @@ pub fn run(paths: AppPaths, just_updated: bool) -> Result<()> {
     let store = Arc::new(store);
     let progress = tracked_progress(&store.get(), &paths);
     let settings = Arc::new(store.get().with_progress(progress.as_ref()));
+    let game_logs = ts_platform::game_logs::logs_dir(&settings.general.game_dir);
 
     let update_dir = paths.cache_dir.join("update");
     if !just_updated && updates_itself(&settings) && update::install_staged(&update_dir) {
@@ -293,6 +304,9 @@ pub fn run(paths: AppPaths, just_updated: bool) -> Result<()> {
         panel: PanelView::default(),
         stash: None,
         ammo: None,
+        map: None,
+        map_auto: map::AutoOpen::default(),
+        map_closing: false,
         config_mtime: mtime(&paths.config_file),
         paths,
         store,
@@ -300,6 +314,7 @@ pub fn run(paths: AppPaths, just_updated: bool) -> Result<()> {
         tracker,
         progress,
         detected_game_locale,
+        language_watcher: LanguageWatcher::new(),
         locale,
         labels,
         data,
@@ -312,8 +327,8 @@ pub fn run(paths: AppPaths, just_updated: bool) -> Result<()> {
         overlay,
         game: None,
         game_checked: None,
-        mode_watcher: ModeWatcher::new(),
-        game_logs: ts_platform::game_logs::logs_dir(),
+        game_watcher: GameWatcher::new(),
+        game_logs,
         config_checked: Instant::now(),
         tray_refreshed: Instant::now(),
         started: Instant::now(),
@@ -368,9 +383,16 @@ pub fn run(paths: AppPaths, just_updated: bool) -> Result<()> {
         }
     }
     tracing::info!("shutdown requested");
+    app.close_map();
     if let Some(pid) = app.ammo_process() {
         ts_platform::system::close_windows_of(pid);
         ts_platform::system::wait_for_process(pid, CLOSE_TIMEOUT);
+    }
+    // A map still opening has no window to close yet: asked again.
+    let end = Instant::now() + CLOSE_TIMEOUT;
+    while app.map_process().is_some() && Instant::now() < end {
+        app.close_map();
+        std::thread::sleep(Duration::from_millis(50));
     }
     crate::settings_ui::close_open(CLOSE_TIMEOUT);
     Ok(())
@@ -538,6 +560,7 @@ impl App {
         }
         self.game_checked = Some(now);
         self.follow_game_mode();
+        self.follow_game_language();
         let refreshed = self.game.as_ref().and_then(|g| refresh_game_window(g.hwnd));
         let game = refreshed.or_else(find_game_window);
         if game.is_some() != self.game.is_some() {
@@ -549,6 +572,7 @@ impl App {
             }
         }
         self.game = game;
+        self.follow_raid();
     }
 
     fn on_hotkey(&mut self, ev: HotkeyEvent<Action>) {
@@ -563,6 +587,7 @@ impl App {
             Action::ToggleMode => self.set_mode(self.settings.general.game_mode.next()),
             Action::ToggleAuto => self.update_settings(|s| s.scan.auto.enabled = !s.scan.auto.enabled),
             Action::ToggleAmmo => self.toggle_ammo(),
+            Action::ToggleMap => self.toggle_map(),
             Action::ToggleStash => self.toggle_stash(),
             Action::CopyPrice => self.copy_price(),
             Action::OpenWiki => self.open_wiki(),
@@ -580,6 +605,7 @@ impl App {
             }
             OverlayEvent::Menu(menu::SETTINGS) | OverlayEvent::TrayActivated => self.open_settings(),
             OverlayEvent::Menu(menu::AMMO) => self.toggle_ammo(),
+            OverlayEvent::Menu(menu::MAP) => self.toggle_map(),
             OverlayEvent::Menu(menu::LOGS) => open_with("explorer.exe", &self.paths.logs_dir),
             OverlayEvent::Menu(menu::AUTO) => self.update_settings(|s| s.scan.auto.enabled = !s.scan.auto.enabled),
             OverlayEvent::Menu(menu::PANEL) => self.update_settings(|s| {
@@ -627,16 +653,14 @@ impl App {
 
     /// The game reported a mode (main menu choice): the prices follow it.
     fn follow_game_mode(&mut self) {
-        if !self.settings.general.follow_game_mode {
-            return;
-        }
         if self.game_logs.is_none() && self.game.is_some() {
             // Installed or moved since the start.
-            self.game_logs = ts_platform::game_logs::logs_dir();
+            self.game_logs = ts_platform::game_logs::logs_dir(&self.settings.general.game_dir);
         }
         let Some(logs) = self.game_logs.clone() else { return };
-        let Some(mode) = self.mode_watcher.poll(&logs) else { return };
-        if mode != self.settings.general.game_mode {
+        // The raids are followed too: read whatever the setting.
+        let Some(mode) = self.game_watcher.poll(&logs) else { return };
+        if self.settings.general.follow_game_mode && mode != self.settings.general.game_mode {
             tracing::info!("game mode from the game logs: {mode:?}");
             self.set_mode(mode);
         }
@@ -647,6 +671,8 @@ impl App {
     }
 
     fn update_settings(&mut self, f: impl FnOnce(&mut Settings)) {
+        // The map and the settings window write the same file.
+        self.poll_config_file();
         if let Err(e) = self.store.update(f) {
             tracing::warn!("setting not saved: {e}");
         }
@@ -752,8 +778,10 @@ impl App {
         let now = Instant::now();
         let Some(cursor) = ts_platform::system::cursor_pos() else { return };
         self.refresh_game(now, false);
-        // The ammo chart is over the game: what it covers is not read.
-        let covered = self.ammo_process().is_some_and(|pid| ts_platform::system::process_at(cursor) == Some(pid));
+        // The ammo chart and the map are over the game: what they cover is not
+        // read.
+        let windows = [self.ammo_process(), self.map_process()];
+        let covered = windows.iter().any(|w| w.is_some()) && windows.contains(&ts_platform::system::process_at(cursor));
         let in_menu = self.game_foreground() && self.game.as_ref().is_some_and(|g| !cursor_locked(g.client_rect, cursor));
         let game = self.game.clone().filter(|g| in_menu && !covered && g.client_rect.contains(cursor));
         let card_mode = self.settings.overlay.display == DisplayMode::Card;
@@ -1353,10 +1381,15 @@ impl App {
                 ts_platform::system::open_url(&url);
             }
             Err(failure) => match self.pointed_quest(&ctx) {
-                Some(url) => ts_platform::system::open_url(&url),
+                Some(url) => open_quest_page(url, self.wiki_language()),
                 None => self.show_failure(&failure, cursor, ctx.bounds, ctx.ui_scale),
             },
         }
+    }
+
+    fn wiki_language(&self) -> Locale {
+        let interface = self.settings.general.ui_language.resolve(ts_platform::system::user_locale());
+        self.settings.wiki.quest_locale(interface)
     }
 
     /// Wiki address of the quest under the cursor.
@@ -1368,7 +1401,13 @@ impl App {
         let read = self.scanner.quest(&frame, ctx, quests).map_err(|e| tracing::warn!("wiki: {e}")).ok()??;
         let (name, url) = match &read {
             QuestRead::Known(i) => (quests[*i].display_name(), ts_core::wiki::quest_url(&quests[*i])?),
-            QuestRead::Unknown(name) => (format!("{name:?} (not in the data)"), ts_core::wiki::search_url(name)?),
+            QuestRead::Unknown(name) => {
+                // Read on screen, in the language of the game: searched on the
+                // wiki of that language if the player reads it.
+                let game = self.settings.general.game_language.resolve(ts_platform::system::detect_game_locale());
+                let language = if game == self.wiki_language() { game } else { Locale::En };
+                (format!("{name:?} (not in the data)"), ts_core::wiki::search_url(name, language.code())?)
+            }
         };
         tracing::info!("wiki: quest {name} → {url} ({} ms)", started.elapsed().as_millis());
         Some(url)
@@ -1512,6 +1551,71 @@ impl App {
         None
     }
 
+    /// Process of the raid map, while it is open or hidden.
+    fn map_process(&mut self) -> Option<u32> {
+        let child = self.map.as_mut()?;
+        if matches!(child.try_wait(), Ok(None)) {
+            return Some(child.id());
+        }
+        self.map = None;
+        self.map_closing = false;
+        None
+    }
+
+    /// Opens the map when a raid loads, closes it when the raid ends.
+    fn follow_raid(&mut self) {
+        // A game closed in a raid leaves its log as it was.
+        let raid = self.game_watcher.raid().filter(|_| self.game.is_some()).map(|r| r.since.clone());
+        let open = self.map_process().is_some();
+        match self.map_auto.follow(raid.as_deref(), self.settings.map.auto_open, open) {
+            Some(map::Change::Open) => self.open_map(),
+            Some(map::Change::Show) => {
+                if let Some(window) = self.map_process().and_then(map::window_of) {
+                    window.show();
+                }
+            }
+            Some(map::Change::Close) => self.close_map(),
+            None if self.map_closing => self.close_map(),
+            None => {}
+        }
+    }
+
+    fn open_map(&mut self) {
+        match std::env::current_exe().and_then(|exe| std::process::Command::new(exe).arg("--map").spawn()) {
+            Ok(child) => self.map = Some(child),
+            Err(e) => tracing::warn!("map unavailable: {e}"),
+        }
+    }
+
+    /// Hidden rather than closed: the squad still sees the player.
+    fn toggle_map(&mut self) {
+        match self.map_process() {
+            // No window yet (key pressed twice): it is left to open.
+            Some(pid) => {
+                if let Some(window) = map::window_of(pid) {
+                    window.toggle();
+                }
+            }
+            None => match map::other_window(&self.paths) {
+                Some(window) => window.toggle(),
+                None => {
+                    self.map_auto.opened_by_hand();
+                    self.open_map();
+                }
+            },
+        }
+    }
+
+    /// Asks the map to close. Asked again until it is gone: it may have no
+    /// window yet.
+    fn close_map(&mut self) {
+        let Some(pid) = self.map_process() else { return };
+        self.map_closing = true;
+        if let Some(window) = map::window_of(pid) {
+            window.close();
+        }
+    }
+
     fn toggle_ammo(&mut self) {
         if let Some(pid) = self.ammo_process() {
             // No window yet (key pressed twice): it is left to open.
@@ -1537,6 +1641,9 @@ impl App {
 
     /// Applies the saved settings, completed by the tracker.
     fn use_settings(&mut self, saved: &Settings) {
+        if saved.general.game_dir != self.settings.general.game_dir {
+            self.game_logs = ts_platform::game_logs::logs_dir(&saved.general.game_dir);
+        }
         let (new, old) = (tracker_config(saved), tracker_config(&self.settings));
         // Another character: its last known progress, until the next read.
         let other = (new.mode, &new.token) != (old.mode, &old.token);
@@ -1551,6 +1658,39 @@ impl App {
         self.apply(Arc::new(saved.with_progress(self.progress.as_ref())), progress_changed);
     }
 
+    /// The language of the game was changed while Rublens runs.
+    fn follow_game_language(&mut self) {
+        let Some(dir) = ts_platform::game_settings::settings_dir() else { return };
+        let Some(language) = self.language_watcher.poll(&dir) else { return };
+        self.detected_game_locale = Some(language);
+        let locale = self.settings.general.game_language.resolve(self.detected_game_locale);
+        if locale == self.locale {
+            return;
+        }
+        self.data.set_target(self.settings.general.game_mode, locale);
+        self.read_in(locale);
+        if self.stash.is_some() {
+            self.hide_stash();
+            self.toggle_stash();
+        }
+    }
+
+    /// Reads the texts of the game in `locale` from now on.
+    fn read_in(&mut self, locale: Locale) {
+        if locale == self.locale {
+            return;
+        }
+        match ts_scan::open_ocr(locale) {
+            Ok(ocr) => {
+                tracing::info!("game language: {locale}; OCR: {}", ocr.engine.language());
+                self.scanner = Scanner::new(ocr.engine, ScannerConfig::default());
+                self.ocr_warning = ocr.warning;
+            }
+            Err(e) => tracing::warn!("OCR unchanged: {e}"),
+        }
+        self.locale = locale;
+    }
+
     /// Applies new settings without restarting.
     fn apply(&mut self, new: Arc<Settings>, progress_changed: bool) {
         let old = std::mem::replace(&mut self.settings, new.clone());
@@ -1559,20 +1699,11 @@ impl App {
         }
         let locale = new.general.game_language.resolve(self.detected_game_locale);
         let mode_changed = new.general.game_mode != old.general.game_mode;
-        if mode_changed || locale != self.locale {
+        let locale_changed = locale != self.locale;
+        if mode_changed || locale_changed {
             self.data.set_target(new.general.game_mode, locale);
         }
-        if locale != self.locale {
-            match ts_scan::open_ocr(locale) {
-                Ok(ocr) => {
-                    tracing::info!("game language: {locale}; OCR: {}", ocr.engine.language());
-                    self.scanner = Scanner::new(ocr.engine, ScannerConfig::default());
-                    self.ocr_warning = ocr.warning;
-                }
-                Err(e) => tracing::warn!("OCR unchanged: {e}"),
-            }
-            self.locale = locale;
-        }
+        self.read_in(locale);
         if new.general.ui_language != old.general.ui_language {
             self.labels = labels::for_locale(new.general.ui_language.resolve(ts_platform::system::user_locale()));
         }
@@ -1590,7 +1721,7 @@ impl App {
 
         // Prices on the items: started again with the new settings.
         let sale = |s: &Settings| (s.stash, s.fees, s.sell, s.general.ui_language, s.general.game_mode);
-        if self.stash.is_some() && (sale(&new) != sale(&old) || new.scan.icons != old.scan.icons) {
+        if self.stash.is_some() && (locale_changed || sale(&new) != sale(&old) || new.scan.icons != old.scan.icons) {
             self.hide_stash();
             self.toggle_stash();
         } else {
@@ -1696,6 +1827,7 @@ impl App {
             },
             TrayEntry::Separator,
             item(menu::AMMO, l.menu_ammo, false),
+            item(menu::MAP, l.menu_map, false),
             item(menu::SETTINGS, l.menu_settings, false),
             item(menu::REFRESH, l.menu_refresh, false),
             item(menu::CHECK_UPDATE, l.menu_check_update, false),
@@ -1786,6 +1918,9 @@ fn bindings(s: &Settings) -> Vec<(Action, Hotkey)> {
     }
     if let Some(h) = s.ammo.toggle {
         b.push((Action::ToggleAmmo, h));
+    }
+    if let Some(h) = s.map.toggle {
+        b.push((Action::ToggleMap, h));
     }
     if let Some(h) = s.stash.toggle {
         b.push((Action::ToggleStash, h));
@@ -1990,13 +2125,14 @@ pub fn check(paths: &AppPaths) -> Result<()> {
     let s = &settings.scan;
     let opt = |h: Option<Hotkey>| h.map_or_else(|| "none".into(), |h| h.to_string());
     println!(
-        "Shortcuts: scan {}; quick read {}; inspect {}; game mode {}; auto scan {}; ammo chart {}; item prices {}; price copy {}; wiki {}; only in game: {}",
+        "Shortcuts: scan {}; quick read {}; inspect {}; game mode {}; auto scan {}; ammo chart {}; raid map {}; item prices {}; price copy {}; wiki {}; only in game: {}",
         s.hover.hotkey,
         if s.quick.enabled { s.quick.hotkey.to_string() } else { "disabled".into() },
         s.inspect.hotkey,
         opt(s.toggle_game_mode),
         opt(s.auto.toggle),
         opt(settings.ammo.toggle),
+        opt(settings.map.toggle),
         opt(settings.stash.toggle),
         opt(settings.price_copy.hotkey),
         opt(settings.wiki.hotkey),
@@ -2286,6 +2422,19 @@ pub fn save_card(card: &Card, style: &Style, path: &Path) -> Result<()> {
         .collect();
     ts_capture::Frame { width: w, height: h, origin: Point::new(0, 0), bgra: px }.save_png(path)?;
     Ok(())
+}
+
+/// Opens the page of a quest in `language`, or in English when it is not
+/// translated. The question to the wiki takes a moment: asked on a thread.
+pub fn open_quest_page(url: String, language: Locale) {
+    let work = move || {
+        let page = ts_data::wiki::in_language(&url, language.code(), &ts_data::default_user_agent());
+        tracing::info!("wiki: {page}");
+        ts_platform::system::open_url(&page);
+    };
+    if let Err(e) = std::thread::Builder::new().name("wiki".into()).spawn(work) {
+        tracing::warn!("wiki: {e}");
+    }
 }
 
 #[cfg(test)]

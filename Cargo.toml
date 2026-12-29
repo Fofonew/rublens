@@ -12,13 +12,15 @@ members = [
     "crates/ts-scan",
     "crates/ts-overlay",
     "crates/ts-update",
+    "crates/ts-map",
+    "crates/ts-group",
     "apps/rublens",
     "apps/ts-collector",
     "apps/ts-bench",
 ]
 
 [workspace.package]
-version = "0.14.2"
+version = "0.15.0"
 repository = "https://github.com/Fofonew/rublens"
 edition = "2024"
 license = "MIT"
@@ -38,6 +40,8 @@ ts-overlay = { path = "crates/ts-overlay" }
 ts-input = { path = "crates/ts-input" }
 ts-data = { path = "crates/ts-data" }
 ts-update = { path = "crates/ts-update" }
+ts-map = { path = "crates/ts-map" }
+ts-group = { path = "crates/ts-group" }
 
 # External
 anyhow = "1.0"
@@ -49,6 +53,7 @@ directories = "6.0"
 # accessibility or Wayland/X11.
 eframe = { version = "0.38", default-features = false, features = ["glow", "default_fonts", "clipboard"] }
 flate2 = "1"
+lyon_tessellation = "1.0"
 png = "0.18"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
@@ -58,6 +63,9 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std", "ansi"] }
 unicode-normalization = "0.1"
 ureq = { version = "3.6", default-features = false, features = ["native-tls", "gzip"] }
+# Maps: styles, transforms and references of the SVG files resolved into plain
+# paths. No text, no fonts, no images.
+usvg = { version = "0.51", default-features = false }
 windows = "0.101"
 windows-numerics = "0.101"
 

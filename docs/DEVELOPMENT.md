@@ -21,20 +21,26 @@ If `rublens.exe` is running, Windows refuses to overwrite it ("Access denied"). 
 | `ts-core` | pure logic: fuzzy search, prices, flea fee, selling advice |
 | `ts-data` | download and cache of the tarkov.dev data, embedded snapshot, progress from TarkovTracker |
 | `ts-config` | settings: default values, validation, `config.toml` file |
-| `ts-platform` | game window, language, resolution, processes |
+| `ts-platform` | game window, language, resolution, processes, game logs, screenshot names |
 | `ts-capture` | capture of the game window |
 | `ts-vision` | detection of the tooltip, the inspection window and the short name |
 | `ts-ocr` | Windows OCR (Windows.Media.Ocr) |
 | `ts-input` | hotkeys and mouse reading, without hooks |
 | `ts-overlay` | card and panel (Win32, Direct2D, DirectWrite) |
 | `ts-scan` | scan pipeline and automatic scan timer |
+| `ts-map` | map images as triangles, projection, floors, markers read from the tarkov.dev data |
+| `ts-group` | squad: invite code, encrypted messages, relay (ntfy) |
 | `ts-update` | manifest, verified download, start of the installer |
-| `apps/rublens` | the application; settings window (egui) with `--settings` |
+| `apps/rublens` | the application; settings window (egui) with `--settings`, ammo chart with `--ammo`, raid map with `--map` |
 | `apps/ts-bench` | measurements, diagnostics, icon files |
 | `apps/ts-collector` | collection of reference captures |
 | `installer` | Inno Setup script and its test |
 
 The dependencies between crates are fixed by `crates/ts-core/tests/architecture.rs`: the test fails when a crate uses a layer it should not, or when a new crate has no layer. `ts-core` and `ts-config` stay free of system, network and window code.
+
+The list of the maps (`crates/ts-map/data/maps.json`: bounds, floors, place names) comes from the tarkov-dev repository. When a map is added or moved, download its `src/data/maps.json`, then run `cargo run -p ts-bench -- maps <file>`. The conditions of the extracts are in `crates/ts-map/data/extracts.json`. The applications already installed download this file from the main branch. The `Extracts` workflow opens an issue when tarkov.dev or the wiki changed. To answer it, correct the file and its `updated` date, set `season_complete` to `true` once the exits of the season are all described, run `python tools/check_extracts.py --reviewed`, then commit both files. A new type of condition needs a new version: the older ones say they cannot read it.
+
+The map images are not in this repository: see [PLAN.md](../PLAN.md), "Raid map and squad".
 
 With `TS_PORTABLE=1`, the programs keep their files in a `data` folder next to the executable, and Rublens uses its own single-instance lock: a development copy runs next to the installed one, without touching its settings.
 
@@ -42,7 +48,7 @@ With `TS_PORTABLE=1`, the programs keep their files in a `data` folder next to t
 
 ```sh
 cargo build --release -p rublens
-ISCC.exe /DAppVersion=0.14.2 installer\rublens.iss    # dist\Rublens-Setup.exe
+ISCC.exe /DAppVersion=0.15.0 installer\rublens.iss    # dist\Rublens-Setup.exe
 ```
 
 `ISCC.exe` is the [Inno Setup](https://jrsoftware.org/isinfo.php) compiler, 6.6 or later. The GitHub Windows images include it.
@@ -50,7 +56,7 @@ ISCC.exe /DAppVersion=0.14.2 installer\rublens.iss    # dist\Rublens-Setup.exe
 `installer/test.ps1` installs, updates a running copy, then uninstalls, all silently, and checks each step. The CI runs it. On your machine, test a separate copy, with Rublens closed (`--quit` would close it):
 
 ```powershell
-ISCC.exe /DAppVersion=0.14.2 "/DAppName=Rublens Test" "/DLock=Local\Rublens-dev" installer\rublens.iss
+ISCC.exe /DAppVersion=0.15.0 "/DAppName=Rublens Test" "/DLock=Local\Rublens-dev" installer\rublens.iss
 $env:TS_PORTABLE = 1; installer\test.ps1 -Name "Rublens Test"
 ```
 
@@ -86,6 +92,7 @@ ts-bench icon                         # redraws the application icon and the ins
 ts-bench detect captures/session_…    # replays the detectors on a capture folder
 ts-bench ocr captures/session_…       # compares OCR settings on the detected tooltips and titles
 ts-bench scan captures/session_…      # replays the application pipeline with the real cursor position
+ts-bench hover shot.png               # random cursor positions in every item: the same item must come out
 ts-bench quest shot.png 1000,390      # quest at a point of a full-screen capture, like F7
 ts-bench probe                        # what the automatic collection sees (read-only)
 ```
@@ -120,7 +127,7 @@ They are stored in `captures/session_<timestamp>/`, with a `manifest.jsonl`. Thi
 
 ```sh
 # Version in Cargo.toml ([workspace.package]), then:
-git tag v0.14.2 && git push origin v0.14.0
+git tag v0.15.0 && git push origin v0.15.0
 ```
 
 The application reads `latest.json` from the latest release of the repository to offer updates. The jobs run on the GitHub Windows runners, free for a public repository. No self-hosted runner: a pull request from a fork would run its code on the runner machine.

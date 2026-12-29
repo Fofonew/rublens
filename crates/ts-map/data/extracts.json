@@ -1,0 +1,215 @@
+{
+  "version": 1,
+  "updated": "2026-12-29",
+  "season_complete": false,
+  "sources": [
+    "https://escapefromtarkov.fandom.com (extraction tables, checked on 2026-12-29)",
+    "Chances to be open: tarkov-data-overlay, TarkovTracker.org, CC BY-NC 4.0, version 1.235"
+  ],
+  "maps": {
+    "customs": {
+      "ex_customs_coop_boiler": [
+        {"type": "coop"}
+      ],
+      "ex_customs_pmc_auto": [
+        {"type": "vehicle"},
+        {"type": "chance", "percent": 50, "modes": ["regular", "pve"]}
+      ],
+      "ex_customs_pmc_auto_UN": [
+        {"type": "vehicle"}
+      ],
+      "ex_customs_pmc_flare": [
+        {"type": "flare"}
+      ],
+      "ex_customs_pmc_gasstation": [
+        {"type": "green_flares"},
+        {"type": "chance", "percent": 50, "modes": ["regular", "pve"]}
+      ],
+      "ex_customs_pmc_zb1013": [
+        {"type": "key", "item": "6aa2f6565d82e97ee9076820"},
+        {"type": "step", "text": {"en": "Pull the lever in warehouse 4, on the crane side", "fr": "Abaisser le levier de l'entrepôt 4, côté grues"}}
+      ]
+    },
+    "factory": {
+      "Cellars": [
+        {"type": "key", "item": "5448ba0b4bdc2d02308b456c"}
+      ],
+      "Gate m": [
+        {"type": "key", "item": "5448ba0b4bdc2d02308b456c"}
+      ]
+    },
+    "ground-zero": {
+      "Sandbox_VExit": [
+        {"type": "vehicle"}
+      ],
+      "Sandbox_VExit_UN": [
+        {"type": "vehicle"}
+      ],
+      "Scav_coop_exit": [
+        {"type": "coop"}
+      ],
+      "Sniper_exit": [
+        {"type": "flare"}
+      ]
+    },
+    "icebreaker": {
+      "Heli": [
+        {"type": "flare"}
+      ]
+    },
+    "interchange": {
+      "ex_interchange_coop_basement": [
+        {"type": "coop"}
+      ],
+      "ex_interchange_pmc_auto": [
+        {"type": "vehicle"},
+        {"type": "chance", "percent": 50, "modes": ["regular", "pve"]}
+      ],
+      "ex_interchange_pmc_auto_UN": [
+        {"type": "vehicle"}
+      ],
+      "ex_interchange_pmc_saferoom": [
+        {"type": "carry", "item": "5e42c81886f7742a01529f57"},
+        {"type": "step", "text": {"en": "Turn on the power at the power station, flush the urinal of the Burger Spot, swipe the card, then lock the door from inside", "fr": "Mettre le courant à la centrale, tirer la chasse de l'urinoir du Burger Spot, passer la carte, puis fermer la porte de l'intérieur"}}
+      ],
+      "ex_interchange_pmc_sniper": [
+        {"type": "flare"}
+      ]
+    },
+    "lighthouse": {
+      "Alpinist_light": [
+        {"type": "carry", "item": "5c0126f40db834002a125382"},
+        {"type": "carry", "item": "5c12688486f77426843c7d32"},
+        {"type": "no_armor"}
+      ],
+      "EXFIL_Train": [
+        {"type": "train", "from": 20, "to": 15}
+      ],
+      "tunnel_shared": [
+        {"type": "coop"}
+      ]
+    },
+    "reserve": {
+      "Alpinist": [
+        {"type": "carry", "item": "5c0126f40db834002a125382"},
+        {"type": "carry", "item": "5c12688486f77426843c7d32"},
+        {"type": "no_armor"}
+      ],
+      "EXFIL_Bunker": [
+        {"type": "step", "text": {"en": "Pull the lever in the shack west of the white pawn: open for 4 min", "fr": "Actionner le levier de la cabane à l'ouest du pion blanc : ouverte 4 min"}}
+      ],
+      "EXFIL_Bunker_D2": [
+        {"type": "step", "text": {"en": "Turn on the power with the lever in the bunker, then press the button by the door", "fr": "Mettre le courant avec le levier du bunker, puis appuyer sur le bouton près de la porte"}}
+      ],
+      "EXFIL_ScavCooperation": [
+        {"type": "coop"}
+      ],
+      "EXFIL_Train": [
+        {"type": "train", "from": 16, "to": 12}
+      ],
+      "EXFIL_vent": [
+        {"type": "no_backpack"}
+      ]
+    },
+    "shoreline": {
+      "CCP Temporary": [
+        {"type": "chance", "percent": 50, "modes": ["regular", "pve"]}
+      ],
+      "Pier Boat": [
+        {"type": "green_flares"},
+        {"type": "chance", "percent": 50, "modes": ["regular", "pve"]}
+      ],
+      "RedRebel_alp": [
+        {"type": "carry", "item": "5c0126f40db834002a125382"},
+        {"type": "carry", "item": "5c12688486f77426843c7d32"},
+        {"type": "no_armor"}
+      ],
+      "Shorl_V-Ex": [
+        {"type": "vehicle"}
+      ],
+      "Shorl_V-Ex_UN": [
+        {"type": "vehicle"}
+      ],
+      "Smugglers_Trail_coop": [
+        {"type": "coop"}
+      ]
+    },
+    "streets-of-tarkov": {
+      "E7_car": [
+        {"type": "vehicle"},
+        {"type": "chance", "percent": 50, "modes": ["regular", "pve"]}
+      ],
+      "E7_car_UN": [
+        {"type": "vehicle"}
+      ],
+      "E8_yard": [
+        {"type": "green_flares"},
+        {"type": "chance", "percent": 40, "modes": ["regular", "pve"]}
+      ],
+      "E9_sniper": [
+        {"type": "flare"}
+      ],
+      "Exit_E10_coop": [
+        {"type": "coop"}
+      ]
+    },
+    "the-lab": {
+      "lab_Elevator_Cargo": [
+        {"type": "step", "text": {"en": "Restore the power in the basement, room G1", "fr": "Remettre le courant au sous-sol, salle G1"}}
+      ],
+      "lab_Elevator_Main": [
+        {"type": "step", "text": {"en": "Restore the power in the basement, opposite room R4", "fr": "Remettre le courant au sous-sol, en face de la salle R4"}}
+      ],
+      "lab_Elevator_Med": [
+        {"type": "step", "text": {"en": "Restore the power in the basement, room G6", "fr": "Remettre le courant au sous-sol, salle G6"}}
+      ],
+      "lab_Hangar_Gate": [
+        {"type": "step", "text": {"en": "Open the gate from cabin B24, upstairs in the hangar", "fr": "Ouvrir la porte depuis la cabine B24, à l'étage du hangar"}},
+        {"type": "chance", "percent": 60, "modes": ["regular", "pve"]}
+      ],
+      "lab_Parking_Gate": [
+        {"type": "step", "text": {"en": "Open the gate from room Y21, upstairs", "fr": "Ouvrir la porte depuis la salle Y21, à l'étage"}},
+        {"type": "chance", "percent": 60, "modes": ["regular", "pve"]}
+      ],
+      "lab_Under_Storage_Collector": [
+        {"type": "step", "text": {"en": "Drain the water with the switch in room B1 (about 80 s)", "fr": "Vider l'eau avec l'interrupteur de la salle B1 (environ 80 s)"}}
+      ],
+      "lab_Vent": [
+        {"type": "no_backpack"}
+      ]
+    },
+    "the-labyrinth": {
+      "labir_exit": [
+        {"type": "after", "minutes": 15}
+      ]
+    },
+    "woods": {
+      "Factory Gate": [
+        {"type": "coop"}
+      ],
+      "RUAF Gate": [
+        {"type": "green_flares"},
+        {"type": "chance", "percent": 66, "modes": ["regular", "pve"]}
+      ],
+      "South V-Ex": [
+        {"type": "vehicle"},
+        {"type": "chance", "percent": 50, "modes": ["regular", "pve"]}
+      ],
+      "South V-Ex_UN": [
+        {"type": "vehicle"}
+      ],
+      "ZB-014": [
+        {"type": "green_flares"},
+        {"type": "key", "item": "591afe0186f77431bd616a11"},
+        {"type": "chance", "percent": 66, "modes": ["regular", "pve"]}
+      ],
+      "ZB-016": [
+        {"type": "green_flares"},
+        {"type": "chance", "percent": 66, "modes": ["regular", "pve"]}
+      ],
+      "wood_sniper_exit": [
+        {"type": "flare"}
+      ]
+    }
+  }
+}

@@ -87,18 +87,20 @@ enum Tab {
     Card,
     Content,
     Ammo,
+    Map,
     Shortcuts,
     General,
 }
 
 impl Tab {
     /// In order, with the key of their name.
-    const ALL: [(Tab, &str); 7] = [
+    const ALL: [(Tab, &str); 8] = [
         (Tab::Character, "tab_character"),
         (Tab::Scan, "tab_scan"),
         (Tab::Card, "tab_card"),
         (Tab::Content, "tab_content"),
         (Tab::Ammo, "tab_ammo"),
+        (Tab::Map, "tab_map"),
         (Tab::Shortcuts, "tab_shortcuts"),
         (Tab::General, "tab_general"),
     ];
@@ -113,19 +115,21 @@ enum Slot {
     ToggleMode,
     ToggleAuto,
     ToggleAmmo,
+    ToggleMap,
     ToggleStash,
     CopyPrice,
     OpenWiki,
 }
 
 impl Slot {
-    const ALL: [Slot; 9] = [
+    const ALL: [Slot; 10] = [
         Slot::Hover,
         Slot::Quick,
         Slot::Inspect,
         Slot::ToggleMode,
         Slot::ToggleAuto,
         Slot::ToggleAmmo,
+        Slot::ToggleMap,
         Slot::ToggleStash,
         Slot::CopyPrice,
         Slot::OpenWiki,
@@ -140,6 +144,7 @@ impl Slot {
             Slot::ToggleMode => ("scan.toggle_game_mode", "switch_game_mode"),
             Slot::ToggleAuto => ("scan.auto.toggle", "automatic_scan_on_hover"),
             Slot::ToggleAmmo => ("ammo.toggle", "ammo_chart"),
+            Slot::ToggleMap => ("map.toggle", "raid_map"),
             Slot::ToggleStash => ("stash.toggle", "stash_prices"),
             Slot::CopyPrice => ("price_copy.hotkey", "price_copy"),
             Slot::OpenWiki => ("wiki.hotkey", "wiki"),
@@ -177,6 +182,8 @@ struct SettingsApp {
     trackers: [TrackerState; 3],
     /// Token being typed, before it goes to its mode.
     new_token: String,
+    /// Address of the relay while it is typed.
+    relay: Option<String>,
     /// What came of the last token entered, and whether it was taken.
     token_result: Option<(String, bool)>,
     /// Mode whose token goes at the next click.
@@ -217,6 +224,7 @@ impl SettingsApp {
             tracker,
             trackers,
             new_token: String::new(),
+            relay: None,
             token_result: None,
             confirm_token: None,
             notify,
@@ -283,13 +291,12 @@ impl SettingsApp {
     }
 
     fn save_now(&mut self) {
-        // The application may have followed the game to another mode since the
-        // last read: only a choice made here changes it.
-        if self.edit.general.game_mode == self.saved.general.game_mode
-            && mtime(&self.paths.config_file) != self.file_mtime
-            && let Ok(s) = self.store.reload()
+        // The application or the map may have written since the last read: only
+        // what was changed here goes over it.
+        if mtime(&self.paths.config_file) != self.file_mtime
+            && let Ok(disk) = self.store.reload()
         {
-            self.edit.general.game_mode = s.general.game_mode;
+            self.edit = merged(&self.saved, &self.edit, &disk);
         }
         let edit = self.edit.clone();
         match self.store.update(move |s| *s = edit) {
@@ -354,6 +361,7 @@ impl SettingsApp {
             Slot::ToggleMode => s.scan.toggle_game_mode,
             Slot::ToggleAuto => s.scan.auto.toggle,
             Slot::ToggleAmmo => s.ammo.toggle,
+            Slot::ToggleMap => s.map.toggle,
             Slot::ToggleStash => s.stash.toggle,
             Slot::CopyPrice => s.price_copy.hotkey,
             Slot::OpenWiki => s.wiki.hotkey,
@@ -369,6 +377,7 @@ impl SettingsApp {
             Slot::ToggleMode => return s.scan.toggle_game_mode = hk,
             Slot::ToggleAuto => return s.scan.auto.toggle = hk,
             Slot::ToggleAmmo => return s.ammo.toggle = hk,
+            Slot::ToggleMap => return s.map.toggle = hk,
             Slot::ToggleStash => return s.stash.toggle = hk,
             Slot::CopyPrice => return s.price_copy.hotkey = hk,
             Slot::OpenWiki => return s.wiki.hotkey = hk,
@@ -476,8 +485,13 @@ impl SettingsApp {
         section(ui, self.t("keys_show"));
         grid(ui, "keys_show", |ui| {
             self.hotkey_row(ui, Slot::ToggleAmmo, None);
+            self.hotkey_row(ui, Slot::ToggleMap, Some(self.t("map_key_hint")));
             self.hotkey_row(ui, Slot::ToggleStash, Some(self.t("stash_prices_hint")));
             self.hotkey_row(ui, Slot::OpenWiki, Some(self.t("wiki_hint")));
+            label_help(ui, self.t("wiki_quest_language"), self.t("wiki_quest_language_hint"));
+            let auto = self.t("same_as_rublens");
+            language_combo(ui, "wiki_lang", &mut self.edit.wiki.quest_language, auto, &crate::i18n::available());
+            ui.end_row();
         });
         section(ui, self.t("keys_offer"));
         grid(ui, "keys_offer", |ui| {
@@ -755,10 +769,64 @@ impl SettingsApp {
         });
     }
 
+    fn tab_map(&mut self, ui: &mut egui::Ui) {
+        section(ui, self.t("raid_map"));
+        hint(ui, self.t("raid_map_hint"));
+        let texts = self.texts();
+        for (text, on) in [
+            (texts.get("settings.map_auto_open"), &mut self.edit.map.auto_open),
+            (texts.get("settings.map_follow"), &mut self.edit.map.follow),
+            (texts.get("settings.map_place_names"), &mut self.edit.map.place_names),
+            (texts.get("settings.map_path"), &mut self.edit.map.path),
+        ] {
+            ui.checkbox(on, text);
+        }
+        ui.add_space(4.0);
+        grid(ui, "map", |ui| {
+            ui.label(self.t("map_marker_size"));
+            pct_slider(ui, &mut self.edit.map.marker_size, 60..=200);
+            ui.end_row();
+            label_help(ui, self.t("map_window"), self.t("map_window_hint"));
+            let label = self.t("map_window_reset");
+            if ui.add_enabled(self.edit.map.window.is_some(), egui::Button::new(label)).clicked() {
+                self.edit.map.window = None;
+            }
+            ui.end_row();
+            label_help(ui, self.t("map_screenshots"), self.t("map_screenshots_hint"));
+            let auto = self.t("map_automatic");
+            let dir = &mut self.edit.map.screenshots_dir;
+            ui.add(egui::TextEdit::singleline(dir).hint_text(auto).desired_width(COMBO));
+            let missing = ts_platform::game_logs::typed_dir(dir).is_some_and(|d| !d.is_dir());
+            ui.end_row();
+            if missing {
+                ui.label("");
+                ui.label(RichText::new(self.t("folder_missing")).color(WARNING));
+                ui.end_row();
+            }
+        });
+
+        section(ui, self.t("map_squad"));
+        hint(ui, self.t("map_squad_hint"));
+        grid(ui, "squad", |ui| {
+            label_help(ui, self.t("map_relay"), self.t("map_relay_hint"));
+            let mut text = self.relay.take().unwrap_or_else(|| self.edit.map.squad.relay_url.clone());
+            let field = ui.add(egui::TextEdit::singleline(&mut text).desired_width(COMBO));
+            // Taken once typed: half an address is not one.
+            if field.lost_focus() {
+                self.edit.map.squad.relay_url = text;
+                self.edit.validate();
+            } else if field.has_focus() {
+                self.relay = Some(text);
+            }
+            ui.end_row();
+        });
+    }
+
     /// Quests that let the traders sell more rounds.
     fn ammo_quests(&mut self, ui: &mut egui::Ui) {
         let mode = self.edit.general.game_mode;
         let l = labels::for_locale(self.ui_locale());
+        let wiki = self.edit.wiki.quest_locale(self.ui_locale());
         let texts = self.texts();
         let t = |key: &str| texts.get(&format!("settings.{key}"));
         let Some(catalog) = &self.catalog else { return };
@@ -790,7 +858,7 @@ impl SettingsApp {
                 if quest_help(ui, &title, page.is_some().then(|| t("quest_wiki")))
                     && let Some(page) = &page
                 {
-                    ts_platform::system::open_url(page);
+                    crate::app::open_quest_page(page.clone(), wiki);
                 }
                 match done {
                     Some(d) => progress.quests.insert(quest, d),
@@ -1145,6 +1213,20 @@ impl SettingsApp {
         });
 
         section(ui, self.t("files"));
+        grid(ui, "game_dir", |ui| {
+            use ts_platform::game_logs::{logs_in, typed_dir};
+            label_help(ui, self.t("game_dir"), self.t("game_dir_hint"));
+            let auto = self.t("map_automatic");
+            let dir = &mut self.edit.general.game_dir;
+            ui.add(egui::TextEdit::singleline(dir).hint_text(auto).desired_width(COMBO));
+            let wrong = typed_dir(dir).is_some() && logs_in(dir).is_none();
+            ui.end_row();
+            if wrong {
+                ui.label("");
+                ui.label(RichText::new(self.t("game_dir_wrong")).color(WARNING));
+                ui.end_row();
+            }
+        });
         ui.horizontal(|ui| {
             if ui.button(self.t("open_config_toml")).clicked() {
                 crate::app::open_with("notepad.exe", &self.paths.config_file);
@@ -1179,6 +1261,9 @@ impl SettingsApp {
             let needs = self.edit.progress.mode(mode).needs;
             *self.edit.progress.mode_mut(mode) = ts_config::ModeProgress { needs, ..old.progress.mode(mode).clone() };
         }
+        // Leaving the squad is done from the map.
+        let relay_url = std::mem::take(&mut self.edit.map.squad.relay_url);
+        self.edit.map.squad = ts_config::settings::SquadSettings { relay_url, ..old.map.squad };
         self.confirm_reset = false;
     }
 
@@ -1382,6 +1467,7 @@ impl SettingsApp {
                     Tab::Card => self.tab_card(ui),
                     Tab::Content => self.tab_content(ui),
                     Tab::Ammo => self.tab_ammo(ui),
+                    Tab::Map => self.tab_map(ui),
                     Tab::Shortcuts => self.tab_shortcuts(ui),
                     Tab::General => self.tab_general(ui),
                 }
@@ -1477,6 +1563,33 @@ fn quest_rounds(catalog: &Catalog, offers: &[Offer]) -> Vec<QuestRounds> {
             rounds: format!("{trader} {level} · {}", rounds.join(", ")),
         })
         .collect()
+}
+
+/// `disk`, with what changed from `base` to `edit`.
+fn merged(base: &Settings, edit: &Settings, disk: &Settings) -> Settings {
+    use toml::{Table, Value};
+    fn merge(base: &Table, edit: &Table, disk: &mut Table) {
+        for key in base.keys().chain(edit.keys()) {
+            match (base.get(key), edit.get(key)) {
+                (b, e) if b == e => {}
+                (_, None) => {
+                    disk.remove(key);
+                }
+                (Some(Value::Table(b)), Some(Value::Table(e))) if disk.get(key).is_some_and(Value::is_table) => {
+                    if let Some(Value::Table(d)) = disk.get_mut(key) {
+                        merge(b, e, d);
+                    }
+                }
+                (_, Some(e)) => {
+                    disk.insert(key.clone(), e.clone());
+                }
+            }
+        }
+    }
+    let table = |s: &Settings| Table::try_from(s);
+    let (Ok(base), Ok(changed), Ok(mut out)) = (table(base), table(edit), table(disk)) else { return edit.clone() };
+    merge(&base, &changed, &mut out);
+    out.try_into().unwrap_or_else(|_| edit.clone())
 }
 
 fn section(ui: &mut egui::Ui, title: &str) {
@@ -1616,6 +1729,9 @@ fn shots_of(
     let mut app = SettingsApp::new(store, paths, false);
     app.edit.general.ui_language = LanguageSetting::Fixed(ui);
     app.edit.progress.pvp.intel_center_level = intel_center_level;
+    if intel_center_level.is_none() {
+        app.edit.general.game_dir = "Z:/missing".into();
+    }
     app.edit.progress.pvp.hideout_management_level = 20;
     if intel_center_level.is_some() {
         app.edit.progress.pvp.traders = [("prapor", 3), ("peacekeeper", 3), ("jaeger", 2)].map(|(t, l)| (t.to_owned(), l)).into();
@@ -1695,12 +1811,33 @@ mod tests {
             (Tab::Card, DisplayMode::Panel, "panel.png"),
             (Tab::Content, DisplayMode::Card, "content.png"),
             (Tab::Ammo, DisplayMode::Card, "ammo.png"),
+            (Tab::Map, DisplayMode::Card, "map.png"),
             (Tab::Shortcuts, DisplayMode::Card, "shortcuts.png"),
             (Tab::General, DisplayMode::Card, "general.png"),
         ];
         // Whole tabs, without scrolling, then the smallest window.
         shots_of(&dir, intel_center_level, ui, prefix, (2120, 2300), &all).unwrap();
         shots_of(&dir, intel_center_level, ui, &format!("{prefix}small-"), (1800, 1120), &all).unwrap();
+    }
+
+    #[test]
+    fn a_save_keeps_what_the_map_wrote_meanwhile() {
+        let base = Settings::default();
+        let (mut edit, mut disk) = (base.clone(), base.clone());
+        edit.map.marker_size = 1.5;
+        edit.ammo.toggle = None;
+        disk.map.squad.code.0 = "CODE".into();
+        disk.map.layers = vec!["boss".into()];
+        disk.map.window = Some(ts_config::WindowPlace { x: 1, y: 2, width: 300, height: 300 });
+        disk.general.game_mode = GameMode::Pve;
+        let s = merged(&base, &edit, &disk);
+        let mut expected = disk.clone();
+        (expected.map.marker_size, expected.ammo.toggle) = (1.5, None);
+        assert_eq!(s, expected);
+        // The window forgets the place of the map: it goes.
+        let mut back = s.clone();
+        back.map.window = None;
+        assert_eq!(merged(&s, &back, &s).map.window, None);
     }
 
     /// Temporary folder owned by the test, removed at the end.

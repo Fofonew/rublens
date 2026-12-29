@@ -667,6 +667,79 @@ F7 also opens the page of the quest under the cursor, in the Tasks tab of the ch
 
 **Measured** on five captures (3440×1440, English): every quest pointed at is right, in 10 to 113 ms. An empty spot of the list takes 214 ms, as it is read at two sizes. The same captures scaled to 1080p or cropped to 16:9 give the same quests. A capture of the stash gives none. Still to be tried: other languages, real captures at other sizes.
 
+**In the language of the player** (0.15.0). The English wiki links each page to its translations: one request (0.25 s) gives the French name. On 2026-12-29, 455 of the 498 quests had a French page, nearly all of a sample edited in 2026. Of 405 items, 308 had a link, but 9 links out of 50 led to a missing page and many pages dated from 2023 or 2024. So quests open in the language of the interface, with the English page as a fallback, and items stay in English.
+
+## Game language changed while Rublens runs (2026-12-29)
+
+The language was only read at startup. After a change in the game, French names were looked up in the English list: every tooltip was unknown, and some icons gave a wrong item. The game writes `Game.ini` at once, so the file is now checked every 2 s by its date and read when it changed (0.15.0). The names, the OCR and the item prices follow.
+
+**Measured** by replaying the 447 reads of the session with the French list: 382 end with a card, and every name that was unknown is found. The OCR sometimes loses the number of rounds of a magazine ("mm coups pour" for "mm 30 coups pour"). When several sizes exist, the card is marked as uncertain.
+
+## The item is found wherever the cursor is in it (2026-12-29)
+
+The side borders of an item were looked for on a band of rows centered on the cursor (12 px each side at 1440p). Near the top or the bottom of the item, that band ran into the next row of the grid, where the border may not go on: nothing was found, or a frame around several items. The bands just above and just below the cursor are now tried too, and the smallest valid frame is kept.
+
+**Measured** with `ts-bench hover`, which puts the cursor at random points of every item, on captures of a French stash (3440×1440). Before: 10% of 3,504 points failed. After: 1.8% of 28,680 points, nearly all outside the real items (quick-use bar, armband slot, bottom edge of the panel). The older captures give the same number of reads. The median time of a read goes from 13.9 to 16.1 ms.
+
+## Raid map and squad (2026-12-29)
+
+A map opens with the raid. The player's screenshots place them on it, and an invite code shares the positions with their mates. The idea comes from the tarkov.dev remote map (TarkovMonitor) and from Stashlight.
+
+**Where the position comes from.** The game writes the position and the rotation in the name of each screenshot. Only the names are read. The raid comes from the application log: the loaded scene opens the map, the server line gives the exact map and an identifier shared by everyone in the raid, and the character loaded again means the menu. On 69 real logs: 207 raids loaded, 185 started, none left open when the next one began. A game that crashes in a raid leaves its log as it was, so the window of the game is checked too.
+
+**The window.**
+
+| Option | Pros | Cons | Verdict |
+|---|---|---|---|
+| tarkov.dev in a WebView | Nothing to draw | A browser engine in memory, a page made for a full window, depends on their server | ❌ |
+| Rasterized map image | Simple | Blurry when zoomed, or tens of MB | ❌ |
+| **SVG turned into triangles, drawn by egui** (`usvg`, `lyon`) | Sharp at every zoom, no texture, same toolkit as the other windows | Two libraries more | ✅ |
+
+The 11 drawings take 1.3 to 9.6 ms to convert, and at most 1.4 MB (Shoreline, 57 000 triangles). The Lab, the Labyrinth and the Icebreaker have no drawing: their tiles are joined at one zoom level. The window only draws when something changes.
+
+**Measured** on the release build, map open: window shown after 0.9 s, 105 MB of memory, 0.8% of one core at rest. It is a separate process: out of a raid it does not exist.
+
+**Projection.** Checked by drawing the positions of the player's own screenshots, sorted by raid with the logs, on nine maps: every position of a finished raid falls inside its map, on the paths and in the rooms.
+
+**The focus.** A click on the map must not take the keyboard from the game: the window has `WS_EX_NOACTIVATE`, removed only while a name or a code is typed. The window that had the keyboard then gets it back.
+
+**The relay.**
+
+| Option | Pros | Cons | Verdict |
+|---|---|---|---|
+| Socket of tarkov.dev | Exists | Theirs, made for their own site; positions in clear | ❌ |
+| Direct link between players | No third party | Routers in the way, IP addresses shown to the mates | ❌ |
+| Own server | Full control | To host, to pay, to watch | ❌ |
+| **ntfy** (`ntfy.sh`, or one's own server) | Public, documented, plain HTTPS, late joiners get the last positions | 250 messages a day per address, a third party | ✅ |
+
+The invite code has 60 random bits. PBKDF2 derives from it the name of the topic and an AES-256-GCM key, with the cryptography of Windows. The code is never sent, so the relay cannot read the names or the positions. A message is only sent when the map, the raid or the position changes. It carries the date of the screenshot next to its own, on the same clock, so an old position sent again keeps its age. From the screenshot to the map of the mate: 0.9 to 2.3 s with the real relay, depending on the 2 s kept between two messages.
+
+**License of the images.** They are under CC BY-NC-SA 4.0, with a term that excludes software made to cheat or to gain an unfair advantage, in-game radars and ESP overlays named. tarkov.dev itself shows the position of the player and of their mates on these maps, from the same screenshots. Rublens does the same, for free, and shows the author on the map. The images are not in this repository or in the installer: they are downloaded from tarkov.dev at the first use.
+
+**Conditions of the extracts.**
+
+| Source | Pros | Cons | Verdict |
+|---|---|---|---|
+| Rules of tarkovtracker.org | Complete, season included | Private repository; their documentation calls the route internal, not for third parties | ❌ |
+| `switches` of tarkov.dev | In the data already | Every extract of Customs is tied to the same lever: wrong | ❌ |
+| **`transferItem` of tarkov.dev** | Per game mode, always up to date | Only what is handed over | ✅ |
+| **Public copy of their data** (version 1.235, 2026-12-23, CC BY-NC 4.0) | Chances to be open; confirms the table | From before season 2 | ✅ chances only, not for the season |
+| **Table in `data/extracts.json`**, checked against the wiki | Keys, flares, co-op, gear, trains, levers | By hand | ✅ |
+
+Season 2 (2026-12-26) limits other extracts, but no open source lists them one by one. The card of a PMC extract says so in that mode. A car extract without a price while its twin (`_UN`) has one is hidden: it belongs to another mode.
+
+**Keeping them up to date.** The table is built in, and the application downloads the one of the main branch once a day: a correction needs no new version. It is used when its date is not older than the built-in one. A condition of an unknown type is shown as such rather than left out. A daily workflow compares tarkov.dev and the wiki with the last reviewed state and opens an issue. It corrects nothing: the wiki can be wrong. Embedding the site of tarkovtracker.org was rejected: a browser engine in memory, without the squad or the screenshots.
+
+**Quests.** The maps of tarkovtracker.org use the same drawings. What makes them livelier is the link between the list and the map. The Quests panel does the same: pointing at a quest brings its markers out, a click frames them.
+
+**Places shown to the squad.** One per player, carried by the same message as the position: the relay only keeps what matters last, and a mate who joins late gets it too. Set out of a raid, it is kept for the next one. The end of a raid removes it. It has no height: a click on a flat map does not give one.
+
+**Path.** The line joins the screenshots of the raid. They are read again from the folder when the map opens, so closing the map loses nothing. The line is dotted: between two screenshots, the way is not known.
+
+**Shared settings file.** The application, the map and the settings window all write `config.toml`. Each reads it again before writing if it changed, and the settings window only writes what was changed in it.
+
+**Still to be tried** in a real raid: opening with the game in the foreground, two real players in the same raid.
+
 ---
 
 Sources: [RatScanner](https://github.com/RatScanner/RatScanner) · [RatEye](https://github.com/RatScanner/RatEye) · [tarkov.dev schema](https://github.com/the-hideout/tarkov-api) · [Patch 1.3.5.0, GameLeap](https://www.gameleap.com/articles/escape-from-tarkov-1-3-5-0-patch-notes-all-changes) · [Patch 1.3.5.0, patched.gg](https://patched.gg/games/escape-from-tarkov/patch-1350) · [Tauri v2 for an overlay (DEV)](https://dev.to/manasightgg/why-i-chose-tauri-v2-for-a-desktop-overlay-in-2026-597h) · [Tarkov Bazaar](https://www.overwolf.com/app/chaisoft-tarkov_bazaar)

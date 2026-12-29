@@ -14,6 +14,8 @@ const ALLOWED: &[(&str, &[&str])] = &[
     ("ts-config", &["ts-core"]),
     ("ts-data", &["ts-core"]),
     ("ts-update", &[]),
+    ("ts-map", &["ts-core"]),
+    ("ts-group", &[]),
     // System.
     ("ts-platform", &["ts-core"]),
     ("ts-input", &["ts-config"]),

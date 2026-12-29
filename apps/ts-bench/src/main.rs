@@ -12,8 +12,10 @@
 //! ```
 //! Common options: `--mode regular|pve|season`, `--lang fr` (otherwise: settings, then detection).
 
+mod hover;
 mod icon;
 mod log_review;
+mod maps;
 
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
@@ -127,6 +129,19 @@ enum Cmd {
         #[arg(long)]
         prep: Vec<String>,
     },
+    /// Puts the cursor at random points of every item of full-screen captures:
+    /// the same item must come out wherever it is.
+    Hover {
+        png: Vec<PathBuf>,
+        /// Points in each item.
+        #[arg(long, default_value_t = 12)]
+        points: u32,
+        #[arg(long, default_value_t = 1)]
+        seed: u64,
+        /// Lists every item, not only the names in doubt.
+        #[arg(long)]
+        all: bool,
+    },
     /// Reads every item of a full-screen capture at once, like the stash
     /// prices, and prints the time each step takes.
     Stash {
@@ -166,6 +181,13 @@ enum Cmd {
         /// Lists every read, not only those without a card.
         #[arg(long)]
         all: bool,
+    },
+    /// Writes the map list of `ts-map` from `src/data/maps.json` of the
+    /// tarkov-dev repository, downloaded beforehand.
+    Maps {
+        source: PathBuf,
+        #[arg(long, default_value = "crates/ts-map/data/maps.json")]
+        out: PathBuf,
     },
     /// Draws the application icon: `rublens.ico` for the executable and the
     /// installer, and the pictures of the installer.
@@ -218,10 +240,12 @@ fn main() -> Result<()> {
         Cmd::MatchBench { samples, noise, seed } => match_bench(&ctx, samples, noise, seed),
         Cmd::Snapshot { out, langs } => snapshot(&ctx, &out, &langs),
         Cmd::Icon { out } => icon::write(&out),
+        Cmd::Maps { source, out } => maps::write(&source, &out),
         Cmd::Log { file, all } => log_review::run(&catalog(&ctx)?, &file, all),
         Cmd::Detect { dir } => detect(&dir),
         Cmd::Scan { dir, quick } => scan_replay(&ctx, &dir, quick),
         Cmd::Cells { png, points, scale, dump, icons, prep } => cells(&ctx, &png, &points, scale, dump.as_deref(), icons, &prep),
+        Cmd::Hover { png, points, seed, all } => hover::run(&catalog(&ctx)?, &png, points, seed, all),
         Cmd::Amount { png, points, scale } => amount(&png, &points, scale),
         Cmd::Quest { png, points } => quest(&ctx, &png, &points),
         Cmd::Stash { png, scale } => stash(&ctx, &png, scale),
@@ -257,8 +281,8 @@ fn env(ctx: &Ctx) -> Result<()> {
     println!("== Settings");
     println!("  file              : {}", ctx.paths.config_file.display());
     println!("  cache             : {}", ctx.paths.cache_dir.display());
-    let logs = ts_platform::game_logs::logs_dir();
-    let mode = logs.as_deref().and_then(|l| ts_platform::game_logs::ModeWatcher::new().poll(l));
+    let logs = ts_platform::game_logs::logs_dir(&ctx.settings.general.game_dir);
+    let mode = logs.as_deref().and_then(|l| ts_platform::game_logs::GameWatcher::new().poll(l));
     println!("  game logs         : {}", logs.map(|p| p.display().to_string()).unwrap_or_else(|| "not found".into()));
     println!("  game mode (logs)  : {}", mode.map(|m| format!("{m:?}")).unwrap_or_else(|| "unknown".into()));
     println!("  portable mode     : {}", ctx.paths.portable);

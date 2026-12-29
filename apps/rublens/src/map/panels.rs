@@ -1,0 +1,313 @@
+//! Bar at the top of the map, and its two panels: layers and squad.
+
+use super::paint::{BORDER, MATES, MUTED, TEXT, sign};
+use super::{MapApp, Panel};
+use crate::ui_kit::GOLD;
+use eframe::egui::{self, Color32, Pos2, Rect, RichText, Sense, Stroke, Vec2};
+use std::time::{Duration, Instant};
+use ts_group::{InviteCode, Status};
+use ts_map::{Layer, meta};
+
+pub const HEADER: f32 = 32.0;
+const PANEL_WIDTH: f32 = 252.0;
+const WARNING: Color32 = Color32::from_rgb(0xF0, 0xA0, 0x50);
+/// Thickness of the edges that resize the window.
+const EDGE: f32 = 5.0;
+
+impl MapApp {
+    pub(super) fn layer_name(&self, layer: Layer) -> &'static str {
+        self.t(&format!("layer_{}", layer.id()))
+    }
+
+    pub(super) fn floor_name<'a>(&self, english: &'a str) -> &'a str {
+        let key = match english {
+            "2nd Floor" | "Second Level" => "floor_2",
+            "3rd Floor" => "floor_3",
+            "4th Floor" => "floor_4",
+            "5th Floor" => "floor_5",
+            "Underground" => "underground",
+            "Garage" => "garage",
+            "Tunnels" => "tunnels",
+            "Bunkers" => "bunkers",
+            "Technical" => "technical",
+            other => return other,
+        };
+        self.t(key)
+    }
+
+    /// "now", "3 min", "2 h".
+    pub(super) fn age(&self, secs: i64) -> String {
+        match secs {
+            ..=29 => self.t("now").to_owned(),
+            30..=3599 => format!("{} min", ((secs + 30) / 60).max(1)),
+            _ => format!("{} h", secs / 3600),
+        }
+    }
+
+    pub(super) fn map_name(&self, key: &str) -> String {
+        let known = self.map.as_ref().and_then(|m| m.all_names.get(key));
+        known.cloned().unwrap_or_else(|| {
+            // Without the data: the name in the address.
+            // It may come from a mate: anything but a map, or empty words.
+            let words = key.split('-').map(|w| match w.chars().next() {
+                Some(c) if w != "of" => format!("{}{}", c.to_uppercase(), &w[c.len_utf8()..]),
+                _ => w.to_owned(),
+            });
+            words.collect::<Vec<_>>().join(" ")
+        })
+    }
+
+    /// Bar that moves the window; `true` when its cross is clicked.
+    pub(super) fn header(&mut self, ui: &mut egui::Ui, rect: Rect) -> bool {
+        ui.painter().rect_filled(rect, 0.0, ui.visuals().panel_fill);
+        let drag = ui.interact(rect, ui.scope_id().with("move"), Sense::click_and_drag());
+        self.grab(&drag, (false, false, false));
+
+        let cross = Rect::from_center_size(Pos2::new(rect.right() - 18.0, rect.center().y), Vec2::splat(24.0));
+        let r = ui.interact(cross, ui.scope_id().with("close"), Sense::click()).on_hover_text(self.t("close_hint"));
+        let color = if r.hovered() { Color32::WHITE } else { MUTED };
+        let (c, d) = (cross.center(), 4.5);
+        ui.painter().line_segment([c + Vec2::new(-d, -d), c + Vec2::new(d, d)], Stroke::new(1.5, color));
+        ui.painter().line_segment([c + Vec2::new(d, -d), c + Vec2::new(-d, d)], Stroke::new(1.5, color));
+
+        let inner = Rect::from_min_max(rect.min + Vec2::new(8.0, 0.0), Pos2::new(cross.left() - 4.0, rect.bottom()));
+        let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(inner).layout(egui::Layout::left_to_right(egui::Align::Center)));
+        let mut chosen = None;
+        let title = self.map.as_ref().map_or_else(|| self.map_name(&self.wanted), |m| m.name.clone());
+        ui.menu_button(RichText::new(format!("{title} ⏷")).strong().color(GOLD), |ui| {
+            for m in meta::all() {
+                if ui.selectable_label(self.wanted == m.key, self.map_name(&m.key)).clicked() {
+                    chosen = Some(m.key.clone());
+                    ui.close();
+                }
+            }
+        });
+        if let Some(key) = chosen {
+            self.show_map(&key);
+        }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let mates = self.roster.members().len();
+            let squad = if self.code.is_some() { format!("{} ({})", self.t("squad"), mates + 1) } else { self.t("squad").to_owned() };
+            for (panel, key) in super::details::PANELS.into_iter().rev() {
+                let text = if panel == Panel::Squad { squad.clone() } else { self.t(key).to_owned() };
+                let open = self.panel == Some(panel);
+                if ui.selectable_label(open, text).clicked() {
+                    self.panel = (!open).then_some(panel);
+                }
+            }
+            if self.code.is_some() {
+                let color = match self.status {
+                    Status::Connected => Color32::from_rgb(0x5A, 0xCB, 0x7C),
+                    Status::Connecting => MUTED,
+                    Status::Offline | Status::Limited => WARNING,
+                };
+                let (dot, r) = ui.allocate_exact_size(Vec2::splat(9.0), Sense::hover());
+                ui.painter().circle_filled(dot.center(), 3.5, color);
+                r.on_hover_text(self.status_text());
+            }
+        });
+        r.clicked()
+    }
+
+    /// Left, right and bottom edges, and the lower corners.
+    pub(super) fn edges(&mut self, ui: &mut egui::Ui, full: Rect) {
+        use egui::CursorIcon::{ResizeHorizontal, ResizeNeSw, ResizeNwSe, ResizeVertical};
+        let top = full.top() + HEADER;
+        let (l, r, b) = (full.left(), full.right(), full.bottom());
+        let corner = EDGE * 2.5;
+        let zones = [
+            ("left", Rect::from_min_max(Pos2::new(l, top), Pos2::new(l + EDGE, b - corner)), (true, false, false), ResizeHorizontal),
+            ("right", Rect::from_min_max(Pos2::new(r - EDGE, top), Pos2::new(r, b - corner)), (false, true, false), ResizeHorizontal),
+            ("bottom", Rect::from_min_max(Pos2::new(l + corner, b - EDGE), Pos2::new(r - corner, b)), (false, false, true), ResizeVertical),
+            ("bottom_left", Rect::from_min_max(Pos2::new(l, b - corner), Pos2::new(l + corner, b)), (true, false, true), ResizeNeSw),
+            ("bottom_right", Rect::from_min_max(Pos2::new(r - corner, b - corner), Pos2::new(r, b)), (false, true, true), ResizeNwSe),
+        ];
+        for (name, zone, edges, icon) in zones {
+            let response = ui.interact(zone, ui.scope_id().with(name), Sense::drag()).on_hover_and_drag_cursor(icon);
+            self.grab(&response, edges);
+        }
+    }
+
+    /// Part of the map that the open panel leaves free; all of it when the
+    /// window is too small to spare any.
+    pub(super) fn clear(&self, screen: Rect) -> Rect {
+        let right = screen.right() - PANEL_WIDTH - 16.0;
+        let covered = self.panel.is_some() && right - screen.left() > 200.0;
+        Rect::from_min_max(screen.min, Pos2::new(if covered { right } else { screen.right() }, screen.bottom()))
+    }
+
+    pub(super) fn panel(ui: &mut egui::Ui, body: Rect, content: impl FnOnce(&mut egui::Ui)) {
+        let width = PANEL_WIDTH.min(body.width() - 16.0);
+        let rect = Rect::from_min_max(Pos2::new(body.right() - 8.0 - width, body.top() + 6.0), body.max - Vec2::splat(8.0));
+        let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(rect).id_salt("panel"));
+        egui::Frame::new().fill(ui.visuals().panel_fill).stroke(Stroke::new(1.0, BORDER)).corner_radius(5.0).inner_margin(10.0).show(
+            &mut ui,
+            |ui| {
+                // The map behind does not move with the panel.
+                let max_height = rect.height() - 20.0;
+                egui::ScrollArea::vertical().max_height(max_height).auto_shrink([false, true]).show(ui, content);
+            },
+        );
+    }
+
+    pub(super) fn layers_panel(&mut self, ui: &mut egui::Ui, body: Rect) {
+        let mut toggled = None;
+        let (mut follow, mut names, mut path) = (self.settings.follow, self.settings.place_names, self.settings.path);
+        Self::panel(ui, body, |ui| {
+            ui.spacing_mut().item_spacing.y = 3.0;
+            for layer in Layer::ALL {
+                let count = self.map.as_ref().map_or(0, |m| m.markers.iter().filter(|k| k.layer == layer).count());
+                let mut on = self.layer_on(layer);
+                ui.horizontal(|ui| {
+                    let (icon, _) = ui.allocate_exact_size(Vec2::splat(15.0), Sense::hover());
+                    sign(ui.painter(), layer, icon.center(), 5.5, if count > 0 { 1.0 } else { 0.35 });
+                    let color = if count > 0 { TEXT } else { MUTED };
+                    if ui.checkbox(&mut on, RichText::new(self.layer_name(layer)).color(color)).changed() {
+                        toggled = Some((layer, on));
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(RichText::new(count.to_string()).color(MUTED).size(11.0));
+                    });
+                });
+            }
+            if self.source.progress.is_none() && self.layer_on(Layer::Quest) {
+                ui.label(RichText::new(self.t("quests_need_token")).color(MUTED).size(11.5));
+            }
+            ui.separator();
+            ui.checkbox(&mut names, self.t("place_names"));
+            ui.checkbox(&mut path, self.t("path"));
+            ui.checkbox(&mut follow, self.t("follow"));
+        });
+        if let Some((layer, on)) = toggled {
+            self.save(|m| {
+                m.layers.retain(|l| l != layer.id());
+                if on {
+                    m.layers.push(layer.id().to_owned());
+                }
+            });
+        }
+        if (follow, names, path) != (self.settings.follow, self.settings.place_names, self.settings.path) {
+            self.save(|m| (m.follow, m.place_names, m.path) = (follow, names, path));
+        }
+    }
+
+    fn status_text(&self) -> &'static str {
+        self.t(match self.status {
+            Status::Connecting => "connecting",
+            Status::Connected => "connected",
+            Status::Offline => "offline",
+            Status::Limited => "limited",
+        })
+    }
+
+    pub(super) fn squad_panel(&mut self, ui: &mut egui::Ui, body: Rect) {
+        let mut join = None;
+        let mut leave = false;
+        let mut look_at = None;
+        let mut look_at_mark = None;
+        let mut typing = false;
+        let (mut name, mut typed) = (std::mem::take(&mut self.name_edit), std::mem::take(&mut self.code_edit));
+        let mut refused = self.code_refused;
+        let mut copied = self.copied;
+        Self::panel(ui, body, |ui| {
+            let Some(code) = &self.code else {
+                ui.label(RichText::new(self.t("squad_hint")).color(MUTED).size(12.0));
+                ui.add_space(6.0);
+                ui.label(self.t("your_name"));
+                let field = ui.add(egui::TextEdit::singleline(&mut name).hint_text(self.t("default_name")).desired_width(f32::INFINITY));
+                typing |= field.has_focus();
+                ui.add_space(6.0);
+                if ui.add(egui::Button::new(self.t("create")).min_size(Vec2::new(ui.available_width(), 26.0))).clicked() {
+                    match InviteCode::random() {
+                        Ok(code) => join = Some(code),
+                        Err(e) => tracing::warn!("no invite code: {e}"),
+                    }
+                }
+                ui.add_space(8.0);
+                ui.label(self.t("have_a_code"));
+                let field = ui.add(egui::TextEdit::singleline(&mut typed).hint_text("XXXX-XXXX-XXXX").desired_width(f32::INFINITY));
+                typing |= field.has_focus();
+                if field.changed() {
+                    refused = false;
+                }
+                let entered = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                let clicked = ui.add_enabled(!typed.trim().is_empty(), egui::Button::new(self.t("join"))).clicked();
+                if entered || clicked {
+                    match InviteCode::parse(&typed) {
+                        Some(code) => join = Some(code),
+                        None => refused = true,
+                    }
+                }
+                if refused {
+                    ui.label(RichText::new(self.t("wrong_code")).color(WARNING));
+                }
+                return;
+            };
+            ui.label(self.t("invite_code"));
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(code.to_string()).monospace().size(15.0).color(GOLD));
+                let done = copied.is_some_and(|t: Instant| t.elapsed() < Duration::from_secs(2));
+                // Same width in both states: the button stays in place.
+                let copy = egui::Button::new(self.t(if done { "copied" } else { "copy" })).min_size(Vec2::new(66.0, 0.0));
+                if ui.add(copy).clicked() {
+                    ui.ctx().copy_text(code.to_string());
+                    copied = Some(Instant::now());
+                    ui.ctx().request_repaint_after(Duration::from_secs(2));
+                }
+            });
+            ui.label(RichText::new(self.t("code_hint")).color(MUTED).size(11.5));
+            if self.status != Status::Connected {
+                let color = if self.status == Status::Connecting { MUTED } else { WARNING };
+                ui.label(RichText::new(self.status_text()).color(color).size(12.0));
+            }
+            ui.separator();
+            if self.roster.members().is_empty() {
+                ui.label(RichText::new(self.t("nobody")).color(MUTED));
+            }
+            for m in self.roster.members() {
+                let here = self.map.as_ref().and_then(|map| self.position_here(m, map));
+                let place = match &m.place {
+                    None => self.t("not_in_raid").to_owned(),
+                    Some(p) if here.is_some() => format!("{} · {}", self.map_name(&p.map), self.age(ts_core::time::now_unix() - m.seen)),
+                    Some(p) if p.at.is_some() => format!("{} · {}", self.map_name(&p.map), self.t("other_raid")),
+                    Some(p) => format!("{} · {}", self.map_name(&p.map), self.t("no_screenshot")),
+                };
+                let text = RichText::new(&m.name).color(MATES[m.slot % MATES.len()]).strong();
+                let row = ui.add_enabled(here.is_some(), egui::Button::new(text).frame(false));
+                if row.on_hover_text(self.t("show_mate")).clicked() {
+                    look_at = here;
+                }
+                ui.label(RichText::new(place).color(MUTED).size(11.5));
+                if let Some((at, date)) = self.map.as_ref().and_then(|map| self.mark_here(m, map)) {
+                    let text = format!("{} · {}", self.t("shows_a_place"), self.age(ts_core::time::now_unix() - date));
+                    let row = ui.add(egui::Button::new(RichText::new(text).size(11.5)).frame(false));
+                    if row.on_hover_text(self.t("show_mate")).clicked() {
+                        look_at_mark = Some(at);
+                    }
+                }
+            }
+            ui.add_space(4.0);
+            ui.label(RichText::new(self.t("mark_hint")).color(MUTED).size(11.5));
+            ui.separator();
+            leave = ui.button(self.t("leave")).clicked();
+        });
+        (self.name_edit, self.code_edit, self.code_refused, self.copied) = (name, typed, refused, copied);
+        self.typing = typing;
+        if let Some(code) = join {
+            self.code_edit.clear();
+            self.join(code);
+        }
+        if leave {
+            self.leave();
+        }
+        if let Some(([x, y, z], _)) = look_at {
+            let position = ts_map::Vec3::new(x, y, z);
+            let floor = self.map.as_ref().and_then(|m| m.meta.floor_at(position));
+            self.show_floor(floor);
+            self.center_on(position);
+        }
+        if let Some([x, z]) = look_at_mark {
+            self.center_on(ts_map::Vec3::new(x, 0.0, z));
+        }
+    }
+}

@@ -1,0 +1,1076 @@
+//! Raid map: `rublens --map`, opened when a raid loads.
+//!
+//! The game writes the position in the name of each screenshot the player
+//! takes: the map shows it, and passes it on to the mates who share an invite
+//! code. Separate process, like the ammo chart: nothing stays in memory out of
+//! a raid. The window never takes the focus from the game, except to type a
+//! name or a code.
+
+mod details;
+mod load;
+mod paint;
+mod panels;
+mod view;
+mod worker;
+
+use crate::i18n::Texts;
+use crate::ui_kit::{fonts, visuals, window_icon};
+use anyhow::{Result, anyhow};
+use crossbeam_channel::{Receiver, Sender, unbounded};
+use eframe::egui::{self, Rect, Vec2};
+use load::{Loaded, Picture, Source, TileImage};
+use std::time::{Duration, Instant, SystemTime};
+use ts_config::{AppPaths, ConfigStore, MapSettings, Settings, WindowPlace};
+use ts_core::Locale;
+use ts_group::{Event, InviteCode, Mark, Roster, Status};
+use ts_map::{Layer, Vec3, meta};
+use ts_platform::game_logs::Raid;
+use ts_platform::system::QuietWindow;
+use view::View;
+use worker::{Order, Squad, Update, Worker};
+
+const LOCK: &str = "RublensMap";
+/// Map shown when there is no raid to choose one.
+const FIRST_MAP: &str = "customs";
+/// Ages on screen and settings are looked at this often: the rest of the time,
+/// nothing is drawn unless something moves.
+const REFRESH: Duration = Duration::from_secs(10);
+/// Meters shown at least around a position when the map moves to it.
+const AROUND: f32 = 320.0;
+/// Closest zoom, in points per meter.
+const CLOSEST: f32 = 16.0;
+/// Smallest window, in physical pixels at 100 %.
+const MIN_WINDOW: (u32, u32) = (300, 260);
+
+fn title(locale: Locale) -> &'static str {
+    crate::i18n::texts(locale).get("map.window_title")
+}
+
+pub fn run(paths: AppPaths) -> Result<()> {
+    let Some(_instance) = ts_platform::system::single_instance(&paths.lock_name(LOCK)) else { return Ok(()) };
+    let (store, _) = ConfigStore::open(&paths.config_file)?;
+    let settings = store.get();
+    let locale = settings.general.ui_language.resolve(ts_platform::system::user_locale());
+    let title = title(locale);
+    let place = window_place(settings.map.window);
+    let hide_from_captures = settings.overlay.hide_from_captures;
+    let options = eframe::NativeOptions {
+        renderer: eframe::Renderer::Glow,
+        // The map is made of plain triangles: their edges are smoothed here.
+        multisampling: 4,
+        viewport: egui::ViewportBuilder::default()
+            .with_title(title)
+            .with_icon(window_icon())
+            .with_inner_size([place.width() as f32, place.height() as f32])
+            .with_decorations(false)
+            .with_resizable(false)
+            .with_taskbar(false)
+            .with_active(false)
+            .with_always_on_top(),
+        ..Default::default()
+    };
+    eframe::run_native(
+        title,
+        options,
+        Box::new(move |cc| {
+            cc.egui_ctx.set_visuals(visuals());
+            cc.egui_ctx.set_fonts(fonts());
+            let window = QuietWindow::find(title);
+            match window {
+                Some(w) => {
+                    w.set_typing(false, &mut None);
+                    w.place(place);
+                    if hide_from_captures {
+                        w.hide_from_captures();
+                    }
+                }
+                None => tracing::warn!("map: window not placed"),
+            }
+            let screenshots =
+                ts_platform::game_logs::typed_dir(&settings.map.screenshots_dir).or_else(ts_platform::screenshots::default_dir);
+            let game_open = || ts_platform::game::find_game_window().is_some();
+            let ctx = cc.egui_ctx.clone();
+            let worker = Worker::start(settings.general.game_dir.clone(), screenshots, game_open, move || ctx.request_repaint())?;
+            let mut app = MapApp::new(&settings, &paths, locale, cc.egui_ctx.clone());
+            app.config_mtime = mtime(&paths);
+            app.worker = Some(worker);
+            app.store = Some(store);
+            app.window = window;
+            app.join_saved();
+            app.show_map(FIRST_MAP);
+            Ok(Box::new(Window(app)))
+        }),
+    )
+    .map_err(|e| anyhow!("map: {e}"))
+}
+
+/// Saved place if it is still on a screen; otherwise most of another screen
+/// than the one of the game, or a corner of it.
+fn window_place(saved: Option<WindowPlace>) -> ts_platform::Rect {
+    let monitors: Vec<_> = ts_platform::display::monitors().into_iter().map(|m| (m.rect, m.work_rect, m.primary)).collect();
+    let game = ts_platform::game::find_game_window().map(|g| g.client_rect);
+    choose_place(saved, game, &monitors)
+}
+
+fn choose_place(
+    saved: Option<WindowPlace>,
+    game: Option<ts_platform::Rect>,
+    monitors: &[(ts_platform::Rect, ts_platform::Rect, bool)],
+) -> ts_platform::Rect {
+    if let Some(p) = saved {
+        let rect = ts_platform::Rect::from_xywh(p.x, p.y, p.width, p.height);
+        // The bar at the top must be reachable.
+        let bar = ts_platform::Rect::from_xywh(p.x, p.y, p.width, 30);
+        if monitors.iter().filter_map(|(m, ..)| m.intersect(&bar)).any(|r| r.width() >= 120 && r.height() >= 15) {
+            return rect;
+        }
+    }
+    let of_game = |m: &ts_platform::Rect| game.map(|g| m.contains(g.center()));
+    let other = monitors.iter().find(|(m, _, primary)| !of_game(m).unwrap_or(*primary));
+    if let Some((_, work, _)) = other {
+        let (w, h) = (work.width() * 9 / 10, work.height() * 9 / 10);
+        return ts_platform::Rect::from_xywh(work.left + (work.width() - w) as i32 / 2, work.top + (work.height() - h) as i32 / 2, w, h);
+    }
+    let screen = game.or_else(|| monitors.first().map(|(m, ..)| *m)).unwrap_or(ts_platform::Rect::new(0, 0, 1920, 1080));
+    let side = (screen.height() * 38 / 100).max(MIN_WINDOW.1);
+    let margin = (screen.height() / 60) as i32;
+    ts_platform::Rect::from_xywh(screen.right - side as i32 - margin, screen.top + margin, side, side)
+}
+
+fn mtime(paths: &AppPaths) -> Option<SystemTime> {
+    std::fs::metadata(&paths.config_file).and_then(|m| m.modified()).ok()
+}
+
+/// The window: draws the map, and stops the worker when it closes.
+struct Window(MapApp);
+
+impl eframe::App for Window {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        if self.0.draw(ui) {
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+    }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        if let Some(w) = &self.0.worker {
+            w.quit();
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Panel {
+    Layers,
+    Quests,
+    Squad,
+}
+
+/// Last position of the player.
+struct Me {
+    position: Vec3,
+    heading: f32,
+    at: SystemTime,
+}
+
+/// Movement of the window in progress: cursor and window at its start, and
+/// which edges follow the cursor (left, right, bottom; none: the whole window).
+struct Grab {
+    cursor: ts_platform::Point,
+    window: ts_platform::Rect,
+    edges: (bool, bool, bool),
+}
+
+enum Ready {
+    /// With the number of the request.
+    Map(Box<Result<Loaded>>, u32),
+    Floor(String, usize, Result<TileImage>),
+}
+
+struct MapApp {
+    texts: &'static Texts,
+    ctx: egui::Context,
+    settings: MapSettings,
+    source: Source,
+    /// Language of the interface.
+    locale: Locale,
+    paths: AppPaths,
+    config_mtime: Option<SystemTime>,
+    config_checked: Instant,
+    /// `None` in tests and documentation images.
+    store: Option<ConfigStore>,
+    worker: Option<Worker>,
+    window: Option<QuietWindow>,
+
+    /// Map asked for: shown as soon as it is read.
+    wanted: String,
+    loading: bool,
+    /// Number of the last request: the answers to the others are dropped.
+    request: u32,
+    floors_loading: Vec<usize>,
+    map: Option<Loaded>,
+    ready: (Sender<Ready>, Receiver<Ready>),
+    /// Images of the tiled maps, by floor.
+    tiles: Vec<(Option<usize>, egui::TextureHandle, [f32; 4])>,
+    canvas: paint::Canvas,
+    view: Option<View>,
+    /// `None`: main floor.
+    floor: Option<usize>,
+
+    raid: Option<Raid>,
+    me: Option<Me>,
+    /// Screenshots of the raid, oldest first.
+    path: Vec<(Vec3, SystemTime)>,
+    /// Place this player shows to the squad.
+    mark: Option<Mark>,
+    roster: Roster,
+    status: Status,
+    code: Option<InviteCode>,
+
+    panel: Option<Panel>,
+    name_edit: String,
+    code_edit: String,
+    code_refused: bool,
+    copied: Option<Instant>,
+    /// Marker whose card stays open.
+    pinned: Option<usize>,
+    /// Quest brought out until another click, and the one under the cursor.
+    quest_chosen: Option<String>,
+    quest_hovered: Option<String>,
+    hover_from_panel: bool,
+    typing: bool,
+    /// Window that had the keyboard before the typing.
+    keyboard_of: Option<QuietWindow>,
+    grab: Option<Grab>,
+}
+
+impl MapApp {
+    fn new(settings: &Settings, paths: &AppPaths, locale: Locale, ctx: egui::Context) -> Self {
+        MapApp {
+            texts: crate::i18n::texts(locale),
+            ctx,
+            name_edit: settings.map.squad.name.clone(),
+            settings: settings.map.clone(),
+            source: source(settings, paths, locale),
+            locale,
+            paths: paths.clone(),
+            config_mtime: None,
+            config_checked: Instant::now(),
+            store: None,
+            worker: None,
+            window: None,
+            wanted: String::new(),
+            loading: false,
+            request: 0,
+            floors_loading: Vec::new(),
+            map: None,
+            ready: unbounded(),
+            tiles: Vec::new(),
+            canvas: paint::Canvas::default(),
+            view: None,
+            floor: None,
+            raid: None,
+            me: None,
+            path: Vec::new(),
+            mark: None,
+            roster: Roster::new(&settings.map.squad.member),
+            status: Status::default(),
+            code: None,
+            panel: None,
+            code_edit: String::new(),
+            code_refused: false,
+            copied: None,
+            pinned: None,
+            quest_chosen: None,
+            quest_hovered: None,
+            hover_from_panel: false,
+            typing: false,
+            keyboard_of: None,
+            grab: None,
+        }
+    }
+
+    fn t(&self, key: &str) -> &'static str {
+        self.texts.get(&format!("map.{key}"))
+    }
+
+    /// Changes the saved settings: another window may have changed them too.
+    fn save(&mut self, change: impl Fn(&mut MapSettings)) {
+        change(&mut self.settings);
+        let Some(store) = &self.store else { return };
+        // Changed elsewhere too: still to be taken by `follow_settings`.
+        let seen = mtime(&self.paths) == self.config_mtime;
+        if let Err(e) = store.reload().and_then(|_| store.update(|s| change(&mut s.map))) {
+            tracing::warn!("map settings not saved: {e}");
+        }
+        if seen {
+            self.config_mtime = mtime(&self.paths);
+        }
+    }
+
+    /// Takes the changes made in the settings window.
+    fn follow_settings(&mut self) {
+        if self.config_checked.elapsed() < Duration::from_secs(2) {
+            return;
+        }
+        self.config_checked = Instant::now();
+        let now = mtime(&self.paths);
+        let Some(store) = self.store.as_ref().filter(|_| now != self.config_mtime) else { return };
+        self.config_mtime = now;
+        if let Err(e) = store.reload() {
+            tracing::warn!("map settings: {e}");
+            return;
+        }
+        let relay = self.settings.squad.relay_url.clone();
+        self.settings = store.get().map.clone();
+        if self.settings.squad.relay_url != relay {
+            self.join_saved();
+        }
+        self.refresh_source();
+    }
+
+    /// Reads the map again if the mode, the language of the game or the quests
+    /// of the player changed.
+    fn refresh_source(&mut self) {
+        let Some(store) = &self.store else { return };
+        let now = source(&store.get(), &self.paths, self.locale);
+        if now != self.source {
+            self.source = now;
+            self.load_wanted();
+        }
+    }
+
+    /// Is the map asked for on screen, with its image and its markers?
+    /// Otherwise, asking for it again tries again.
+    fn complete(&self) -> bool {
+        let Some(map) = self.map.as_ref().filter(|m| m.key == self.wanted) else { return false };
+        !map.no_data && (map.picture.is_ok() || !self.tiles.is_empty())
+    }
+
+    fn show_map(&mut self, key: &str) {
+        if self.wanted == key && (self.loading || self.complete()) {
+            return;
+        }
+        self.wanted = key.to_owned();
+        self.load_wanted();
+    }
+
+    fn load_wanted(&mut self) {
+        self.loading = true;
+        self.request += 1;
+        let (source, key, request) = (self.source.clone(), self.wanted.clone(), self.request);
+        let (tx, ctx) = (self.ready.0.clone(), self.ctx.clone());
+        load::spawn(
+            move || source.load(&key),
+            move |loaded| {
+                let _ = tx.send(Ready::Map(Box::new(loaded), request));
+                ctx.request_repaint();
+            },
+        );
+    }
+
+    fn show_floor(&mut self, floor: Option<usize>) {
+        self.floor = floor;
+        let (Some(map), Some(i)) = (&self.map, floor) else { return };
+        if map.meta.svg.is_some() || self.has_tiles(floor) || self.floors_loading.contains(&i) {
+            return;
+        }
+        self.floors_loading.push(i);
+        let (source, meta, key) = (self.source.clone(), map.meta, map.key.clone());
+        let (tx, ctx) = (self.ready.0.clone(), self.ctx.clone());
+        load::spawn(
+            move || source.floor(meta, i),
+            move |image| {
+                let _ = tx.send(Ready::Floor(key, i, image));
+                ctx.request_repaint();
+            },
+        );
+    }
+
+    fn on_ready(&mut self, ready: Ready) {
+        match ready {
+            // Another map was asked for since.
+            Ready::Map(_, request) if request != self.request => {}
+            Ready::Map(loaded, _) => {
+                self.loading = false;
+                match *loaded {
+                    Ok(loaded) => self.take_map(loaded),
+                    Err(e) => tracing::warn!("map {}: {e:#}", self.wanted),
+                }
+            }
+            Ready::Floor(key, ..) if self.map.as_ref().is_none_or(|m| m.key != key) => {}
+            Ready::Floor(key, floor, image) => {
+                self.floors_loading.retain(|f| *f != floor);
+                match image {
+                    Ok(image) => self.add_tiles(Some(floor), image),
+                    Err(e) => tracing::warn!("floor of {key}: {e:#}"),
+                }
+            }
+        }
+    }
+
+    fn take_map(&mut self, mut loaded: Loaded) {
+        // The same map with newer data stays as it was on screen.
+        let kept = self.map.as_ref().is_some_and(|m| m.key == loaded.key).then(|| (self.view, self.floor, self.quest_chosen.take()));
+        self.tiles.clear();
+        self.floors_loading.clear();
+        // The size of the window is still known.
+        let screen = self.canvas.screen;
+        self.canvas = paint::Canvas::default();
+        self.canvas.screen = screen;
+        self.view = None;
+        self.floor = None;
+        (self.pinned, self.quest_chosen, self.quest_hovered) = (None, None, None);
+        // The pixels go to the graphics card: not kept twice.
+        if matches!(loaded.picture, Ok(Picture::Tiles(_)))
+            && let Ok(Picture::Tiles(image)) = std::mem::replace(&mut loaded.picture, Err(String::new()))
+        {
+            self.add_tiles(None, image);
+        }
+        self.map = Some(loaded);
+        if let Some((view, floor, quest)) = kept {
+            (self.view, self.quest_chosen) = (view, quest);
+            self.show_floor(floor);
+            return;
+        }
+        // Its position means nothing on another map than the one of the raid.
+        if self.me.is_some() && self.on_raid_map() {
+            self.floor_of_me();
+            self.center_on_me();
+        }
+    }
+
+    fn has_tiles(&self, floor: Option<usize>) -> bool {
+        self.tiles.iter().any(|(f, ..)| *f == floor)
+    }
+
+    fn add_tiles(&mut self, floor: Option<usize>, image: TileImage) {
+        if self.has_tiles(floor) {
+            return;
+        }
+        let texture = self.ctx.load_texture("tiles", image.image, egui::TextureOptions::LINEAR);
+        self.tiles.push((floor, texture, image.area));
+    }
+
+    /// Is the map on screen the one of the raid?
+    fn on_raid_map(&self) -> bool {
+        match (&self.raid, &self.map) {
+            (Some(r), Some(m)) => meta::key_of_game_name(&r.map).and_then(meta::by_key).is_some_and(|k| std::ptr::eq(k, m.meta)),
+            // Without a raid in the logs, the position goes on the chosen map.
+            (None, _) => true,
+            _ => false,
+        }
+    }
+
+    fn on_update(&mut self, update: Update) {
+        match update {
+            Update::Raid(raid) => {
+                let same = matches!((&raid, &self.raid), (Some(a), Some(b)) if a.since == b.since);
+                self.raid = raid;
+                if !same {
+                    self.me = None;
+                    self.path.clear();
+                    self.refresh_source();
+                }
+                if let Some(raid) = &self.raid {
+                    match meta::key_of_game_name(&raid.map) {
+                        Some(key) => self.show_map(key),
+                        None => tracing::info!("no map for {}", raid.map),
+                    }
+                }
+            }
+            Update::Path(shots) => {
+                self.path = shots.into_iter().map(|(s, at)| (Vec3::new(s.position[0], s.position[1], s.position[2]), at)).collect();
+            }
+            Update::MarkGone => self.mark = None,
+            Update::Shot(shot, at) => {
+                let [x, y, z] = shot.position;
+                if self.path.last().is_none_or(|(_, last)| *last < at) {
+                    self.path.push((Vec3::new(x, y, z), at));
+                }
+                self.me = Some(Me { position: Vec3::new(x, y, z), heading: shot.heading, at });
+                if self.on_raid_map() {
+                    self.floor_of_me();
+                    if self.settings.follow {
+                        self.center_on_me();
+                    }
+                }
+            }
+            Update::Squad(Event::Status(status)) => self.status = status,
+            Update::Squad(Event::Message(message, at)) => {
+                self.roster.apply(*message, at);
+            }
+        }
+    }
+
+    fn floor_of_me(&mut self) {
+        let floor = self.map.as_ref().zip(self.me.as_ref()).and_then(|(map, me)| map.meta.floor_at(me.position));
+        self.show_floor(floor);
+    }
+
+    fn center_on_me(&mut self) {
+        if let Some(position) = self.me.as_ref().map(|m| m.position) {
+            self.center_on(position);
+        }
+    }
+
+    /// Zoom that shows the surroundings of a place.
+    fn zoom_around(&self, map: &Loaded) -> f32 {
+        self.canvas.screen.map_or(500.0, |s| s.height()).max(100.0) / (AROUND * map.projection.scale())
+    }
+
+    /// Brings an area of the map in sight.
+    fn frame(&mut self, area: Rect) {
+        let Some(map) = &self.map else { return };
+        let (closest, whole) = (self.zoom_around(map), map_area(map));
+        let screen = self.canvas.screen.unwrap_or(Rect::from_min_size(egui::Pos2::ZERO, Vec2::splat(500.0)));
+        let clear = self.clear(screen);
+        self.view.get_or_insert_with(|| View::fit(whole, screen.size())).show(area, screen, clear, closest);
+    }
+
+    fn center_on(&mut self, position: Vec3) {
+        let Some(map) = &self.map else { return };
+        let at = map.projection.to_map(position);
+        let zoom = self.zoom_around(map);
+        // Before the first image, there is no window size to fit the map in.
+        let area = map_area(map);
+        let view = self.view.get_or_insert_with(|| View::fit(area, Vec2::splat(500.0)));
+        view.go_to(Vec2::from(at), zoom);
+    }
+
+    fn layer_on(&self, layer: Layer) -> bool {
+        self.settings.layers.iter().any(|l| l == layer.id())
+    }
+
+    /// Shows a place to the squad, or takes it back.
+    fn show_place(&mut self, at: Option<[f32; 2]>) {
+        let map = self.map.as_ref().map(|m| m.key.clone());
+        self.mark = at.zip(map).map(|(at, map)| Mark { map, raid: None, at, set: worker::now_ms() });
+        if let Some(w) = &self.worker {
+            w.order(Order::Mark(self.mark.clone()));
+        }
+    }
+
+    /// Joins the squad of the settings, if there is one.
+    fn join_saved(&mut self) {
+        if let Some(code) = InviteCode::parse(&self.settings.squad.code.0) {
+            self.join(code);
+        }
+    }
+
+    fn join(&mut self, code: InviteCode) {
+        let typed = ts_group::message::clean_name(&self.name_edit);
+        let name = if typed.is_empty() { self.t("default_name").to_owned() } else { typed };
+        let member = match (self.settings.squad.member.as_str(), ts_group::crypto::random_id()) {
+            ("", Ok(id)) => id,
+            ("", Err(e)) => {
+                tracing::warn!("squad unavailable: {e}");
+                return;
+            }
+            (known, _) => known.to_owned(),
+        };
+        self.save(|m| {
+            m.squad.name.clone_from(&name);
+            m.squad.member.clone_from(&member);
+            m.squad.code.0 = code.to_string();
+        });
+        self.roster = Roster::new(&member);
+        self.status = Status::Connecting;
+        if let Some(w) = &self.worker {
+            let relay_url = self.settings.squad.relay_url.clone();
+            w.order(Order::Join(Squad { code: code.clone(), name: name.clone(), member, relay_url }));
+        }
+        self.name_edit = name;
+        self.code = Some(code);
+    }
+
+    fn leave(&mut self) {
+        if let Some(w) = &self.worker {
+            w.order(Order::Leave);
+        }
+        self.code = None;
+        self.roster = Roster::new(&self.settings.squad.member);
+        self.save(|m| m.squad.code.0.clear());
+    }
+
+    /// Draws the window; `true` if it must close.
+    fn draw(&mut self, ui: &mut egui::Ui) -> bool {
+        self.follow_settings();
+        let updates: Vec<Update> = self.worker.as_ref().map(|w| w.updates().try_iter().collect()).unwrap_or_default();
+        for update in updates {
+            self.on_update(update);
+        }
+        let ready: Vec<Ready> = self.ready.1.try_iter().collect();
+        for r in ready {
+            self.on_ready(r);
+        }
+        self.roster.forget(ts_core::time::now_unix());
+
+        let full = ui.max_rect();
+        let header = Rect::from_min_size(full.min, Vec2::new(full.width(), panels::HEADER));
+        let body = Rect::from_min_max(header.left_bottom(), full.max);
+        self.canvas(ui, body);
+        let close = self.header(ui, header);
+        match self.panel {
+            Some(Panel::Layers) => self.layers_panel(ui, body),
+            Some(Panel::Quests) => self.quests_panel(ui, body),
+            Some(Panel::Squad) => self.squad_panel(ui, body),
+            None => {}
+        }
+        self.edges(ui, full);
+        ui.painter().rect_stroke(full, 0.0, egui::Stroke::new(1.0, paint::BORDER), egui::StrokeKind::Inside);
+
+        // Only a text field needs the keyboard.
+        self.typing &= self.panel == Some(Panel::Squad);
+        if let Some(w) = self.window {
+            w.set_typing(self.typing, &mut self.keyboard_of);
+        }
+        ui.ctx().request_repaint_after(REFRESH);
+        close
+    }
+
+    /// Follows the cursor while the window is moved or resized.
+    fn grab(&mut self, response: &egui::Response, edges: (bool, bool, bool)) {
+        let Some(window) = self.window else { return };
+        let cursor = ts_platform::system::cursor_pos();
+        if response.drag_started() {
+            self.grab = cursor.zip(window.rect()).map(|(cursor, window)| Grab { cursor, window, edges });
+        }
+        if response.dragged()
+            && let (Some(g), Some(c)) = (&self.grab, cursor)
+        {
+            window.place(grabbed(g, c, self.ctx.pixels_per_point()));
+        }
+        if response.drag_stopped()
+            && self.grab.take().is_some()
+            && let Some(r) = window.rect()
+        {
+            self.save(|m| m.window = Some(WindowPlace { x: r.left, y: r.top, width: r.width(), height: r.height() }));
+        }
+    }
+}
+
+/// Window rectangle once the cursor has moved to `cursor`.
+fn grabbed(g: &Grab, cursor: ts_platform::Point, scale: f32) -> ts_platform::Rect {
+    let (dx, dy) = (cursor.x - g.cursor.x, cursor.y - g.cursor.y);
+    let mut r = g.window;
+    let (min_w, min_h) = ((MIN_WINDOW.0 as f32 * scale) as i32, (MIN_WINDOW.1 as f32 * scale) as i32);
+    match g.edges {
+        (false, false, false) => ts_platform::Rect::new(r.left + dx, r.top + dy, r.right + dx, r.bottom + dy),
+        (left, right, bottom) => {
+            if left {
+                r.left = (r.left + dx).min(r.right - min_w);
+            }
+            if right {
+                r.right = (r.right + dx).max(r.left + min_w);
+            }
+            if bottom {
+                r.bottom = (r.bottom + dy).max(r.top + min_h);
+            }
+            r
+        }
+    }
+}
+
+/// What the settings and the last known progress of the player ask to load.
+fn source(settings: &Settings, paths: &AppPaths, locale: Locale) -> Source {
+    let general = &settings.general;
+    Source {
+        base_url: settings.data.base_url.clone(),
+        extracts_url: settings.data.extracts_url.clone(),
+        language: locale.code(),
+        cache_dir: paths.cache_dir.clone(),
+        timeout: Duration::from_secs(settings.data.request_timeout_secs),
+        mode: general.game_mode,
+        locale: general.game_language.resolve(ts_platform::system::detect_game_locale()),
+        progress: crate::app::tracked_progress(settings, paths),
+    }
+}
+
+fn map_area(map: &Loaded) -> Rect {
+    let [l, t, r, b] = map.area;
+    Rect::from_min_max(egui::pos2(l, t), egui::pos2(r, b))
+}
+
+/// Window of a map this application did not open: left by an earlier one, or
+/// started from a terminal.
+pub fn other_window(paths: &AppPaths) -> Option<QuietWindow> {
+    if !ts_platform::system::instance_running(&paths.lock_name(LOCK)) {
+        return None;
+    }
+    crate::i18n::available().into_iter().find_map(|l| window_of(ts_platform::system::window_process(title(l))?))
+}
+
+/// Window of the map run by the process `pid`, even hidden.
+pub fn window_of(pid: u32) -> Option<QuietWindow> {
+    crate::i18n::available().into_iter().find_map(|l| QuietWindow::find_of(pid, title(l)))
+}
+
+/// Closes a map left open without its application, whatever its language.
+pub fn close_open(timeout: Duration) {
+    for locale in crate::i18n::available() {
+        if let Some(pid) = ts_platform::system::window_process(title(locale)) {
+            if let Some(window) = QuietWindow::find_of(pid, title(locale)) {
+                window.close();
+            }
+            ts_platform::system::wait_for_process(pid, timeout);
+        }
+    }
+}
+
+/// What the end or the start of a raid changes for the map.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Change {
+    Open,
+    /// Already open: shown if it was hidden.
+    Show,
+    Close,
+}
+
+/// Opens the map at each raid and closes it after. A map opened by hand is not
+/// closed, and one closed during a raid stays closed.
+#[derive(Debug, Default)]
+pub struct AutoOpen {
+    /// Raid already dealt with, and whether the map was opened for it.
+    raid: Option<(String, bool)>,
+}
+
+impl AutoOpen {
+    /// The player opened the map: it does not go with the raid.
+    pub fn opened_by_hand(&mut self) {
+        if let Some((_, ours)) = &mut self.raid {
+            *ours = false;
+        }
+    }
+
+    /// `raid`: start of the raid in progress.
+    pub fn follow(&mut self, raid: Option<&str>, enabled: bool, open: bool) -> Option<Change> {
+        let before = self.raid.as_ref();
+        if before.map(|(r, _)| r.as_str()) == raid {
+            return None;
+        }
+        let ours = before.is_some_and(|(_, ours)| *ours);
+        let Some(raid) = raid else {
+            self.raid = None;
+            return (ours && open).then_some(Change::Close);
+        };
+        // Turned on during a raid: this one still counts.
+        if !enabled {
+            return None;
+        }
+        // Already open: by hand, or left from the raid before.
+        self.raid = Some((raid.to_owned(), ours || !open));
+        Some(if open { Change::Show } else { Change::Open })
+    }
+}
+
+/// Draws the map `key` into an image, without a window, with the positions of
+/// screenshots named `shots`: shows whether the projection is right.
+pub fn preview(paths: &AppPaths, key: &str, shots: &[String], file: &std::path::Path) -> Result<()> {
+    let settings = ConfigStore::open(&paths.config_file)?.0.get();
+    let locale = settings.general.ui_language.resolve(ts_platform::system::user_locale());
+    let mut app = offscreen(&settings, paths, locale, key)?;
+    let shots = shots.iter().filter_map(|s| ts_platform::screenshots::parse_name(s));
+    app.canvas.trail = shots.map(|s| Vec3::new(s.position[0], s.position[1], s.position[2])).collect();
+    shoot(app, (2000, 1500), file)
+}
+
+/// A made-up squad on Customs, to look at the panels.
+#[cfg(test)]
+fn demo(paths: &AppPaths, locale: Locale, panel: Panel, file: &std::path::Path) -> Result<()> {
+    let mut settings = Settings::default();
+    settings.general.game_language = ts_config::LanguageSetting::Fixed(locale);
+    settings.map.layers.push(Layer::Boss.id().to_owned());
+    let mut app = offscreen(&settings, paths, locale, FIRST_MAP)?;
+    // A new player: the first quests are open.
+    app.source.progress = Some(Default::default());
+    let loaded = app.source.load(FIRST_MAP)?;
+    app.take_map(loaded);
+    app.code = InviteCode::parse("RVB1-ENSM-AP00");
+    app.status = Status::Connected;
+    app.panel = Some(panel);
+    let now = ts_core::time::now_unix();
+    let mates = [("Alex", [215.0, 1.0, 130.0], 2.2), ("Sasha", [120.0, 1.0, -60.0], 0.4), ("Mika", [330.0, 1.0, 40.0], 4.6)];
+    for (i, (name, at, heading)) in mates.into_iter().enumerate() {
+        let place = ts_group::Place { map: FIRST_MAP.into(), raid: None, at: Some((at, heading)), taken: None };
+        app.roster.apply(ts_group::Message::new(name, name, 1, Some(place)), now - 45 * i as i64);
+    }
+    // Alex shows a place; the player shows another one, out of sight.
+    let mark = Mark { map: FIRST_MAP.into(), raid: None, at: [180.0, 60.0], set: 0 };
+    let place = ts_group::Place { map: FIRST_MAP.into(), raid: None, at: Some(([215.0, 1.0, 130.0], 2.2)), taken: None };
+    app.roster.apply(ts_group::Message::new("Alex", "Alex", 2, Some(place)).with_mark(Some(mark)), now);
+    app.show_place(Some([-150.0, -60.0]));
+    for (i, position) in [[330.0, 1.0, 110.0], [290.0, 1.0, 70.0], [262.0, 1.0, 45.0], [232.0, 1.0, 20.0]].into_iter().enumerate() {
+        let shot = ts_platform::screenshots::Shot { minute: String::new(), position, heading: 5.2 };
+        app.on_update(Update::Shot(shot, SystemTime::now() - Duration::from_secs(200 - 60 * i as u64)));
+    }
+    if panel == Panel::Quests {
+        // The first quest is chosen, and the card of an extract open.
+        let map = app.map.as_ref().expect("loaded");
+        app.quest_chosen = map.markers.iter().find_map(|m| m.quest.clone());
+        app.pinned = map.markers.iter().position(|m| m.rules.len() > 1);
+        let place = app.pinned.map(|i| map.markers[i].position);
+        app.settings.follow = false;
+        let [x, y] = map.projection.to_map(place.expect("an extract with conditions"));
+        app.canvas.screen = Some(Rect::from_min_size(egui::pos2(0.0, panels::HEADER), Vec2::new(750.0, 468.0)));
+        app.frame(Rect::from_min_size(egui::pos2(x, y), Vec2::ZERO));
+    }
+    shoot(app, (1500, 1000), file)
+}
+
+fn offscreen(settings: &Settings, paths: &AppPaths, locale: Locale, key: &str) -> Result<MapApp> {
+    let ctx = egui::Context::default();
+    ctx.set_visuals(visuals());
+    ctx.set_fonts(fonts());
+    let mut app = MapApp::new(settings, paths, locale, ctx);
+    app.wanted = key.to_owned();
+    app.take_map(app.source.load(key)?);
+    Ok(app)
+}
+
+fn shoot(mut app: MapApp, size: (u32, u32), file: &std::path::Path) -> Result<()> {
+    const SCALE: f32 = 2.0;
+    let canvas = crate::snapshot::Snapshot::new(app.ctx.clone()).render(size, SCALE, visuals().panel_fill, |ui| {
+        app.draw(ui);
+        // Movements are finished at once.
+        while app.view.as_mut().is_some_and(|v| v.animate(0.1)) {}
+    });
+    let frame =
+        ts_capture::Frame { width: canvas.width, height: canvas.height, origin: ts_platform::Point::new(0, 0), bgra: canvas.to_bgra() };
+    frame.save_png(file)?;
+    println!("map → {}", file.display());
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ts_platform::{Point, Rect as R};
+
+    const MAIN: (R, R, bool) = (R { left: 0, top: 0, right: 3440, bottom: 1440 }, R { left: 0, top: 0, right: 3440, bottom: 1400 }, true);
+    const SIDE: (R, R, bool) =
+        (R { left: 770, top: -1080, right: 2690, bottom: 0 }, R { left: 770, top: -1080, right: 2690, bottom: -40 }, false);
+
+    /// `cargo test -p rublens draw_the_panels -- --ignored`, then look at the
+    /// images in the temporary folder.
+    #[test]
+    #[ignore = "network, and images to look at"]
+    fn draw_the_panels() {
+        let dir = std::env::temp_dir().join("rublens-map");
+        std::fs::create_dir_all(&dir).unwrap();
+        let paths = AppPaths::under(&dir, true);
+        demo(&paths, Locale::Fr, Panel::Layers, &dir.join("layers.png")).unwrap();
+        demo(&paths, Locale::Fr, Panel::Squad, &dir.join("squad.png")).unwrap();
+        demo(&paths, Locale::Fr, Panel::Quests, &dir.join("quests.png")).unwrap();
+    }
+
+    #[test]
+    fn the_window_opens_beside_the_game() {
+        let game = Some(MAIN.0);
+        let r = choose_place(None, game, &[MAIN, SIDE]);
+        assert!(SIDE.1.contains(Point::new(r.left, r.top)) && r.bottom <= SIDE.1.bottom, "{r:?}");
+        // The game is on the second screen: the main one is free.
+        assert!(MAIN.1.contains(choose_place(None, Some(SIDE.0), &[MAIN, SIDE]).center()));
+        // One screen: a corner of it.
+        let r = choose_place(None, game, &[MAIN]);
+        assert!(r.right < 3440 && r.left > 2600 && r.top > 0 && r.width() == r.height(), "{r:?}");
+    }
+
+    #[test]
+    fn a_saved_place_is_kept_while_its_screen_is_there() {
+        let saved = WindowPlace { x: 800, y: -1000, width: 900, height: 700 };
+        assert_eq!(choose_place(Some(saved), Some(MAIN.0), &[MAIN, SIDE]), R::from_xywh(800, -1000, 900, 700));
+        let r = choose_place(Some(saved), Some(MAIN.0), &[MAIN]);
+        assert!(MAIN.0.contains(Point::new(r.left, r.top)), "screen unplugged: {r:?}");
+    }
+
+    fn app() -> MapApp {
+        let paths = AppPaths::under(&std::env::temp_dir().join("rublens-map-none"), true);
+        MapApp::new(&Settings::default(), &paths, Locale::En, egui::Context::default())
+    }
+
+    fn loaded(key: &str) -> Loaded {
+        let meta = meta::by_key(key).unwrap();
+        let mesh = ts_map::Mesh { size: [1000.0, 1000.0], ..Default::default() };
+        Loaded {
+            key: key.into(),
+            name: key.into(),
+            meta,
+            projection: meta.projection(mesh.size),
+            area: [0.0, 0.0, 1000.0, 1000.0],
+            picture: Ok(Picture::Drawing(mesh)),
+            markers: Vec::new(),
+            all_names: Default::default(),
+            no_data: false,
+            season_complete: false,
+        }
+    }
+
+    #[test]
+    fn another_map_is_not_centered_on_the_player() {
+        let mut app = app();
+        app.raid = Some(Raid { map: "bigmap".into(), ..Raid::default() });
+        app.me = Some(Me { position: Vec3::new(100.0, 1.0, 50.0), heading: 0.0, at: SystemTime::now() });
+        app.take_map(loaded("woods"));
+        assert!(app.view.is_none(), "the whole map");
+        app.take_map(loaded("customs"));
+        assert!(app.view.is_some(), "on the player");
+    }
+
+    #[test]
+    fn newer_data_leaves_the_map_as_it_was() {
+        let mut app = app();
+        app.take_map(loaded("customs"));
+        app.center_on(Vec3::new(100.0, 1.0, 50.0));
+        app.show_floor(Some(0));
+        app.quest_chosen = Some("q".into());
+        (app.request, app.wanted) = (2, "customs".into());
+        let old = Loaded { name: "old".into(), ..loaded("customs") };
+        app.on_ready(Ready::Map(Box::new(Ok(old)), 1));
+        assert_eq!(app.map.as_ref().unwrap().name, "customs", "asked for before the last change");
+        let new = Loaded { name: "new".into(), ..loaded("customs") };
+        app.on_ready(Ready::Map(Box::new(Ok(new)), 2));
+        assert_eq!(app.map.as_ref().unwrap().name, "new");
+        assert!(app.view.is_some());
+        assert_eq!((app.floor, app.quest_shown()), (Some(0), Some("q")));
+    }
+
+    #[test]
+    fn a_change_of_mode_loads_the_map_again() {
+        let dir = std::env::temp_dir().join(format!("rublens-map-mode-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let paths = AppPaths::under(&dir, true);
+        let (store, _) = ConfigStore::open(&paths.config_file).unwrap();
+        let mut app = MapApp::new(&store.get(), &paths, Locale::En, egui::Context::default());
+        app.store = Some(store);
+        // Unknown map: nothing is downloaded.
+        app.wanted = "none".into();
+        app.refresh_source();
+        assert_eq!(app.request, 0, "nothing changed");
+        app.store.as_ref().unwrap().update(|s| s.general.game_mode = ts_core::GameMode::Season).unwrap();
+        app.refresh_source();
+        assert_eq!((app.request, app.source.mode), (1, ts_core::GameMode::Season));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_floor_is_loaded_once() {
+        let mut app = app();
+        app.take_map(loaded("customs"));
+        let tiles = || TileImage { image: egui::ColorImage::filled([1, 1], egui::Color32::BLACK), area: [0.0; 4] };
+        app.floors_loading = vec![0];
+        app.on_ready(Ready::Floor("customs".into(), 0, Ok(tiles())));
+        app.on_ready(Ready::Floor("customs".into(), 0, Ok(tiles())));
+        assert_eq!((app.tiles.len(), app.floors_loading.len()), (1, 0));
+    }
+
+    #[test]
+    fn a_clicked_marker_stays_open_with_its_quest() {
+        let mut app = app();
+        let mut map = loaded("customs");
+        let marker = |quest: Option<&str>| ts_map::Marker {
+            layer: if quest.is_some() { Layer::Quest } else { Layer::ExtractPmc },
+            position: Vec3::new(1.0, 1.0, 1.0),
+            shape: Default::default(),
+            name: "ZB-1013".into(),
+            detail: String::new(),
+            rules: vec![ts_map::Rule::Key("K".into()), ts_map::Rule::Coop],
+            quest: quest.map(str::to_owned),
+        };
+        map.markers = vec![marker(None), marker(Some("q"))];
+        assert_eq!(app.caption(&map.markers[0]), "ZB-1013 · key · co-op");
+        app.take_map(map);
+        app.pick(Some(1));
+        assert_eq!((app.pinned, app.quest_shown()), (Some(1), Some("q")));
+        app.pick(Some(0));
+        assert_eq!((app.pinned, app.quest_shown()), (Some(0), None));
+        app.pick(Some(0));
+        assert_eq!(app.pinned, None, "a second click closes it");
+        app.pick(Some(1));
+        app.take_map(loaded("woods"));
+        assert_eq!((app.pinned, app.quest_shown()), (None, None), "another map");
+    }
+
+    #[test]
+    fn a_right_click_shows_a_place_and_takes_it_back() {
+        let mut app = app();
+        app.take_map(loaded("customs"));
+        let screen = Rect::from_min_size(egui::Pos2::ZERO, Vec2::splat(500.0));
+        let view = View::fit(Rect::from_min_size(egui::Pos2::ZERO, Vec2::splat(1000.0)), screen.size());
+        let click = egui::pos2(200.0, 300.0);
+        app.toggle_place(view, screen, click);
+        let mark = app.mark.clone().unwrap();
+        let on_map = app.map.as_ref().unwrap().projection.to_map(Vec3::new(mark.at[0], 0.0, mark.at[1]));
+        assert!(view.to_screen(screen, on_map).distance(click) < 0.5);
+        app.toggle_place(view, screen, egui::pos2(400.0, 300.0));
+        assert_ne!(app.mark.as_ref(), Some(&mark), "one place at a time");
+        app.toggle_place(view, screen, egui::pos2(403.0, 300.0));
+        assert!(app.mark.is_none());
+    }
+
+    #[test]
+    fn the_path_of_the_raid_is_kept_in_order() {
+        let mut app = app();
+        let shot = |x: f32| ts_platform::screenshots::Shot { minute: String::new(), position: [x, 0.0, 0.0], heading: 0.0 };
+        let at = |s: u64| SystemTime::UNIX_EPOCH + Duration::from_secs(s);
+        app.on_update(Update::Path(vec![(shot(1.0), at(1)), (shot(2.0), at(2))]));
+        app.on_update(Update::Shot(shot(2.0), at(2)));
+        app.on_update(Update::Shot(shot(3.0), at(3)));
+        assert_eq!(app.path.iter().map(|(p, _)| p.x).collect::<Vec<_>>(), [1.0, 2.0, 3.0]);
+        app.on_update(Update::Raid(Some(Raid::default())));
+        assert!(app.path.is_empty(), "another raid");
+    }
+
+    #[test]
+    fn a_strange_map_name_does_not_stop_the_panel() {
+        let mut app = app();
+        app.code = InviteCode::random().ok();
+        app.panel = Some(Panel::Squad);
+        for (i, map) in ["-", "a--b", "x-", "customs"].into_iter().enumerate() {
+            let place = ts_group::Place { map: map.into(), raid: None, at: None, taken: None };
+            let m = ts_group::Message::decode(&ts_group::Message::new(&format!("m{i}"), "x", 1, Some(place)).encode()).unwrap();
+            app.on_update(Update::Squad(Event::Message(Box::new(m), ts_core::time::now_unix())));
+        }
+        assert_eq!(app.roster.members().len(), 4);
+        let ctx = app.ctx.clone();
+        crate::snapshot::Snapshot::new(ctx).render((600, 600), 1.0, visuals().panel_fill, |ui| {
+            app.draw(ui);
+        });
+        assert_eq!(app.map_name("streets-of-tarkov"), "Streets of Tarkov");
+    }
+
+    #[test]
+    fn the_map_follows_the_raids() {
+        let mut a = AutoOpen::default();
+        assert_eq!(a.follow(None, true, false), None);
+        assert_eq!(a.follow(Some("10:00"), true, false), Some(Change::Open));
+        assert_eq!(a.follow(Some("10:00"), true, false), None, "closed by the player: stays closed");
+        assert_eq!(a.follow(None, true, false), None, "nothing to close");
+        assert_eq!(a.follow(Some("11:00"), true, false), Some(Change::Open));
+        // The menu between two raids was missed.
+        assert_eq!(a.follow(Some("12:00"), true, true), Some(Change::Show));
+        assert_eq!(a.follow(Some("12:00"), true, true), None, "hidden by the player: stays hidden");
+        assert_eq!(a.follow(None, true, true), Some(Change::Close));
+    }
+
+    #[test]
+    fn a_map_opened_by_hand_is_left_alone() {
+        let mut a = AutoOpen::default();
+        assert_eq!(a.follow(Some("10:00"), true, true), Some(Change::Show), "it may be hidden");
+        assert_eq!(a.follow(Some("10:00"), true, false), None, "closed by the player: stays closed");
+        assert_eq!(a.follow(None, true, true), None);
+        // Opened for the raid, closed, then opened again with the key.
+        assert_eq!(a.follow(Some("10:30"), true, false), Some(Change::Open));
+        a.opened_by_hand();
+        assert_eq!(a.follow(None, true, true), None);
+        assert_eq!(a.follow(Some("11:00"), false, false), None);
+        assert_eq!(a.follow(Some("11:00"), true, false), Some(Change::Open), "turned on during the raid");
+    }
+
+    #[test]
+    fn the_window_is_moved_and_resized_with_the_cursor() {
+        let grab = |edges| Grab { cursor: Point::new(10, 10), window: R::new(0, 0, 600, 500), edges };
+        assert_eq!(grabbed(&grab((false, false, false)), Point::new(15, 7), 1.0), R::new(5, -3, 605, 497));
+        assert_eq!(grabbed(&grab((false, true, true)), Point::new(60, 40), 1.0), R::new(0, 0, 650, 530));
+        assert_eq!(grabbed(&grab((true, false, false)), Point::new(900, 10), 1.0), R::new(300, 0, 600, 500), "smallest width");
+    }
+}

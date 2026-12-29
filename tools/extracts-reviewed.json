@@ -1,0 +1,1035 @@
+{
+ "tarkov_dev": {
+  "customs / Beyond Fuel Tank (scav)": {
+   "pve": "-",
+   "pvp-season": "-",
+   "regular": "-"
+  },
+  "customs / Factory Shacks (scav)": {
+   "pve": "-",
+   "pvp-season": "-",
+   "regular": "-"
+  },
+  "customs / Old Road Gate (scav)": {
+   "pve": "-",
+   "pvp-season": "-",
+   "regular": "-"
+  },
+  "customs / RUAF Roadblock (pmc)": {
+   "pve": "-",
+   "pvp-season": "-",
+   "regular": "-"
+  },
+  "customs / RUAF Roadblock_scav (scav)": {
+   "pve": "-",
+   "pvp-season": "-",
+   "regular": "-"
+  },
+  "customs / Sniper Roadblock (scav)": {
+   "pve": "-",
+   "pvp-season": "-",
+   "regular": "-"
+  },
+  "customs / Warehouse 4 (scav)": {
+   "pve": "-",
+   "pvp-season": "-",
+   "regular": "-"
+  },
+  "customs / ex_customs_coop_boiler (shared)": {
+   "pve": "-",
+   "pvp-season": "-",
+   "regular": "-"
+  },
+  "customs / ex_customs_pmc_auto (pmc)": {
+   "pve": "20000 x 5449016a4bdc2d6f028b456f",
+   "pvp-season": "-",
+   "regular": "20000 x 5449016a4bdc2d6f028b456f"
+  },
+  "customs / ex_customs_pmc_auto_UN (pmc)": {
+   "pve": "-",
+   "pvp-season": "150 x 569668774bdc2da2298b4568",
+   "regular": "-"
+  },
+  "customs / ex_customs_pmc_crossroads (pmc)": {
+   "pve": "-",
+   "pvp-season": "-",
+   "regular": "-"
+  },
+  "customs / ex_customs_pmc_flare (pmc)": {
+   "pve": "-",
+   "pvp-season": "-",
+   "regular": "-"
+  },
+  "customs / ex_customs_pmc_gasstation (pmc)": {
+   "pve": "-",
+   "pvp-season": "-",
+   "regular": "-"
+  },
+  "customs / ex_customs_pmc_rail_milbase (pmc)": {
+   "pve": "-",
+   "pvp-season": "-",
+   "regular": "-"
+  },
+  "customs / ex_customs_pmc_trailerpark (pmc)": {
+   "pve": "-",
+   "pvp-season": "-",
+   "regular": "-"
+  },
+  "customs / ex_customs_pmc_zb1011 (pmc)": {
+   "pve": "-",
+   "pvp-season": "-",
+   "regular": "-"
+  },
+  "customs / ex_customs_pmc_zb1013 (pmc)": {
+   "pve": "-",
+   "pvp-season": "-",
+   "regular": "-"
+  },
+  "customs / ex_customs_scav_admin (scav)": {
+   "pve": "-",
+   "pvp-season": "-",
+   "regular": "-"
+  },
+  "customs / ex_customs_scav_crossroads (scav)": {
+   "pve": "-",
+   "pvp-season": "-",
+   "regular": "-"
+  },
+  "customs / ex_customs_scav_gasstation (scav)": {
+   "pve": "-",
+   "pvp-season": "-",
+   "regular": "-"
+  },
+  "customs / ex_customs_scav_medgate (scav)": {
+   "pve": "-",
+   "pvp-season": "-",
+   "regular": "-"
+  },
+  "customs / ex_customs_scav_milbase_cp (scav)": {
+   "pve": "-",
+   "pvp-season": "-",
+   "regular": "-"
+  },
+  "customs / ex_customs_scav_rail_milbase (scav)": {
+   "pve": "-",
+   "pvp-season": "-",
+   "regular": "-"
+  },
+  "customs / ex_customs_scav_rail_port (scav)": {
+   "pve": "-",
+   "pvp-season": "-",
+   "regular": "-"
+  },
+  "customs / ex_customs_scav_rail_tarkov (scav)": {
+   "pve": "-",
+   "pvp-season": "-",
+   "regular": "-"
+  },
+  "customs / ex_customs_scav_trailerpark (scav)": {
+   "pve": "-",
+   "pvp-season": "-",
+   "regular": "-"
+  },
+  "customs / ex_customs_scav_zb1011 (scav)": {
+   "pve": "-",
+   "pvp-season": "-",
+   "regular": "-"
+  },
+  "customs / ex_customs_secret_voron_boat (pmc)": {
+   "pve": "1 x 675aaab74bca0b001d02f356",
+   "pvp-season": "1 x 675aaab74bca0b001d02f356",
+   "regular": "1 x 675aaab74bca0b001d02f356"
+  },
+  "customs / ex_customs_secret_voron_bunker (pmc)": {
+   "pve": "1 x 675aaab74bca0b001d02f356",
+   "pvp-season": "1 x 675aaab74bca0b001d02f356",
+   "regular": "1 x 675aaab74bca0b001d02f356"
+  },
+  "end-of-the-line / eol_water_exit (shared)": {
+   "pve": "-",
+   "pvp-season": "-",
+   "regular": "-"
+  },
+  "end-of-the-line / secret_note_povod (pmc)": {
+   "pve": "1 x 6b1054ec890e372afd0ae56f",
+   "pvp-season": "1 x 6b1054ec890e372afd0ae56f",
+   "regular": "1 x 6b1054ec890e372afd0ae56f"
+  },
+  "factory / Camera Bunker Door (scav)": {
+   "pve": "-",
+   "pvp-season": "-",
+   "regular": "-"
+  },
+  "factory / Cellars (pmc)": {
+   "pve": "-",
+   "pvp-season": "-",
+   "regular": "-"
+  },
+  "factory / Gate 0 (pmc)": {
+   "pve": "-",
+   "pvp-season": "-",
+   "regular": "-"
+  },
+  "factory / Gate 2 (pmc)": {
+   "pve": "-",
+   "pvp-season": "-",
+   "regular": "-"
+  },
+  "factory / Gate 3 (pmc)": {
+   "pve": "-",
+   "pvp-season": "-",
+   "regular": "-"
+  },
+  "factory / Gate 3 (scav)": {
+   "pve": "-",
+   "pvp-season": "-",
+   "regular": "-"
+  },
+  "factory / Gate m (pmc)": {
+   "pve": "-",
+   "pvp-season": "-",
+   "regular": "-"
+  },
+  "factory / Gate_o (pmc)": {
+   "pve": "-",
+   "pvp-season": "-",
+   "regular": "-"
+  },
+  "factory / Office Window (scav)": {
+   "pve": "-",
+   "pvp-season": "-",
+   "regular": "-"
+  },
+  "factory / factory_secret_ark (pmc)": {
+   "pve": "1 x 675aaaf674a7619a5304c233",
+   "pvp-season": "1 x 675aaaf674a7619a5304c233",
+   "regular": "1 x 675aaaf674a7619a5304c233"
+  },
+  "ground-zero / East Gate (scav)": {
+   "pve": "-",
+   "pvp-season": "-",
+   "regular": "-"
+  },
+  "ground-zero / Exit_E10_coop (shared)": {
+   "pve": "-",
+   "pvp-season": "-",
+   "regular": "-"
+  },
+  "ground-zero / Nakatani_stairs_free_exit (shared)": {
+   "pve": "-",
+   "pvp-season": "-",
+   "regular": "-"
+  },
+  "ground-zero / Sandbox_VExit (pmc)": {
+   "pve": "5000 x 5449016a4bdc2d6f028b456f",
+   "pvp-season": "-",
+   "regular": "20000 x 5449016a4bdc2d6f028b456f"
+  },
+  "ground-zero / Sandbox_VExit_UN (pmc)": {
+   "pve": "-",
+   "pvp-season": "100 x 569668774bdc2da2298b4568",
+   "regular": "-"
+  },
+  "ground-zero / Scav_coop_exit (shared)": {
+   "pve": "-",
+   "pvp-season": "-",
+   "regular": "-"
+  },
+  "ground-zero / Sniper_exit (pmc)": {
+   "pve": "-",
+   "pvp-season": "-",
+   "regular": "-"
+  },
+  "ground-zero / UN Roadblock (pmc)": {
+   "pve": "-",
+   "pvp-season": "-",
+   "regular": "-"
+  },
+  "ground-zero / Unity_free_exit (shared)": {
+   "pve": "-",
+   "pvp-season": "-",
+   "regular": "-"
+  },
+  "ground-zero / ex_groundzero_pmc_underground_vent (shared)": {
+   "pve": "-",
+   "pvp-season": "-",
+   "regular": "-"
+  },
+  "ground-zero / groundzero_secret_adaptation (pmc)": {
+   "pve": "1 x 675aaae75a3ab8372d0b02a7",
+   "pvp-season": "1 x 675aaae75a3ab8372d0b02a7",
+   "regular": "1 x 675aaae75a3ab8372d0b02a7"
+  },
+  "ground-zero-21 / Nakatani_stairs_free_exit (any)": {
+   "pve": "-",
+   "pvp-season": "-",
+   "regular": "-"
+  },
+  "ground-zero-21 / Sandbox_VExit (any)": {
+   "pve": "5000 x 5449016a4bdc2d6f028b456f",
+   "pvp-season": "-",
+   "regular": "20000 x 5449016a4bdc2d6f028b456f"
+  },
+  "ground-zero-21 / Scav_coop_exit (any)": {
+   "pve": "-",
+   "pvp-season": "-",
+   "regular": "-"
+  },
+  "ground-zero-21 / Sniper_exit (any)": {
+   "pve": "-",
+   "pvp-season": "-",
+   "regular": "-"
+  },
+  "ground-zero-21 / Unity_free_exit (any)": {
+   "pve": "-",
+   "pvp-season": "-",
+   "regular": "-"
+  },
+  "ground-zero-21 / groundzero_secret_adaptation (any)": {
+   "pve": "1 x 675aaae75a3ab8372d0b02a7",
+   "pvp-season": "1 x 675aaae75a3ab8372d0b02a7",
+   "regular": "1 x 675aaae75a3ab8372d0b02a7"
+  },
+  "icebreaker / Heli (pmc)": {
+   "pve": "2400 x 569668774bdc2da2298b4568",
+   "pvp-season": "2400 x 569668774bdc2da2298b4568",
+   "regular": "2400 x 569668774bdc2da2298b4568"
+  },
+  "interchange / Hole Exfill (pmc)": {
+   "pve": "-",
+   "pvp-season": "-",
+   "regular": "-"
+  },
+  "interchange / ex_interchange_coop_basement (shared)": {
+   "pve": "-",
+   "pvp-season": "-",
+   "regular": "-"
+  },
+  "interchange / ex_interchange_pmc_auto (pmc)": {
+   "pve": "20000 x 5449016a4bdc2d6f028b456f",
+   "pvp-season": "-",
+   "regular": "20000 x 5449016a4bdc2d6f028b456f"
+  },
+  "interchange / ex_interchange_pmc_auto_UN (pmc)": {
+   "pve": "-",
+   "pvp-season": "150 x 569668774bdc2da2298b4568",
+   "regular": "-"
+  },
+  "interchange / ex_interchange_pmc_emercom (pmc)": {
+   "pve": "-",
+   "pvp-season": "-",
+   "regular": "-"
+  },
+  "interchange / ex_interchange_pmc_north_vent (shared)": {
+   "pve": "-",
+   "pvp-season": "-",
+   "regular": "-"
+  },
+  "interchange / ex_interchange_pmc_railway (pmc)": {
+   "pve": "-",
+   "pvp-season": "-",
+   "regular": "-"
+  },
+  "interchange / ex_interchange_pmc_saferoom (pmc)": {
+   "pve": "-",
+   "pvp-season": "-",
+   "regular": "-"
+  },
+  "interchange / ex_interchange_pmc_sniper (pmc)": {
+   "pve": "-",
+   "pvp-season": "-",
+   "regular": "-"
+  },
+  "interchange / ex_interchange_pmc_southwest (pmc)": {
+   "pve": "-",
+   "pvp-season": "-",
+   "regular": "-"
+  },
+  "interchange / ex_interchange_scav_emercom (scav)": {
+   "pve": "-",
+   "pvp-season": "-",
+   "regular": "-"
+  },
+  "interchange / ex_interchange_scav_powerstation (scav)": {
+   "pve": "-",
+   "pvp-season": "-",
+   "regular": "-"
+  },
+  "interchange / ex_interchange_scav_railway (scav)": {
+   "pve": "-",
+   "pvp-season": "-",
+   "regular": "-"
+  },
+  "lighthouse / Alpinist_light (pmc)": {
+   "pve": "-",
+   "pvp-season": "-",
+   "regular": "-"
+  },
+  "lighthouse / Coastal_South_Road (pmc)": {
+   "pve": "-",
+   "pvp-season": "-",
+   "regular": "-"
+  },
+  "lighthouse / EXFIL_Train (shared)": {
+   "pve": "-",
+   "pvp-season": "-",
+   "regular": "-"
+  },
+  "lighthouse / Nothern_Checkpoint (pmc)": {
+   "pve": "-",
+   "pvp-season": "-",
+   "regular": "-"
+  },
+  "lighthouse / Scav_Coastal_South (scav)": {
+   "pve": "-",
+   "pvp-season": "-",
+   "regular": "-"
+  },
+  "lighthouse / Scav_Hideout_at_the_grotto (scav)": {
+   "pve": "-",
+   "pvp-season": "-",
+   "regular": "-"
+  },
+  "lighthouse / Scav_Industrial_zone (scav)": {
+   "pve": "-",
+   "pvp-season": "-",
+   "regular": "-"
+  },
+  "lighthouse / Scav_Underboat_Hideout (scav)": {
+   "pve": "-",
+   "pvp-season": "-",
+   "regular": "-"
+  },
+  "lighthouse / Shorl_free (pmc)": {
+   "pve": "-",
+   "pvp-season": "-",
+   "regular": "-"
+  },
+  "lighthouse / Shorl_free_scav (scav)": {
+   "pve": "-",
+   "pvp-season": "-",
+   "regular": "-"
+  },
+  "lighthouse / Shorl_free_vent (shared)": {
+   "pve": "-",
+   "pvp-season": "-",
+   "regular": "-"
+  },
+  "lighthouse / lighthouse_secret_minefield (pmc)": {
+   "pve": "1 x 675aaa8f7f3c962069072b27",
+   "pvp-season": "1 x 675aaa8f7f3c962069072b27",
+   "regular": "1 x 675aaa8f7f3c962069072b27"
+  },
+  "lighthouse / tunnel_shared (shared)": {
+   "pve": "-",
+   "pvp-season": "-",
+   "regular": "-"
+  },
+  "night-factory / Camera Bunker Door (any)": {
+   "pve": "-",
+   "pvp-season": "-",
+   "regular": "-"
+  },
+  "night-factory / Cellars (any)": {
+   "pve": "-",
+   "pvp-season": "-",
+   "regular": "-"
+  },
+  "night-factory / Gate 0 (any)": {
+   "pve": "-",
+   "pvp-season": "-",
+   "regular": "-"
+  },
+  "night-factory / Gate 3 (any)": {
+   "pve": "-",
+   "pvp-season": "-",
+   "regular": "-"
+  },
+  "night-factory / Gate m (any)": {
+   "pve": "-",
+   "pvp-season": "-",
+   "regular": "-"
+  },
+  "night-factory / Gate_o (any)": {
+   "pve": "-",
+   "pvp-season": "-",
+   "regular": "-"
+  },
+  "night-factory / Office Window (any)": {
+   "pve": "-",
+   "pvp-season": "-",
+   "regular": "-"
+  },
+  "night-factory / factory_secret_ark (any)": {
+   "pve": "1 x 675aaaf674a7619a5304c233",
+   "pvp-season": "1 x 675aaaf674a7619a5304c233",
+   "regular": "1 x 675aaaf674a7619a5304c233"
+  },
+  "reserve / Alpinist (pmc)": {
+   "pve": "-",
+   "pvp-season": "-",
+   "regular": "-"
+  },
+  "reserve / EXFIL_Bunker (shared)": {
+   "pve": "-",
+   "pvp-season": "-",
+   "regular": "-"
+  },
+  "reserve / EXFIL_Bunker_D2 (pmc)": {
+   "pve": "-",
+   "pvp-season": "-",
+   "regular": "-"
+  },
+  "reserve / EXFIL_ScavCooperation (shared)": {
+   "pve": "-",
+   "pvp-season": "-",
+   "regular": "-"
+  },
+  "reserve / EXFIL_Train (shared)": {
+   "pve": "-",
+   "pvp-season": "-",
+   "regular": "-"
+  },
+  "reserve / EXFIL_vent (shared)": {
+   "pve": "-",
+   "pvp-season": "-",
+   "regular": "-"
+  },
+  "reserve / Exit1 (scav)": {
+   "pve": "-",
+   "pvp-season": "-",
+   "regular": "-"
+  },
+  "reserve / Exit2 (scav)": {
+   "pve": "-",
+   "pvp-season": "-",
+   "regular": "-"
+  },
+  "reserve / Exit3 (scav)": {
+   "pve": "-",
+   "pvp-season": "-",
+   "regular": "-"
+  },
+  "reserve / Exit4 (scav)": {
+   "pve": "-",
+   "pvp-season": "-",
+   "regular": "-"
+  },
+  "reserve / reserve_secret_minefield (pmc)": {
+   "pve": "1 x 675aaa003107dac10006332f",
+   "pvp-season": "1 x 675aaa003107dac10006332f",
+   "regular": "1 x 675aaa003107dac10006332f"
+  },
+  "shoreline / Adm Basement (scav)": {
+   "pve": "-",
+   "pvp-season": "-",
+   "regular": "-"
+  },
+  "shoreline / Alpinist (pmc)": {
+   "pve": "-",
+   "pvp-season": "-",
+   "regular": "-"
+  },
+  "shoreline / CCP Temporary (pmc)": {
+   "pve": "-",
+   "pvp-season": "-",
+   "regular": "-"
+  },
+  "shoreline / Lighthouse (scav)": {
+   "pve": "-",
+   "pvp-season": "-",
+   "regular": "-"
+  },
+  "shoreline / Lighthouse_pass (pmc)": {
+   "pve": "-",
+   "pvp-season": "-",
+   "regular": "-"
+  },
+  "shoreline / Pier Boat (pmc)": {
+   "pve": "-",
+   "pvp-season": "-",
+   "regular": "-"
+  },
+  "shoreline / RWing Gym Entrance (scav)": {
+   "pve": "-",
+   "pvp-season": "-",
+   "regular": "-"
+  },
+  "shoreline / RedRebel_alp (pmc)": {
+   "pve": "-",
+   "pvp-season": "-",
+   "regular": "-"
+  },
+  "shoreline / Road to Customs (pmc)": {
+   "pve": "-",
+   "pvp-season": "-",
+   "regular": "-"
+  },
+  "shoreline / Road_at_railbridge (pmc)": {
+   "pve": "-",
+   "pvp-season": "-",
+   "regular": "-"
+  },
+  "shoreline / Rock Passage (pmc)": {
+   "pve": "-",
+   "pvp-season": "-",
+   "regular": "-"
+  },
+  "shoreline / Ruined House Fence (scav)": {
+   "pve": "-",
+   "pvp-season": "-",
+   "regular": "-"
+  },
+  "shoreline / Scav Road to Customs (scav)": {
+   "pve": "-",
+   "pvp-season": "-",
+   "regular": "-"
+  },
+  "shoreline / Shorl_V-Ex (pmc)": {
+   "pve": "5000 x 5449016a4bdc2d6f028b456f",
+   "pvp-season": "-",
+   "regular": "20000 x 5449016a4bdc2d6f028b456f"
+  },
+  "shoreline / Shorl_V-Ex_UN (pmc)": {
+   "pve": "-",
+   "pvp-season": "200 x 569668774bdc2da2298b4568",
+   "regular": "-"
+  },
+  "shoreline / Smugglers_Trail_coop (shared)": {
+   "pve": "-",
+   "pvp-season": "-",
+   "regular": "-"
+  },
+  "shoreline / Svetliy Dead End (scav)": {
+   "pve": "-",
+   "pvp-season": "-",
+   "regular": "-"
+  },
+  "shoreline / Tunnel (pmc)": {
+   "pve": "-",
+   "pvp-season": "-",
+   "regular": "-"
+  },
+  "shoreline / Wrecked Road (scav)": {
+   "pve": "-",
+   "pvp-season": "-",
+   "regular": "-"
+  },
+  "shoreline / shoreline_secret_heartbeat (pmc)": {
+   "pve": "1 x 675aab0d6b6addc02a08f097",
+   "pvp-season": "1 x 675aab0d6b6addc02a08f097",
+   "regular": "1 x 675aab0d6b6addc02a08f097"
+  },
+  "streets-of-tarkov / E1 (pmc)": {
+   "pve": "-",
+   "pvp-season": "-",
+   "regular": "-"
+  },
+  "streets-of-tarkov / E2 (pmc)": {
+   "pve": "-",
+   "pvp-season": "-",
+   "regular": "-"
+  },
+  "streets-of-tarkov / E2_vent (shared)": {
+   "pve": "-",
+   "pvp-season": "-",
+   "regular": "-"
+  },
+  "streets-of-tarkov / E3 (pmc)": {
+   "pve": "-",
+   "pvp-season": "-",
+   "regular": "-"
+  },
+  "streets-of-tarkov / E4 (pmc)": {
+   "pve": "-",
+   "pvp-season": "-",
+   "regular": "-"
+  },
+  "streets-of-tarkov / E5 (pmc)": {
+   "pve": "-",
+   "pvp-season": "-",
+   "regular": "-"
+  },
+  "streets-of-tarkov / E6 (pmc)": {
+   "pve": "-",
+   "pvp-season": "-",
+   "regular": "-"
+  },
+  "streets-of-tarkov / E7 (pmc)": {
+   "pve": "-",
+   "pvp-season": "-",
+   "regular": "-"
+  },
+  "streets-of-tarkov / E7_car (pmc)": {
+   "pve": "5000 x 5449016a4bdc2d6f028b456f",
+   "pvp-season": "-",
+   "regular": "20000 x 5449016a4bdc2d6f028b456f"
+  },
+  "streets-of-tarkov / E7_car_UN (pmc)": {
+   "pve": "-",
+   "pvp-season": "200 x 569668774bdc2da2298b4568",
+   "regular": "-"
+  },
+  "streets-of-tarkov / E8_yard (pmc)": {
+   "pve": "-",
+   "pvp-season": "-",
+   "regular": "-"
+  },
+  "streets-of-tarkov / E9_sniper (pmc)": {
+   "pve": "-",
+   "pvp-season": "-",
+   "regular": "-"
+  },
+  "streets-of-tarkov / Exit_E10_coop (shared)": {
+   "pve": "-",
+   "pvp-season": "-",
+   "regular": "-"
+  },
+  "streets-of-tarkov / scav_e2 (scav)": {
+   "pve": "-",
+   "pvp-season": "-",
+   "regular": "-"
+  },
+  "streets-of-tarkov / scav_e3 (scav)": {
+   "pve": "-",
+   "pvp-season": "-",
+   "regular": "-"
+  },
+  "streets-of-tarkov / scav_e4 (scav)": {
+   "pve": "-",
+   "pvp-season": "-",
+   "regular": "-"
+  },
+  "streets-of-tarkov / scav_e5 (scav)": {
+   "pve": "-",
+   "pvp-season": "-",
+   "regular": "-"
+  },
+  "streets-of-tarkov / scav_e6 (scav)": {
+   "pve": "-",
+   "pvp-season": "-",
+   "regular": "-"
+  },
+  "streets-of-tarkov / scav_e7 (scav)": {
+   "pve": "-",
+   "pvp-season": "-",
+   "regular": "-"
+  },
+  "streets-of-tarkov / scav_e8 (scav)": {
+   "pve": "-",
+   "pvp-season": "-",
+   "regular": "-"
+  },
+  "streets-of-tarkov / streets_secret_onyx (pmc)": {
+   "pve": "1 x 675aaae1dcf102478202c537",
+   "pvp-season": "1 x 675aaae1dcf102478202c537",
+   "regular": "1 x 675aaae1dcf102478202c537"
+  },
+  "the-lab / lab_Elevator_Cargo (shared)": {
+   "pve": "-",
+   "pvp-season": "-",
+   "regular": "-"
+  },
+  "the-lab / lab_Elevator_Main (shared)": {
+   "pve": "-",
+   "pvp-season": "-",
+   "regular": "-"
+  },
+  "the-lab / lab_Elevator_Med (shared)": {
+   "pve": "-",
+   "pvp-season": "-",
+   "regular": "-"
+  },
+  "the-lab / lab_Hangar_Gate (pmc)": {
+   "pve": "-",
+   "pvp-season": "-",
+   "regular": "-"
+  },
+  "the-lab / lab_Parking_Gate (pmc)": {
+   "pve": "-",
+   "pvp-season": "-",
+   "regular": "-"
+  },
+  "the-lab / lab_Under_Storage_Collector (pmc)": {
+   "pve": "-",
+   "pvp-season": "-",
+   "regular": "-"
+  },
+  "the-lab / lab_Vent (pmc)": {
+   "pve": "-",
+   "pvp-season": "-",
+   "regular": "-"
+  },
+  "the-labyrinth / labir_exit (pmc)": {
+   "pve": "-",
+   "pvp-season": "-",
+   "regular": "-"
+  },
+  "the-labyrinth / labyrinth_secret_tagilla_key (pmc)": {
+   "pve": "1 x 67e183377c6c2011970f3149",
+   "pvp-season": "1 x 67e183377c6c2011970f3149",
+   "regular": "1 x 67e183377c6c2011970f3149"
+  },
+  "woods / Dead Man's Place (scav)": {
+   "pve": "-",
+   "pvp-season": "-",
+   "regular": "-"
+  },
+  "woods / East Gate (scav)": {
+   "pve": "-",
+   "pvp-season": "-",
+   "regular": "-"
+  },
+  "woods / Factory Gate (shared)": {
+   "pve": "-",
+   "pvp-season": "-",
+   "regular": "-"
+  },
+  "woods / Mountain Stash (scav)": {
+   "pve": "-",
+   "pvp-season": "-",
+   "regular": "-"
+  },
+  "woods / Old Station (scav)": {
+   "pve": "-",
+   "pvp-season": "-",
+   "regular": "-"
+  },
+  "woods / Outskirts (pmc)": {
+   "pve": "-",
+   "pvp-season": "-",
+   "regular": "-"
+  },
+  "woods / Outskirts (scav)": {
+   "pve": "-",
+   "pvp-season": "-",
+   "regular": "-"
+  },
+  "woods / RUAF Gate (pmc)": {
+   "pve": "-",
+   "pvp-season": "-",
+   "regular": "-"
+  },
+  "woods / RUAF Roadblock (scav)": {
+   "pve": "-",
+   "pvp-season": "-",
+   "regular": "-"
+  },
+  "woods / Scav House (scav)": {
+   "pve": "-",
+   "pvp-season": "-",
+   "regular": "-"
+  },
+  "woods / South V-Ex (pmc)": {
+   "pve": "5000 x 5449016a4bdc2d6f028b456f",
+   "pvp-season": "-",
+   "regular": "20000 x 5449016a4bdc2d6f028b456f"
+  },
+  "woods / South V-Ex_UN (pmc)": {
+   "pve": "-",
+   "pvp-season": "150 x 569668774bdc2da2298b4568",
+   "regular": "-"
+  },
+  "woods / The Boat (scav)": {
+   "pve": "-",
+   "pvp-season": "-",
+   "regular": "-"
+  },
+  "woods / UN Roadblock (pmc)": {
+   "pve": "-",
+   "pvp-season": "-",
+   "regular": "-"
+  },
+  "woods / UN Roadblock (scav)": {
+   "pve": "-",
+   "pvp-season": "-",
+   "regular": "-"
+  },
+  "woods / West Border (scav)": {
+   "pve": "-",
+   "pvp-season": "-",
+   "regular": "-"
+  },
+  "woods / ZB-014 (pmc)": {
+   "pve": "-",
+   "pvp-season": "-",
+   "regular": "-"
+  },
+  "woods / ZB-016 (pmc)": {
+   "pve": "-",
+   "pvp-season": "-",
+   "regular": "-"
+  },
+  "woods / un-sec (pmc)": {
+   "pve": "-",
+   "pvp-season": "-",
+   "regular": "-"
+  },
+  "woods / un-sec_vent (shared)": {
+   "pve": "-",
+   "pvp-season": "-",
+   "regular": "-"
+  },
+  "woods / wood_sniper_exit (pmc)": {
+   "pve": "-",
+   "pvp-season": "-",
+   "regular": "-"
+  },
+  "woods / woods_secret_minefield (pmc)": {
+   "pve": "1 x 675aaa9a3107dac100063331",
+   "pvp-season": "1 x 675aaa9a3107dac100063331",
+   "regular": "1 x 675aaa9a3107dac100063331"
+  },
+  "woods / woods_swimmer_exit (pmc)": {
+   "pve": "-",
+   "pvp-season": "-",
+   "regular": "-"
+  }
+ },
+ "wiki": {
+  "Customs": {
+   "Administration Gate": "a27b1c7b6789",
+   "Boiler Room Basement (Co-op)": "58142cfef8e7",
+   "Crossroads": "12f763627124",
+   "Dorms V-Ex": "63e02694055d",
+   "Gate Near Medblock": "ee0c34ca4f84",
+   "Old Gas Station": "93aa7ada06a0",
+   "Railroad Passage (Flare)": "7afab60e5412",
+   "Railroad to Port": "af28e1ea01ab",
+   "Railroad to Reserve": "0be6339aa7e9",
+   "Railroad to Tarkov": "d7bbda0bad3c",
+   "Reserve Checkpoint": "035c2946bac1",
+   "Smugglers' Boat": "b954eb46c1a7",
+   "Smugglers' Bunker (ZB-1012)": "34d1195ef56c",
+   "Trailer Park": "a132067c77dd",
+   "UN Checkpoint": "161afff0c403",
+   "ZB-1011": "802d2f814d02",
+   "ZB-1013": "6ea4d288896f"
+  },
+  "Factory": {
+   "Camera Bunker Door": "23cf414e6edc",
+   "Cellars": "569c60ee551a",
+   "Courtyard Gate": "945a587e6451",
+   "Gate 0": "f66aeec085bf",
+   "Gate 3": "d4aab32a8872",
+   "Med Tent Gate": "986040f129aa",
+   "Office Window": "1fb634d090dc",
+   "Smugglers' Passage": "73657b2916de"
+  },
+  "Ground Zero": {
+   "Emercom Checkpoint": "04f9765f5df2",
+   "Mira Ave (Flare)": "f8d8e40e8d75",
+   "Nakatani Basement Stairs": "63f03b316225",
+   "Police Cordon V-Ex": "ebc3042ebdee",
+   "Scav Checkpoint (Co-op)": "fb0f028bdd3e",
+   "Tartowers Sales Office": "e175a8554ba6"
+  },
+  "Icebreaker": {
+   "Helicopter": "a1739f7758f7"
+  },
+  "Interchange": {
+   "Path to River (Flare)": "21cf2442238f",
+   "Power Station V-Ex": "7c6c898f7d19",
+   "Railway Exfil": "8ccb00fa39ed",
+   "Saferoom Exfil": "34b09ac4816d",
+   "Scav Camp (Co-Op)": "9a154ffe7d81",
+   "Smugglers' Tunnel": "d2fc02b3010c",
+   "UN Checkpoint": "92b16d0879e2"
+  },
+  "Lighthouse": {
+   "Armored Train": "e97f8e82b549",
+   "Hideout Under the Landing Stage": "d3f0eb60fdf2",
+   "Industrial Zone Gates": "160648d5d84c",
+   "Mountain Pass": "575a22052956",
+   "Passage by the Lake": "21f8588658f8",
+   "Path to Shoreline": "63043f758016",
+   "Road to Reserve V-Ex": "6aa603ee0f65",
+   "Scav Hideout at the Grotto": "d9b1132bae7e",
+   "Side Tunnel (Co-Op)": "4984deb5d81a",
+   "Southern Road": "1b62f633286a",
+   "Southern Road Landslide": "4bcc1cdd1380",
+   "UN Checkpoint North": "a4d5f4c84e0f"
+  },
+  "Reserve": {
+   "Armored Train": "04ade44d9217",
+   "Bunker Hermetic Door": "670078ed43a1",
+   "Checkpoint Fence": "6e2f2dcb21d9",
+   "Cliff Descent": "1dc927f6df76",
+   "D-2": "ffaf904af97d",
+   "Depot Hermetic Door": "d4d207b1f16e",
+   "Exit to Woods": "78f53c71c7b6",
+   "Heating Pipe": "05deb2a6d79c",
+   "Hole in the Wall by the Mountains": "c774a5209d4e",
+   "Scav Lands (Co-Op)": "2ce8da8466da",
+   "Sewer Manhole": "d0c4607c966f"
+  },
+  "Shoreline": {
+   "Admin Basement": "652d2bc21918",
+   "Climber's Trail": "56c692534a9a",
+   "East Wing Gym Entrance": "491d69ee2f68",
+   "Lighthouse": "712366cc9086",
+   "Mountain Bunker": "abc120329243",
+   "Path to Lighthouse": "123bcfdc4412",
+   "Pier Boat": "2e7f8f8d50a1",
+   "Railway Bridge": "3cc96fa1d614",
+   "Road to Customs": "b61f1e95fc78",
+   "Road to North V-Ex": "ac5c587391bc",
+   "Ruined Road": "8abcd118f283",
+   "Smugglers' Path (Co-op)": "6fbff8a734a9",
+   "Tunnel": "d9c778f97fbe",
+   "UN Checkpoint": "4b52824c2766"
+  },
+  "Streets of Tarkov": {
+   "Cardinal Parking": "eae87c0cbbc7",
+   "Collapsed Crane": "dfa2f4784cfa",
+   "Courtyard": "17539bb717ee",
+   "Crash Site": "c6d1a7db335b",
+   "Damaged House": "c21628bba21f",
+   "Entrance to Catacombs": "b37e0a97592c",
+   "Klimov Shopping Mall Exfil": "9c038b9d54c0",
+   "Klimov Street (Flare)": "14a4893cb8ea",
+   "Near Kamchatskaya Arch": "b30fba47dfbc",
+   "Pinewood Basement (Co-Op)": "8412617b5d80",
+   "Primorsky Ave Taxi V-Ex": "aab88b30fa6b",
+   "Sewer Manhole": "a6cfafa46910",
+   "Sewer River": "60b7d677c522",
+   "Smugglers' Basement": "67be1a5c032a",
+   "Stylobate Building Elevator": "58302798c82b",
+   "UN Expo Checkpoint": "d9614eea2641",
+   "Ventilation Shaft": "6917947ea2eb"
+  },
+  "The Lab": {
+   "Cargo Elevator": "13ce1282d4dd",
+   "Hangar Gate": "fa8a42d40e46",
+   "Main Elevator": "d26e308e9a73",
+   "Medical Block Elevator": "090ce5ea1a13",
+   "Parking Gate": "8f8884a6f57e",
+   "Sewage Conduit": "abb59819a378",
+   "Ventilation Shaft": "fa30fa3e73b0"
+  },
+  "The Labyrinth": {
+   "Ariadne's Path": "fea7bb6b17a1",
+   "The Way Up": "801c98d1a490"
+  },
+  "Woods": {
+   "Boat": "183438ea4042",
+   "Bridge V-Ex": "e8d703782437",
+   "Dead Man's Place": "c107369d2a85",
+   "Eastern Rocks": "4f183c3e3483",
+   "Friendship Bridge (Co-Op)": "f54ba4594d3f",
+   "Mountain Stash": "ad78a273708e",
+   "Old Railway Depot": "5d3b4e917f5d",
+   "Outskirts": "c6010513ffb5",
+   "Power Line Passage (Flare)": "592260997e16",
+   "RUAF Gate": "a19b9cf2711e",
+   "RUAF Roadblock": "d1b087f2da8c",
+   "Railway Bridge to Tarkov": "865f6b6a7966",
+   "Scav Bunker": "8493a70d7624",
+   "Scav House": "d10823550372",
+   "UN Roadblock North": "cee5494bad2c",
+   "UN Roadblock South": "37a42ae7e563",
+   "ZB-014": "10e0982ebaa1",
+   "ZB-016": "93f23c77fdca"
+  }
+ }
+}

@@ -11,6 +11,7 @@
 
 use serde::Serialize;
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 use ts_core::Locale;
 
 /// Unity display mode (`UnityEngine.FullScreenMode`).
@@ -79,6 +80,32 @@ pub fn read_from(dir: &Path) -> GameSettingsInfo {
     info
 }
 
+/// Follows the language of the game: it can be changed without restarting it,
+/// and the game writes its settings at once.
+#[derive(Debug, Default)]
+pub struct LanguageWatcher {
+    read_at: Option<SystemTime>,
+}
+
+impl LanguageWatcher {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Language in the settings of the game, when the file changed since the
+    /// last call. A file caught while it is written is read again next time.
+    pub fn poll(&mut self, dir: &Path) -> Option<Locale> {
+        let modified = std::fs::metadata(dir.join("Game.ini")).and_then(|m| m.modified()).ok()?;
+        if self.read_at == Some(modified) {
+            return None;
+        }
+        let mut info = GameSettingsInfo::default();
+        parse_game(&read_json(&dir.join("Game.ini"))?, &mut info);
+        self.read_at = Some(modified);
+        info.language
+    }
+}
+
 fn read_json(path: &Path) -> Option<serde_json::Value> {
     let text = std::fs::read_to_string(path).ok()?;
     let text = text.trim_start_matches('\u{feff}');
@@ -130,6 +157,30 @@ mod tests {
         assert_eq!(info.fullscreen_mode, Some(FullScreenMode::Borderless));
         assert_eq!(info.resolution, Some((3440, 1440)));
         assert_eq!(info.display_index, Some(0));
+    }
+
+    #[test]
+    fn a_language_changed_in_game_is_seen() {
+        let dir = std::env::temp_dir().join(format!("ts-game-language-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let start = SystemTime::now();
+        // Dated by hand: two writes can share the same instant.
+        let write = |text: &str, second: u64| {
+            let path = dir.join("Game.ini");
+            std::fs::write(&path, text).unwrap();
+            let file = std::fs::File::options().write(true).open(&path).unwrap();
+            file.set_modified(start + std::time::Duration::from_secs(second)).unwrap();
+        };
+        let mut watcher = LanguageWatcher::new();
+        write(r#"{"Language":"en"}"#, 1);
+        assert_eq!(watcher.poll(&dir), Some(Locale::En));
+        assert_eq!(watcher.poll(&dir), None, "nothing new");
+        write(r#"{"Langu"#, 2);
+        assert_eq!(watcher.poll(&dir), None, "being written");
+        write(r#"{"Language":"fr"}"#, 2);
+        assert_eq!(watcher.poll(&dir), Some(Locale::Fr));
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(watcher.poll(&dir), None);
     }
 
     #[test]

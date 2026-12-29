@@ -103,6 +103,7 @@ labels!(
     menu_refresh,
     menu_settings,
     menu_ammo,
+    menu_map,
     menu_logs,
     menu_quit,
     menu_auto,

@@ -44,24 +44,34 @@ pub fn find_item_cell(frame: &Frame, cursor: Point, scale: f32, theme: &UiTheme)
     let (w, h) = (frame.width as i32, frame.height as i32);
     let half = (9.0 * scale).round() as i32;
 
-    // Vertical borders near the cursor row.
-    let col = |x: i32| fraction(local.y - half..local.y + half, |y| border(frame, theme, x, y)) >= 0.9;
-    let lefts = candidates((local.x - reach).max(0)..=local.x, true, col);
-    let rights = candidates(local.x..=(local.x + reach).min(w - 1), false, col);
-    let (left, right, cols) = best_pair(&lefts, &rights, pitch)?;
+    // Vertical borders near the cursor row. Close to the top or the bottom of
+    // the item, rows around the cursor belong to a neighbor that may have no
+    // border there: the rows on one side only are tried too. What a neighbor
+    // suggests does not pass the last check, and the item is the smallest frame.
+    let within = |rows: std::ops::Range<i32>| -> Option<(i32, i32, i32, i32, u32, u32)> {
+        let col = |x: i32| fraction(rows.clone(), |y| border(frame, theme, x, y)) >= 0.9;
+        let lefts = candidates((local.x - reach).max(0)..=local.x, true, col);
+        let rights = candidates(local.x..=(local.x + reach).min(w - 1), false, col);
+        let (left, right, cols) = best_pair(&lefts, &rights, pitch)?;
 
-    // Horizontal borders across the whole width found.
-    let row = |y: i32| fraction(left + 2..right - 1, |x| border(frame, theme, x, y)) >= 0.85;
-    let tops = candidates((local.y - reach).max(0)..=local.y, true, row);
-    let bottoms = candidates(local.y..=(local.y + reach).min(h - 1), false, row);
-    let (top, bottom, rows) = best_pair(&tops, &bottoms, pitch)?;
+        // Horizontal borders across the whole width found.
+        let row = |y: i32| fraction(left + 2..right - 1, |x| border(frame, theme, x, y)) >= 0.85;
+        let tops = candidates((local.y - reach).max(0)..=local.y, true, row);
+        let bottoms = candidates(local.y..=(local.y + reach).min(h - 1), false, row);
+        let (top, bottom, rows) = best_pair(&tops, &bottoms, pitch)?;
 
-    // The vertical borders must span the whole height (a tooltip may hide
-    // part of them).
-    let full = |x: i32| fraction(top + 1..bottom, |y| border(frame, theme, x, y));
-    if full(left) < 0.5 || full(right) < 0.5 {
-        return None;
-    }
+        // The vertical borders must span the whole height (a tooltip may hide
+        // part of them).
+        let full = |x: i32| fraction(top + 1..bottom, |y| border(frame, theme, x, y));
+        (full(left) >= 0.5 && full(right) >= 0.5).then_some((left, top, right, bottom, cols, rows))
+    };
+    // A few pixels off the cursor, not to start on the border itself.
+    let gap = (2.0 * scale).round() as i32;
+    let (left, top, right, bottom, cols, rows) =
+        [local.y - half..local.y + half, local.y + gap..local.y + gap + 2 * half, local.y - gap - 2 * half..local.y - gap]
+            .into_iter()
+            .filter_map(within)
+            .min_by_key(|(left, top, right, bottom, ..)| (right - left) * (bottom - top))?;
 
     let rect = Rect::new(left + 1 + frame.origin.x, top + 1 + frame.origin.y, right + frame.origin.x, bottom + frame.origin.y);
     let name = name_text(frame, Rect::new(left + 1, top + 1, right, bottom), scale)
@@ -273,6 +283,26 @@ mod tests {
         assert_eq!(c.rect, Rect::new(500 + pitch + 1, 300 + pitch + 1, 500 + 3 * pitch, 300 + 2 * pitch));
         let name = c.name.unwrap();
         assert!(name.right >= 500 + 3 * pitch - 4 && name.left <= 500 + 3 * pitch - 12, "{name:?}");
+    }
+
+    #[test]
+    fn the_item_is_found_wherever_the_cursor_is_in_it() {
+        let pitch = 84;
+        let f = grid(pitch, 5, 4);
+        // Above and below the 2×1 item, a cell has a border that stops at its
+        // edge: rows of the item are no help to find it.
+        for row in [0, 2] {
+            for y in 1..pitch {
+                let cursor = Point::new(500 + pitch + 40, 300 + row * pitch + y);
+                let c = find_item_cell(&f, cursor, 4.0 / 3.0, &UiTheme::default()).unwrap_or_else(|| panic!("row {row}, {y}"));
+                assert_eq!((c.cells, c.rect.top), ((1, 1), 300 + row * pitch + 1), "row {row}, {y}");
+            }
+        }
+        for y in 1..pitch {
+            let cursor = Point::new(500 + pitch + 40, 300 + pitch + y);
+            let c = find_item_cell(&f, cursor, 4.0 / 3.0, &UiTheme::default()).unwrap();
+            assert_eq!(c.cells, (2, 1), "{y}");
+        }
     }
 
     #[test]

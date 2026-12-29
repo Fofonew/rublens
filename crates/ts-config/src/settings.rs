@@ -27,6 +27,7 @@ pub struct Settings {
     pub scan: ScanSettings,
     pub overlay: OverlaySettings,
     pub ammo: AmmoSettings,
+    pub map: MapSettings,
     pub stash: StashSettings,
     pub price_copy: PriceCopySettings,
     pub wiki: WikiSettings,
@@ -47,6 +48,7 @@ impl Default for Settings {
             scan: ScanSettings::default(),
             overlay: OverlaySettings::default(),
             ammo: AmmoSettings::default(),
+            map: MapSettings::default(),
             stash: StashSettings::default(),
             price_copy: PriceCopySettings::default(),
             wiki: WikiSettings::default(),
@@ -106,6 +108,8 @@ pub struct GeneralSettings {
     /// (from its logs). A manual switch holds until the game reports a mode
     /// again.
     pub follow_game_mode: bool,
+    /// Folder of the game, or its `Logs` folder. Empty: found automatically.
+    pub game_dir: String,
 }
 
 impl Default for GeneralSettings {
@@ -115,6 +119,7 @@ impl Default for GeneralSettings {
             ui_language: LanguageSetting::Auto,
             game_mode: GameMode::Regular,
             follow_game_mode: true,
+            game_dir: String::new(),
         }
     }
 }
@@ -129,7 +134,12 @@ pub struct DataSettings {
     pub request_timeout_secs: u64,
     /// Root of the reference item icons (`{icons_url}/{id}-grid-image.jpg`).
     pub icons_url: String,
+    /// Conditions of the raid extracts.
+    pub extracts_url: String,
 }
+
+/// Default address of the conditions of the raid extracts.
+pub const DEFAULT_EXTRACTS_URL: &str = "https://raw.githubusercontent.com/Fofonew/rublens/main/crates/ts-map/data/extracts.json";
 
 /// Default root of the reference item icons.
 pub const DEFAULT_ICONS_URL: &str = "https://assets.tarkov.dev";
@@ -141,6 +151,7 @@ impl Default for DataSettings {
             refresh_interval_secs: 300,
             request_timeout_secs: 30,
             icons_url: DEFAULT_ICONS_URL.into(),
+            extracts_url: DEFAULT_EXTRACTS_URL.into(),
         }
     }
 }
@@ -301,6 +312,24 @@ impl ModeProgress {
     }
 }
 
+/// A shortcut turned off is written as an empty text: left out of the file, it
+/// would come back to its default value.
+mod optional_hotkey {
+    use super::{Deserialize, Deserializer, Hotkey, Serializer};
+
+    pub fn serialize<S: Serializer>(hotkey: &Option<Hotkey>, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(&hotkey.map(|h| h.to_string()).unwrap_or_default())
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Hotkey>, D::Error> {
+        let text = String::deserialize(d)?;
+        if text.trim().is_empty() {
+            return Ok(None);
+        }
+        text.parse().map(Some).map_err(serde::de::Error::custom)
+    }
+}
+
 /// Text that must not end up in the logs.
 #[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
@@ -345,6 +374,7 @@ pub const MAX_AMMO_CALIBERS: usize = 3;
 #[serde(default)]
 pub struct AmmoSettings {
     /// Opens and closes the chart.
+    #[serde(with = "optional_hotkey")]
     pub toggle: Option<Hotkey>,
     /// Height of the window, as a share of the game screen (0.4 to 1).
     pub size: f32,
@@ -359,11 +389,90 @@ impl Default for AmmoSettings {
     }
 }
 
+/// Default relay of the squads (ntfy).
+pub const DEFAULT_RELAY_URL: &str = "https://ntfy.sh";
+/// Layers shown until the player chooses.
+const DEFAULT_LAYERS: [&str; 4] = ["extract_pmc", "extract_scav", "transit", "quest"];
+
+/// Raid map: position from the screenshots, layers, squad.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MapSettings {
+    /// Shows and hides the map.
+    #[serde(with = "optional_hotkey")]
+    pub toggle: Option<Hotkey>,
+    /// Open the map when a raid loads, close it when the raid ends.
+    pub auto_open: bool,
+    /// Center the map on the player at each screenshot.
+    pub follow: bool,
+    /// Place names written on the map.
+    pub place_names: bool,
+    /// Line between the screenshots of the raid.
+    pub path: bool,
+    /// Size of the markers and of their names (0.6 to 2).
+    pub marker_size: f32,
+    /// Layers shown (`extract_pmc`, `boss`...).
+    pub layers: Vec<String>,
+    /// Where the window was left. `None`: another screen than the game, if
+    /// there is one, else a corner of the game.
+    pub window: Option<WindowPlace>,
+    /// Folder of the game screenshots. Empty: found automatically.
+    pub screenshots_dir: String,
+    pub squad: SquadSettings,
+}
+
+impl Default for MapSettings {
+    fn default() -> Self {
+        MapSettings {
+            toggle: Some(Hotkey::must("F8")),
+            auto_open: true,
+            follow: true,
+            place_names: true,
+            path: true,
+            marker_size: 1.0,
+            layers: DEFAULT_LAYERS.map(str::to_owned).to_vec(),
+            window: None,
+            screenshots_dir: String::new(),
+            squad: SquadSettings::default(),
+        }
+    }
+}
+
+/// Place of a window, in physical pixels of the whole desktop.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WindowPlace {
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// Players who see each other on the map.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SquadSettings {
+    /// Name the mates see.
+    pub name: String,
+    /// Invite code of the current squad; empty when alone.
+    pub code: Secret,
+    /// Random identifier of this player in the squad.
+    pub member: String,
+    /// ntfy server the encrypted messages go through (HTTPS).
+    pub relay_url: String,
+}
+
+impl Default for SquadSettings {
+    fn default() -> Self {
+        SquadSettings { name: String::new(), code: Secret::default(), member: String::new(), relay_url: DEFAULT_RELAY_URL.into() }
+    }
+}
+
 /// Prices on every item on screen: where to sell it, and for how much.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct StashSettings {
     /// Shows and hides the prices.
+    #[serde(with = "optional_hotkey")]
     pub toggle: Option<Hotkey>,
     /// Size of the labels (0.7 to 1.6; 1 fits a one-slot item).
     pub size: f32,
@@ -382,6 +491,7 @@ impl Default for StashSettings {
 #[serde(default)]
 pub struct PriceCopySettings {
     /// The game keeps receiving this combination.
+    #[serde(with = "optional_hotkey")]
     pub hotkey: Option<Hotkey>,
     /// The copied price is the first multiple of this below the price read
     /// (0: the price read).
@@ -428,12 +538,23 @@ impl Default for NeedSettings {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct WikiSettings {
+    #[serde(with = "optional_hotkey")]
     pub hotkey: Option<Hotkey>,
+    /// Language of the pages of the quests. `auto`: the one of the interface;
+    /// English when a page is not translated.
+    pub quest_language: LanguageSetting,
+}
+
+impl WikiSettings {
+    /// Language of the quest pages, `interface` being the one of Rublens.
+    pub fn quest_locale(&self, interface: Locale) -> Locale {
+        self.quest_language.resolve(Some(interface))
+    }
 }
 
 impl Default for WikiSettings {
     fn default() -> Self {
-        WikiSettings { hotkey: Some(Hotkey::must("F7")) }
+        WikiSettings { hotkey: Some(Hotkey::must("F7")), quest_language: LanguageSetting::Auto }
     }
 }
 
@@ -459,6 +580,7 @@ pub struct ScanSettings {
     /// Icon under the cursor + key: visual recognition.
     pub icon: ScanBinding,
     /// Next game mode: PvP, PvE, seasonal PvP.
+    #[serde(with = "optional_hotkey")]
     pub toggle_game_mode: Option<Hotkey>,
     /// Registers the hotkeys only while the game is in the foreground:
     /// F4 and co. stay usable in other applications.
@@ -512,6 +634,7 @@ impl Default for ScanSettings {
 pub struct AutoScanSettings {
     pub enabled: bool,
     /// Turns the automatic scan on or off.
+    #[serde(with = "optional_hotkey")]
     pub toggle: Option<Hotkey>,
     /// Cursor rest time before the first read (ms).
     pub rest_ms: u64,
@@ -904,6 +1027,11 @@ impl Settings {
 
         clamp_u64(&mut self.data.refresh_interval_secs, 60, 86_400, "data.refresh_interval_secs", &mut warnings);
         clamp_u64(&mut self.data.request_timeout_secs, 5, 300, "data.request_timeout_secs", &mut warnings);
+        self.data.extracts_url = self.data.extracts_url.trim().to_owned();
+        if !self.data.extracts_url.starts_with("https://") {
+            warnings.push(format!("data.extracts_url \"{}\" must use https, default used", self.data.extracts_url));
+            self.data.extracts_url = DEFAULT_EXTRACTS_URL.into();
+        }
         let icons = self.data.icons_url.trim().trim_end_matches('/').to_owned();
         if !icons.starts_with("https://") {
             warnings.push(format!("data.icons_url \"{}\" must use https, default used", self.data.icons_url));
@@ -995,6 +1123,27 @@ impl Settings {
             self.ammo.calibers = calibers;
         }
 
+        let map = &mut self.map;
+        clamp_f32(&mut map.marker_size, 0.6, 2.0, "map.marker_size", &mut warnings);
+        let mut layers: Vec<String> = Vec::new();
+        for l in map.layers.iter().map(|l| l.trim()) {
+            if !l.is_empty() && !layers.iter().any(|k| k == l) {
+                layers.push(l.to_owned());
+            }
+        }
+        map.layers = layers;
+        if let Some(w) = &mut map.window {
+            (w.width, w.height) = (w.width.clamp(200, 16_000), w.height.clamp(200, 16_000));
+        }
+        map.squad.code.0 = map.squad.code.0.trim().to_owned();
+        let url = map.squad.relay_url.trim().trim_end_matches('/').to_owned();
+        if !url.starts_with("https://") {
+            warnings.push(format!("map.squad.relay_url \"{}\" must use https, default used", map.squad.relay_url));
+            map.squad.relay_url = DEFAULT_RELAY_URL.into();
+        } else {
+            map.squad.relay_url = url;
+        }
+
         clamp_f32(&mut self.stash.size, 0.7, 1.6, "stash.size", &mut warnings);
         clamp_u64(&mut self.stash.refresh_ms, 100, 5000, "stash.refresh_ms", &mut warnings);
         clamp_u64(&mut self.price_copy.step, 0, 100_000, "price_copy.step", &mut warnings);
@@ -1045,6 +1194,7 @@ impl Settings {
             ("scan.toggle_game_mode", self.scan.toggle_game_mode),
             ("scan.auto.toggle", self.scan.auto.toggle),
             ("ammo.toggle", self.ammo.toggle),
+            ("map.toggle", self.map.toggle),
             ("stash.toggle", self.stash.toggle),
             ("price_copy.hotkey", self.price_copy.hotkey),
             ("wiki.hotkey", self.wiki.hotkey),
@@ -1235,8 +1385,37 @@ mod tests {
     fn wiki_shortcut() {
         let mut s: Settings = toml::from_str("").unwrap();
         assert_eq!(s.wiki.hotkey.unwrap().to_string(), "F7");
+        assert_eq!(s.wiki.quest_locale(Locale::Fr), Locale::Fr, "the language of the interface");
+        s.wiki.quest_language = LanguageSetting::Fixed(Locale::En);
+        assert_eq!(s.wiki.quest_locale(Locale::Fr), Locale::En);
         s.wiki.hotkey = s.stash.toggle;
         assert_eq!(s.duplicate_hotkeys()[0].1, "wiki.hotkey");
+    }
+
+    #[test]
+    fn a_shortcut_turned_off_stays_off() {
+        let mut s = Settings::default();
+        (s.map.toggle, s.ammo.toggle, s.scan.toggle_game_mode) = (None, None, None);
+        let text = toml::to_string(&s).unwrap();
+        assert_eq!(toml::from_str::<Settings>(&text).unwrap(), s);
+    }
+
+    #[test]
+    fn map_settings_are_checked() {
+        let mut s: Settings = toml::from_str(
+            "[map]\nmarker_size = 9.0\nlayers = [\"boss\", \" boss \", \"\"]\nwindow = { x = -5, y = 3, width = 1, height = 700 }\n\
+             [map.squad]\ncode = \" AAAA \"\nrelay_url = \"http://relay\"\n",
+        )
+        .unwrap();
+        assert_eq!(s.map.toggle.unwrap().to_string(), "F8");
+        assert!(s.validate().iter().any(|w| w.contains("relay_url")));
+        assert_eq!((s.map.marker_size, s.map.layers.as_slice()), (2.0, &["boss".to_owned()][..]));
+        assert_eq!(s.map.window, Some(WindowPlace { x: -5, y: 3, width: 200, height: 700 }));
+        assert_eq!((s.map.squad.code.0.as_str(), s.map.squad.relay_url.as_str()), ("AAAA", DEFAULT_RELAY_URL));
+        assert!(!format!("{s:?}").contains("AAAA"), "the code stays out of the logs");
+        // The defaults, an unset window included, survive the file.
+        let text = toml::to_string(&Settings::default()).unwrap();
+        assert_eq!(toml::from_str::<Settings>(&text).unwrap(), Settings::default());
     }
 
     #[test]
@@ -1454,8 +1633,10 @@ mod tests {
         s.scan.auto.icon_name = false;
         s.scan.auto.tooltip = false;
         s.data.icons_url = "http://example.com".into();
+        s.data.extracts_url = "file:///x".into();
         let warnings = s.validate();
-        assert_eq!(warnings.len(), 2, "{warnings:?}");
+        assert_eq!(s.data.extracts_url, DEFAULT_EXTRACTS_URL);
+        assert_eq!(warnings.len(), 3, "{warnings:?}");
         assert!(s.scan.auto.tooltip);
         assert_eq!(s.data.icons_url, DEFAULT_ICONS_URL);
     }

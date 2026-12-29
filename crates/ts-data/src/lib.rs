@@ -18,9 +18,11 @@
 //! - [`cache`] / [`snapshot`]: local storage, same format;
 //! - [`loader`]: builds a [`ts_core::Catalog`] from the resources;
 //! - [`service`]: refresh thread and shared [`CatalogStore`];
-//! - [`tracker`]: progress of the player, from TarkovTracker.
+//! - [`tracker`]: progress of the player, from TarkovTracker;
+//! - [`files`]: map images and data, fetched when a map opens.
 
 pub mod cache;
+pub mod files;
 pub mod icons;
 pub mod loader;
 mod raw;
@@ -29,8 +31,10 @@ pub mod service;
 pub mod snapshot;
 pub mod source;
 pub mod tracker;
+pub mod wiki;
 
 pub use cache::DiskCache;
+pub use files::FileCache;
 pub use icons::{IconConfig, IconLookup, IconStore};
 pub use loader::{Loader, RefreshReport, ResourceOutcome};
 pub use resource::ResourceKey;

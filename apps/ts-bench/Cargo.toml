@@ -11,6 +11,7 @@ ts-core.workspace = true
 ts-config.workspace = true
 ts-platform.workspace = true
 ts-data.workspace = true
+ts-map.workspace = true
 ts-capture.workspace = true
 ts-vision.workspace = true
 ts-ocr.workspace = true

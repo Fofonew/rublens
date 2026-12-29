@@ -7,6 +7,9 @@
 //! - [`game`]: game window and the scale of its interface;
 //! - [`game_settings`]: language, resolution and display mode read from the
 //!   game's settings files;
+//! - [`game_logs`]: mode and raid, from the game's logs;
+//! - [`screenshots`]: position of the player, from the names of their
+//!   screenshots;
 //! - [`clipboard`]: text put on the clipboard;
 //! - [`system`]: system language, cursor position, beep.
 
@@ -18,6 +21,7 @@ pub mod game_logs;
 pub mod game_settings;
 pub mod geometry;
 pub mod image;
+pub mod screenshots;
 pub mod system;
 
 pub use display::MonitorInfo;

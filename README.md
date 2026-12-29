@@ -93,7 +93,7 @@ Money, optional objectives and objectives that accept many different items are l
 Point at an item and press F7: its page on the [Escape from Tarkov Wiki](https://escapefromtarkov.fandom.com) opens in your browser. For a key, the page tells which door it opens and where. It works in the stash, in a container, on a tooltip and on an inspect window.
 
 - An item without a known page opens a search for its name.
-- On a quest, F7 opens the page of the quest. It works in the Tasks tab of your character and in the Tasks tab of a trader, on the list and on the open quest. A quest missing from the data opens a search for its name.
+- On a quest, F7 opens the page of the quest, in the language of Rublens when the wiki has it, else in English. The language can be changed in the Shortcuts tab. It works in the Tasks tab of your character and in the Tasks tab of a trader, on the list and on the open quest. A quest missing from the data opens a search for its name.
 - When several items share a name, Rublens asks you to wait for the tooltip rather than open the wrong page.
 
 ### Rounds worth keeping
@@ -132,6 +132,24 @@ F5 opens the ammo chart over the game: damage and penetration of every round, li
 
 Unlike the cards, this window takes the mouse and the keyboard while you use it. It can be moved by its title bar, and its size is in the settings.
 
+### Raid map
+
+A map opens when a raid loads, and closes when you are back in the menu. If you opened it yourself with F8, it stays open. It opens on another screen than the game if you have one, else in a corner of the game. Move it by its bar and resize it by its edges: the place is remembered.
+
+- Press the screenshot key of the game: the map shows where you are, which way you look, and on which floor. The game writes this in the name of the screenshot. Rublens reads the name, not the image.
+- **Layers** turns on extracts, transits, your quests, spawns, bosses, locked doors, switches, hazards, stationary weapons, BTR stops and containers. The quests need a TarkovTracker token.
+- The wheel zooms, dragging moves the map, a double click shows it whole. Point at a marker for its details.
+- Extracts say what they ask for: a key, an item, a price, a green flare, no backpack… and how often they are open. These conditions are updated once a day, without a new version. In the seasonal mode, prices are those of the season; its other restrictions are not all known, and the map says so.
+- Your screenshots of the raid are joined by a dotted line: your path. **Layers** turns it off.
+- The Quests panel lists your open quests on this map. Click one to see where to go; the others step back. A click on any marker keeps its card open.
+- F8 hides and shows the map. The game keeps the focus: the map only takes the keyboard while you type a name or a code.
+
+**Squad.** Create a squad on the map and send the invite code to your mates. From then on, each screenshot shows your position on their maps, and theirs on yours, with its age. A mate in another raid is listed, not drawn. A right click on the map shows a place to the squad, with your color; a right click on it takes it back. Each player shows one place at a time. It stays at the edge of the map when it is out of sight, and goes at the end of the raid. You stay in the squad from one raid to the next, until you leave it. While the map is closed, nothing is sent.
+
+Positions are encrypted on your computer with the invite code, then go through [ntfy.sh](https://ntfy.sh), a public relay. The relay sees neither the code, the names nor the positions. It sees your IP address, like any site, and accepts 250 messages a day per address. Your squad can use its own ntfy server: the address is in the settings.
+
+The map images come from [tarkov.dev](https://tarkov.dev) and are downloaded the first time.
+
 ### Card or fixed panel
 
 <p align="center"><img src="docs/img/settings-card.png" alt="Card tab of the settings, fixed panel mode" width="820"></p>
@@ -157,10 +175,11 @@ Every change applies at once, without a restart. The preview shows the card at i
 | Card | card or panel, position, when the card goes, size, opacity, font, messages, screenshots |
 | Content | rows of the card, flea or trader advice, items to keep, price labels |
 | Ammo | rounds to keep, texts of the bands, size of the chart |
+| Raid map | opening, place names, size of the markers, screenshots folder, relay of the squad |
 | Shortcuts | every key and mouse shortcut, step of the copied price |
-| General | languages, price refresh, updates, files, reset |
+| General | languages, price refresh, updates, folder of the game, files, reset |
 
-The game language, the resolution and the interface scale are detected automatically. The interface is available in English and French. A new language is one file in [apps/rublens/locales](apps/rublens/locales).
+The game language, the resolution, the interface scale and the folders of the game are detected automatically. If the game is not found, for example after a copy by hand, give its folder in the General tab. The interface is available in English and French. A new language is one file in [apps/rublens/locales](apps/rublens/locales).
 
 ## Installation
 
@@ -188,11 +207,12 @@ Requirements: Windows 10 (version 2004 or later) or Windows 11, 64-bit. Text rec
 | Switch PvP / PvE / PvP Seasonal | Ctrl+Alt+P |
 | Open or close the ammo chart | F5 |
 | Show or hide the prices on the items | F6 |
+| Show or hide the raid map | F8 |
 | Copy a price just below the pointed one | Ctrl+C |
 | Open the wiki page of the item or the quest | F7 |
 | Open the settings | double-click on the ₽ icon, or start Rublens again |
 
-Shortcuts only work while the game is in the foreground. A right click on the ₽ icon gives the mode, the automatic scan, the panel, the ammo chart, the settings, the price refresh and the logs.
+Shortcuts only work while the game is in the foreground. A right click on the ₽ icon gives the mode, the automatic scan, the panel, the ammo chart, the raid map, the settings, the price refresh and the logs.
 
 ## Troubleshooting
 
@@ -212,9 +232,9 @@ To install updates only with a click, clear "Download, then install at the next 
 ## Data and privacy
 
 - Prices and reference icons come from [tarkov.dev](https://tarkov.dev). They are cached and stay available offline.
-- No account is needed. No personal data is sent.
+- No account is needed. No personal data is sent, unless you join a squad: your name and your positions then go to your mates, encrypted, through the relay.
 - If you enter a TarkovTracker token, it is sent to TarkovTracker, and nowhere else, to read your progress.
-- The app only reads the image of the game window, at the time of a scan, and the game's log files to know the mode. It does not read the game's memory, injects nothing and never simulates a key.
+- The app only reads the image of the game window, at the time of a scan, the game's log files to know the mode and the raid, and the names of its screenshots to place you on the map. It does not read the game's memory, injects nothing and never simulates a key.
 - Screen captures are not saved. The card is left out of screen captures, so that a read never sees it over the game's text. Untick "Hide the card from captures" to see it in your screenshots and streams.
 
 ## Resources
@@ -225,7 +245,7 @@ To install updates only with a click, clear "Download, then install at the next 
 | Memory in game | about 45 MB of private memory |
 | Reading an item | about 20 ms, capture included |
 
-The overlay is drawn natively (Direct2D), without an embedded browser. The settings window and the ammo chart each run in a separate process, closed with them.
+The overlay is drawn natively (Direct2D), without an embedded browser. The settings window, the ammo chart and the raid map each run in a separate process, closed with them. The map takes about 100 MB while it is open, and nothing out of a raid.
 
 ## Files
 
@@ -237,6 +257,7 @@ The overlay is drawn natively (Direct2D), without an embedded browser. The setti
 rublens --check      # diagnostics without any window: game, language, data, shortcuts
 rublens --settings   # settings window
 rublens --ammo       # ammo chart
+rublens --map        # raid map
 rublens --console    # log in the console too
 rublens --quit       # closes the running application
 ```
@@ -245,6 +266,10 @@ rublens --quit       # closes the running application
 
 The code is in Rust. Building, measuring tools, CI and releases are described in [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md). The technology study and the roadmap are in [PLAN.md](PLAN.md).
 
-Inspired by [RatScanner](https://github.com/RatScanner/RatScanner). Price data: [tarkov.dev](https://tarkov.dev). [MIT](LICENSE) license.
+Inspired by [RatScanner](https://github.com/RatScanner/RatScanner). Price and map data: [tarkov.dev](https://tarkov.dev). The raid map takes after [TarkovMonitor](https://github.com/the-hideout/TarkovMonitor) and Stashlight. [MIT](LICENSE) license.
+
+The conditions of the extracts were checked against the [Escape from Tarkov wiki](https://escapefromtarkov.fandom.com/wiki/Map_of_Tarkov). The chances to find them open come from tarkov-data-overlay by [TarkovTracker.org](https://tarkovtracker.org), under [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/): they cannot be used commercially.
+
+The map images are not part of this repository. They are drawn by Shebuka and the tarkov.dev contributors, under [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/) with additional terms ([tarkov-dev-svg-maps](https://github.com/the-hideout/tarkov-dev-svg-maps)).
 
 Rublens is an independent tool, not affiliated with Battlestate Games.
