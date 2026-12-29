@@ -172,12 +172,14 @@ mod tests {
             .update(|s| {
                 s.general.game_mode = GameMode::Pve;
                 s.general.game_language = crate::LanguageSetting::Fixed(Locale::De);
+                s.map.quests.entry("pvp-season".into()).or_default().insert("5936d90786f7742b1420ba5b".into(), false);
             })
             .unwrap();
         let notified = rx.try_recv().unwrap();
         assert_eq!(notified.general.game_mode, GameMode::Pve);
         let (reopened, _) = ConfigStore::open(&path).unwrap();
         assert_eq!(reopened.get().general.game_language, crate::LanguageSetting::Fixed(Locale::De));
+        assert!(!reopened.get().map.quests["pvp-season"]["5936d90786f7742b1420ba5b"]);
     }
 
     #[test]

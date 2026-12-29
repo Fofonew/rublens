@@ -18,7 +18,7 @@ use std::process::Child;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 use ts_capture::{GdiCapturer, ScreenCapturer};
-use ts_config::{AppPaths, ConfigStore, DisplayMode, Hotkey, Settings};
+use ts_config::{AppPaths, ConfigStore, DisplayMode, Hotkey, LanguageSetting, Settings};
 use ts_core::amount::undercut;
 use ts_core::pricing::summarize;
 use ts_core::{AmmoAdvice, AmmoVerdict, Buyer, Catalog, GameMode, Item, Locale, Progress};
@@ -116,6 +116,7 @@ struct App {
     /// Raid map opened by the application.
     map: Option<Child>,
     map_auto: map::AutoOpen,
+    map_purge: map::Purge,
     /// Asked to close, not gone yet.
     map_closing: bool,
     game: Option<GameWindow>,
@@ -306,6 +307,7 @@ pub fn run(paths: AppPaths, just_updated: bool) -> Result<()> {
         ammo: None,
         map: None,
         map_auto: map::AutoOpen::default(),
+        map_purge: map::Purge::default(),
         map_closing: false,
         config_mtime: mtime(&paths.config_file),
         paths,
@@ -1564,6 +1566,8 @@ impl App {
 
     /// Opens the map when a raid loads, closes it when the raid ends.
     fn follow_raid(&mut self) {
+        // A game that closes leaves its raid in the log until it starts again.
+        self.map_purge.follow(self.game_watcher.raid().map(|r| r.since.as_str()), &self.settings);
         // A game closed in a raid leaves its log as it was.
         let raid = self.game_watcher.raid().filter(|_| self.game.is_some()).map(|r| r.since.clone());
         let open = self.map_process().is_some();
@@ -1663,12 +1667,17 @@ impl App {
         let Some(dir) = ts_platform::game_settings::settings_dir() else { return };
         let Some(language) = self.language_watcher.poll(&dir) else { return };
         self.detected_game_locale = Some(language);
-        let locale = self.settings.general.game_language.resolve(self.detected_game_locale);
-        if locale == self.locale {
+        // A language chosen by hand and forgotten makes most names unreadable
+        // once the game changes: what the game says wins.
+        if self.settings.general.game_language.contradicts(language) {
+            tracing::info!("the game is in {language}: its language is followed again");
+            self.update_settings(|s| s.general.game_language = LanguageSetting::Auto);
+        }
+        if language == self.locale {
             return;
         }
-        self.data.set_target(self.settings.general.game_mode, locale);
-        self.read_in(locale);
+        self.data.set_target(self.settings.general.game_mode, language);
+        self.read_in(language);
         if self.stash.is_some() {
             self.hide_stash();
             self.toggle_stash();

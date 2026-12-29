@@ -30,6 +30,10 @@ pub struct Progress {
     pub modules: BTreeSet<String>,
     /// Items already set aside for the hideout levels.
     pub parts: Counts,
+    /// Quests the tracker knows to be in progress.
+    pub active_quests: BTreeSet<String>,
+    /// Level of the character.
+    pub level: Option<u32>,
     /// `BEAR` or `USEC`.
     pub faction: Option<String>,
 }

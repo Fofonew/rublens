@@ -66,6 +66,53 @@ pub fn taken_since(dir: &Path, since: &str) -> Vec<(SystemTime, Shot)> {
     out
 }
 
+/// Screenshots with a position taken from the minute `since`, and before the
+/// minute `until` if another raid started then.
+fn of_raid(dir: &Path, since: &str, until: Option<&str>) -> Vec<PathBuf> {
+    let of_raid = |name: &str| parse_name(name).is_some_and(|s| s.minute.as_str() >= since && until.is_none_or(|u| s.minute.as_str() < u));
+    let files = std::fs::read_dir(dir).into_iter().flatten().filter_map(Result::ok);
+    files.filter(|e| e.file_name().to_str().is_some_and(of_raid)).map(|e| e.path()).collect()
+}
+
+/// Moves the screenshots of a raid to the Recycle Bin, and says how many. The
+/// other files of the folder are left alone.
+pub fn purge(dir: &Path, since: &str, until: Option<&str>) -> std::io::Result<usize> {
+    // The Recycle Bin only takes full paths: a relative one would be deleted.
+    let files = of_raid(&std::path::absolute(dir)?, since, until);
+    if !files.is_empty() {
+        recycle(&files)?;
+    }
+    Ok(files.len())
+}
+
+#[cfg(windows)]
+fn recycle(files: &[PathBuf]) -> std::io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows::Win32::UI::Shell::{
+        FO_DELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, SHFILEOPSTRUCTW, SHFileOperationW,
+    };
+    use windows::core::PCWSTR;
+    // Each path ends with a zero, the list with another one.
+    let list: Vec<u16> = files.iter().flat_map(|f| f.as_os_str().encode_wide().chain([0])).chain([0]).collect();
+    let mut operation = SHFILEOPSTRUCTW {
+        wFunc: FO_DELETE,
+        pFrom: PCWSTR(list.as_ptr()),
+        fFlags: (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT).0 as u16,
+        ..Default::default()
+    };
+    // SAFETY: `list` outlives the call and ends with two zeros.
+    let code = unsafe { SHFileOperationW(&mut operation) };
+    if code != 0 || operation.fAnyOperationsAborted.as_bool() {
+        return Err(std::io::Error::other(format!("Recycle Bin: code {code:#x}")));
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn recycle(_: &[PathBuf]) -> std::io::Result<()> {
+    Err(std::io::ErrorKind::Unsupported.into())
+}
+
 fn created_after(dir: &Path, after: Option<SystemTime>) -> impl Iterator<Item = (SystemTime, Shot)> {
     std::fs::read_dir(dir)
         .into_iter()
@@ -163,6 +210,44 @@ mod tests {
         ] {
             assert_eq!(parse_name(name), None, "{name}");
         }
+    }
+
+    #[test]
+    fn only_the_screenshots_of_the_raid_are_purged() {
+        let dir = std::env::temp_dir().join(format!("ts-purge-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let shot = |at: &str| format!("2026-12-29[{at}]_1.00, 2.00, 3.00_0.0, 0.0, 0.0, 1.0_4.89 (0).png");
+        // An earlier raid, two of this one, the next one, one without position.
+        let names = [shot("05-06"), shot("05-07"), shot("05-20"), shot("05-31"), "2026-12-29[05-10] (0).png".into(), "holiday.png".into()];
+        for name in &names {
+            std::fs::write(dir.join(name), "").unwrap();
+        }
+        let found = |until| {
+            let mut found = of_raid(&dir, "2026-12-29 05:07", until);
+            found.sort();
+            found
+        };
+        assert_eq!(found(Some("2026-12-29 05:31")), [dir.join(&names[1]), dir.join(&names[2])]);
+        assert_eq!(found(None).len(), 3);
+        assert!(of_raid(&dir.join("missing"), "", None).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Leaves one empty file in the Recycle Bin: `cargo test -p ts-platform
+    /// recycle_bin -- --ignored`.
+    #[test]
+    #[cfg(windows)]
+    #[ignore = "uses the Recycle Bin"]
+    fn the_recycle_bin_takes_the_screenshots() {
+        let dir = std::env::temp_dir().join(format!("ts-recycle-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let shot = dir.join("2026-12-29[05-07]_1.00, 2.00, 3.00_0.0, 0.0, 0.0, 1.0_4.89 (0).png");
+        for file in [&shot, &dir.join("holiday.png")] {
+            std::fs::write(file, "").unwrap();
+        }
+        assert_eq!(purge(&dir, "2026-12-29 05:07", None).unwrap(), 1);
+        assert!(!shot.exists() && dir.join("holiday.png").exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

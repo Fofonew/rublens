@@ -19,7 +19,7 @@ use ts_core::{Counts, GameMode, Progress};
 const INTEL_CENTER: &str = "5d484fdf654e7600691aadf8";
 /// What is kept of an answer. Increment it when more is: an unchanged answer
 /// would otherwise never fill the new fields.
-const STATE_FORMAT: u32 = 2;
+const STATE_FORMAT: u32 = 3;
 /// Longest wait after failures.
 const MAX_BACKOFF: Duration = Duration::from_secs(3600);
 
@@ -294,6 +294,8 @@ struct RawProgress {
     hideout_parts_progress: Vec<RawDone>,
     #[serde(default)]
     pmc_faction: Option<String>,
+    #[serde(default)]
+    player_level: Option<f64>,
 }
 
 #[derive(Deserialize)]
@@ -307,6 +309,8 @@ struct RawDone {
     /// Closed by another choice.
     #[serde(default)]
     invalid: bool,
+    #[serde(default)]
+    active: Option<bool>,
     /// Items so far, when it takes several.
     #[serde(default)]
     count: Option<f64>,
@@ -335,6 +339,7 @@ impl RawProgress {
             Counts { counts, done: v.into_iter().filter(|d| d.complete || d.invalid).map(|d| d.id).collect() }
         };
         let closed_quests = self.tasks_progress.iter().filter(|d| d.failed || d.invalid).map(|d| d.id.clone()).collect();
+        let active_quests = self.tasks_progress.iter().filter(|d| d.active == Some(true) && !d.complete).map(|d| d.id.clone()).collect();
         Progress {
             traders,
             quests: done(self.tasks_progress),
@@ -343,6 +348,8 @@ impl RawProgress {
             objectives: counts(self.task_objectives_progress),
             modules,
             parts: counts(self.hideout_parts_progress),
+            active_quests,
+            level: self.player_level.map(|l| l as u32),
             faction: self.pmc_faction,
         }
     }
@@ -383,6 +390,7 @@ mod tests {
         assert_eq!(p.quests, ["q1".to_owned()].into());
         assert_eq!(p.traders, [("54cb".to_owned(), 2), ("odd".to_owned(), 4)].into());
         assert_eq!(p.intel_center_level, Some(2));
+        assert_eq!((p.level, p.active_quests), (Some(10), ["q2".to_owned()].into()));
         assert_eq!((p.closed_quests, p.faction), (["q3".to_owned()].into(), Some("USEC".into())));
         assert_eq!((p.objectives.left("o1", 3), p.objectives.left("o2", 5), p.objectives.left("o3", 1)), (0, 3, 1));
         assert_eq!((p.parts.left("p1", 5), p.parts.left("p2", 5), p.modules.len()), (1, 0, 2));
@@ -409,7 +417,7 @@ mod tests {
         assert_eq!(TrackerState::load(&dir, GameMode::Pve, Some("PVP_a")).progress, None);
         // Stored by an older version: asked for in full again.
         assert!(back.etag.is_some());
-        std::fs::write(TrackerState::path(&dir, mode), stored.replace("\"format\":2", "\"format\":1")).unwrap();
+        std::fs::write(TrackerState::path(&dir, mode), stored.replace(&format!("\"format\":{STATE_FORMAT}"), "\"format\":2")).unwrap();
         let old = TrackerState::load(&dir, mode, Some("PVP_a"));
         assert_eq!((old.progress, old.etag), (Some(progress), None));
         let _ = std::fs::remove_dir_all(dir);

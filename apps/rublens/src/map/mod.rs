@@ -19,6 +19,7 @@ use anyhow::{Result, anyhow};
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use eframe::egui::{self, Rect, Vec2};
 use load::{Loaded, Picture, Source, TileImage};
+use std::collections::{BTreeSet, HashSet};
 use std::time::{Duration, Instant, SystemTime};
 use ts_config::{AppPaths, ConfigStore, MapSettings, Settings, WindowPlace};
 use ts_core::Locale;
@@ -41,6 +42,40 @@ const AROUND: f32 = 320.0;
 const CLOSEST: f32 = 16.0;
 /// Smallest window, in physical pixels at 100 %.
 const MIN_WINDOW: (u32, u32) = (300, 260);
+
+/// Folder of the game screenshots: the one of the settings, else the usual one.
+fn screenshots_dir(settings: &Settings) -> Option<std::path::PathBuf> {
+    ts_platform::game_logs::typed_dir(&settings.map.screenshots_dir).or_else(ts_platform::screenshots::default_dir)
+}
+
+/// Raid whose screenshots are no longer of use.
+#[derive(Default)]
+pub struct Purge {
+    raid: Option<String>,
+}
+
+impl Purge {
+    /// `raid`: start of the current raid. Start of the one that just ended, and
+    /// of the one that followed at once, if any.
+    fn over(&mut self, raid: Option<&str>) -> Option<(String, Option<String>)> {
+        if self.raid.as_deref() == raid {
+            return None;
+        }
+        let ended = std::mem::replace(&mut self.raid, raid.map(str::to_owned))?;
+        Some((ended, self.raid.clone()))
+    }
+
+    /// Moves the screenshots of the raid that just ended to the Recycle Bin.
+    pub fn follow(&mut self, raid: Option<&str>, settings: &Settings) {
+        let Some((since, until)) = self.over(raid).filter(|_| settings.map.purge_screenshots) else { return };
+        let Some(dir) = screenshots_dir(settings) else { return };
+        // The Recycle Bin can take a while.
+        std::thread::spawn(move || match ts_platform::screenshots::purge(&dir, &since, until.as_deref()) {
+            Ok(n) => tracing::info!("{n} screenshots of the raid moved to the Recycle Bin"),
+            Err(e) => tracing::warn!("screenshots of the raid not removed: {e}"),
+        });
+    }
+}
 
 fn title(locale: Locale) -> &'static str {
     crate::i18n::texts(locale).get("map.window_title")
@@ -86,8 +121,7 @@ pub fn run(paths: AppPaths) -> Result<()> {
                 }
                 None => tracing::warn!("map: window not placed"),
             }
-            let screenshots =
-                ts_platform::game_logs::typed_dir(&settings.map.screenshots_dir).or_else(ts_platform::screenshots::default_dir);
+            let screenshots = screenshots_dir(&settings);
             let game_open = || ts_platform::game::find_game_window().is_some();
             let ctx = cc.egui_ctx.clone();
             let worker = Worker::start(settings.general.game_dir.clone(), screenshots, game_open, move || ctx.request_repaint())?;
@@ -191,8 +225,6 @@ struct MapApp {
     ctx: egui::Context,
     settings: MapSettings,
     source: Source,
-    /// Language of the interface.
-    locale: Locale,
     paths: AppPaths,
     config_mtime: Option<SystemTime>,
     config_checked: Instant,
@@ -237,7 +269,15 @@ struct MapApp {
     quest_chosen: Option<String>,
     quest_hovered: Option<String>,
     hover_from_panel: bool,
+    /// Quests on the map; the others only show when they are brought out.
+    quests_on: HashSet<String>,
+    /// Quests that are over, shown again until the window closes.
+    quests_again: BTreeSet<String>,
+    quest_search: String,
+    /// A text field is in use: the window needs the keyboard.
     typing: bool,
+    /// The window had the keyboard at the last image.
+    had_keyboard: bool,
     /// Window that had the keyboard before the typing.
     keyboard_of: Option<QuietWindow>,
     grab: Option<Grab>,
@@ -251,7 +291,6 @@ impl MapApp {
             name_edit: settings.map.squad.name.clone(),
             settings: settings.map.clone(),
             source: source(settings, paths, locale),
-            locale,
             paths: paths.clone(),
             config_mtime: None,
             config_checked: Instant::now(),
@@ -283,6 +322,10 @@ impl MapApp {
             quest_chosen: None,
             quest_hovered: None,
             hover_from_panel: false,
+            quests_on: HashSet::new(),
+            quests_again: BTreeSet::new(),
+            quest_search: String::new(),
+            had_keyboard: false,
             typing: false,
             keyboard_of: None,
             grab: None,
@@ -326,14 +369,18 @@ impl MapApp {
             self.join_saved();
         }
         self.refresh_source();
+        self.choose_quests();
     }
 
-    /// Reads the map again if the mode, the language of the game or the quests
-    /// of the player changed.
+    /// Reads the map again if the mode, the language of the interface or the
+    /// quests of the player changed.
     fn refresh_source(&mut self) {
         let Some(store) = &self.store else { return };
-        let now = source(&store.get(), &self.paths, self.locale);
+        let settings = store.get();
+        let locale = settings.general.ui_language.resolve(ts_platform::system::user_locale());
+        let now = source(&settings, &self.paths, locale);
         if now != self.source {
+            self.texts = crate::i18n::texts(locale);
             self.source = now;
             self.load_wanted();
         }
@@ -427,6 +474,7 @@ impl MapApp {
             self.add_tiles(None, image);
         }
         self.map = Some(loaded);
+        self.choose_quests();
         if let Some((view, floor, quest)) = kept {
             (self.view, self.quest_chosen) = (view, quest);
             self.show_floor(floor);
@@ -491,7 +539,7 @@ impl MapApp {
                 if self.on_raid_map() {
                     self.floor_of_me();
                     if self.settings.follow {
-                        self.center_on_me();
+                        self.center(self.me.as_ref().map(|m| m.position), self.settings.zoom);
                     }
                 }
             }
@@ -508,9 +556,7 @@ impl MapApp {
     }
 
     fn center_on_me(&mut self) {
-        if let Some(position) = self.me.as_ref().map(|m| m.position) {
-            self.center_on(position);
-        }
+        self.center(self.me.as_ref().map(|m| m.position), true);
     }
 
     /// Zoom that shows the surroundings of a place.
@@ -528,9 +574,14 @@ impl MapApp {
     }
 
     fn center_on(&mut self, position: Vec3) {
-        let Some(map) = &self.map else { return };
+        self.center(Some(position), true);
+    }
+
+    /// `closer`: zooms in on the place if the map is seen from further.
+    fn center(&mut self, position: Option<Vec3>, closer: bool) {
+        let Some((map, position)) = self.map.as_ref().zip(position) else { return };
         let at = map.projection.to_map(position);
-        let zoom = self.zoom_around(map);
+        let zoom = if closer { self.zoom_around(map) } else { 0.0 };
         // Before the first image, there is no window size to fit the map in.
         let area = map_area(map);
         let view = self.view.get_or_insert_with(|| View::fit(area, Vec2::splat(500.0)));
@@ -605,6 +656,8 @@ impl MapApp {
         }
         self.roster.forget(ts_core::time::now_unix());
 
+        self.follow_keyboard(ui.ctx());
+
         let full = ui.max_rect();
         let header = Rect::from_min_size(full.min, Vec2::new(full.width(), panels::HEADER));
         let body = Rect::from_min_max(header.left_bottom(), full.max);
@@ -619,13 +672,26 @@ impl MapApp {
         self.edges(ui, full);
         ui.painter().rect_stroke(full, 0.0, egui::Stroke::new(1.0, paint::BORDER), egui::StrokeKind::Inside);
 
-        // Only a text field needs the keyboard.
-        self.typing &= self.panel == Some(Panel::Squad);
         if let Some(w) = self.window {
             w.set_typing(self.typing, &mut self.keyboard_of);
         }
         ui.ctx().request_repaint_after(REFRESH);
         close
+    }
+
+    /// The panels say at each image whether a field is in use. Once the player
+    /// goes back to the game, none is any more: a click on the map must not
+    /// take the keyboard again.
+    fn follow_keyboard(&mut self, ctx: &egui::Context) {
+        self.typing = false;
+        let has = ctx.input(|i| i.focused);
+        if std::mem::replace(&mut self.had_keyboard, has) && !has {
+            ctx.memory_mut(|m| {
+                if let Some(field) = m.focused() {
+                    m.surrender_focus(field);
+                }
+            });
+        }
     }
 
     /// Follows the cursor while the window is moved or resized.
@@ -671,17 +737,22 @@ fn grabbed(g: &Grab, cursor: ts_platform::Point, scale: f32) -> ts_platform::Rec
     }
 }
 
+/// Is the field in use? `Response::has_focus` says no as long as the window
+/// lacks the keyboard, which it only gets once a field is in use.
+fn has_keyboard(field: &egui::Response) -> bool {
+    field.ctx.memory(|m| m.has_focus(field.id))
+}
+
 /// What the settings and the last known progress of the player ask to load.
 fn source(settings: &Settings, paths: &AppPaths, locale: Locale) -> Source {
     let general = &settings.general;
     Source {
         base_url: settings.data.base_url.clone(),
         extracts_url: settings.data.extracts_url.clone(),
-        language: locale.code(),
         cache_dir: paths.cache_dir.clone(),
         timeout: Duration::from_secs(settings.data.request_timeout_secs),
         mode: general.game_mode,
-        locale: general.game_language.resolve(ts_platform::system::detect_game_locale()),
+        locale,
         progress: crate::app::tracked_progress(settings, paths),
     }
 }
@@ -778,7 +849,7 @@ pub fn preview(paths: &AppPaths, key: &str, shots: &[String], file: &std::path::
 #[cfg(test)]
 fn demo(paths: &AppPaths, locale: Locale, panel: Panel, file: &std::path::Path) -> Result<()> {
     let mut settings = Settings::default();
-    settings.general.game_language = ts_config::LanguageSetting::Fixed(locale);
+    settings.general.ui_language = ts_config::LanguageSetting::Fixed(locale);
     settings.map.layers.push(Layer::Boss.id().to_owned());
     let mut app = offscreen(&settings, paths, locale, FIRST_MAP)?;
     // A new player: the first quests are open.
@@ -806,7 +877,7 @@ fn demo(paths: &AppPaths, locale: Locale, panel: Panel, file: &std::path::Path) 
     if panel == Panel::Quests {
         // The first quest is chosen, and the card of an extract open.
         let map = app.map.as_ref().expect("loaded");
-        app.quest_chosen = map.markers.iter().find_map(|m| m.quest.clone());
+        app.quest_chosen = map.quests.first().map(|q| q.id.clone());
         app.pinned = map.markers.iter().position(|m| m.rules.len() > 1);
         let place = app.pinned.map(|i| map.markers[i].position);
         app.settings.follow = false;
@@ -900,6 +971,7 @@ mod tests {
             picture: Ok(Picture::Drawing(mesh)),
             markers: Vec::new(),
             all_names: Default::default(),
+            quests: Vec::new(),
             no_data: false,
             season_complete: false,
         }
@@ -914,6 +986,40 @@ mod tests {
         assert!(app.view.is_none(), "the whole map");
         app.take_map(loaded("customs"));
         assert!(app.view.is_some(), "on the player");
+    }
+
+    #[test]
+    fn a_screenshot_moves_the_map_as_the_settings_say() {
+        // Zoom the map goes to, and does it move to the player?
+        let after = |follow: bool, zoom: bool| {
+            let mut app = app();
+            app.raid = Some(Raid { map: "bigmap".into(), ..Raid::default() });
+            app.take_map(loaded("customs"));
+            let area = map_area(app.map.as_ref().unwrap());
+            let far = View::fit(area, Vec2::splat(200.0));
+            app.view = Some(far);
+            (app.settings.follow, app.settings.zoom) = (follow, zoom);
+            let shot = ts_platform::screenshots::Shot { minute: String::new(), position: [100.0, 1.0, 50.0], heading: 0.0 };
+            app.on_update(Update::Shot(shot, SystemTime::now()));
+            let mut view = app.view.unwrap();
+            while view.animate(0.1) {}
+            (view.center != far.center, view.zoom > far.zoom * 1.01)
+        };
+        assert_eq!(after(true, true), (true, true));
+        assert_eq!(after(true, false), (true, false));
+        assert_eq!(after(false, true), (false, false));
+    }
+
+    #[test]
+    fn screenshots_are_purged_once_when_the_raid_ends() {
+        let mut purge = Purge::default();
+        assert_eq!(purge.over(None), None);
+        assert_eq!(purge.over(Some("10:00")), None, "a raid starts");
+        assert_eq!(purge.over(Some("10:00")), None);
+        assert_eq!(purge.over(None), Some(("10:00".into(), None)));
+        assert_eq!(purge.over(None), None, "once");
+        purge.over(Some("11:00"));
+        assert_eq!(purge.over(Some("11:40")), Some(("11:00".into(), Some("11:40".into()))), "the next one keeps its own");
     }
 
     #[test]
@@ -934,12 +1040,68 @@ mod tests {
         assert_eq!((app.floor, app.quest_shown()), (Some(0), Some("q")));
     }
 
+    /// Clicks at a place of the window, which does not have the keyboard.
+    fn click(app: &mut MapApp, at: egui::Pos2) {
+        let ctx = app.ctx.clone();
+        let button =
+            |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        for events in [vec![egui::Event::PointerMoved(at)], vec![button(true)], vec![button(false)], vec![]] {
+            let screen_rect = Some(Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(700.0, 500.0)));
+            let input = egui::RawInput { screen_rect, focused: false, events, ..Default::default() };
+            let mut output = ctx.run_ui(input, |ui| {
+                app.draw(ui);
+            });
+            output.textures_delta.clear();
+        }
+    }
+
+    #[test]
+    fn a_click_on_a_field_asks_for_the_keyboard() {
+        for (panel, heights) in [(Panel::Squad, 100..260), (Panel::Quests, 40..80)] {
+            let mut app = app();
+            app.take_map(loaded("customs"));
+            app.panel = Some(panel);
+            let fields = heights.step_by(6).filter(|y| {
+                click(&mut app, egui::pos2(560.0, 20.0));
+                assert!(!app.typing);
+                app.panel = Some(panel);
+                click(&mut app, egui::pos2(560.0, *y as f32));
+                std::mem::take(&mut app.typing)
+            });
+            assert!(fields.count() > 0, "{panel:?}");
+        }
+    }
+
+    #[test]
+    fn a_ticked_quest_goes_on_the_map() {
+        use ts_map::markers::{Quest, QuestState};
+        let mut app = app();
+        let mut map = loaded("customs");
+        let quest = |id: &str, state| Quest { id: id.into(), name: id.into(), state, search: id.into(), goals: Vec::new() };
+        let blocked = QuestState::Blocked { after: Vec::new(), level: Some(9) };
+        map.quests = vec![quest("open", QuestState::Open), quest("blocked", blocked), quest("done", QuestState::Done)];
+        app.take_map(map);
+        let on = |app: &MapApp| app.quests_on.iter().cloned().collect::<BTreeSet<_>>().into_iter().collect::<Vec<_>>().join(" ");
+        assert_eq!(on(&app), "open");
+        app.show_quest("blocked", true);
+        app.show_quest("done", true);
+        app.show_quest("open", false);
+        assert_eq!(on(&app), "blocked done");
+        let kept = |app: &MapApp| app.settings.quests.values().map(|q| q.len()).sum::<usize>();
+        assert_eq!(kept(&app), 2, "the one that is over is not kept");
+        app.show_quest("blocked", false);
+        app.show_quest("open", true);
+        assert_eq!((on(&app).as_str(), kept(&app)), ("done open", 0), "back to what the tracker says");
+    }
+
     #[test]
     fn a_change_of_mode_loads_the_map_again() {
         let dir = std::env::temp_dir().join(format!("rublens-map-mode-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let paths = AppPaths::under(&dir, true);
         let (store, _) = ConfigStore::open(&paths.config_file).unwrap();
+        let english = ts_config::LanguageSetting::Fixed(Locale::En);
+        store.update(|s| s.general.ui_language = english).unwrap();
         let mut app = MapApp::new(&store.get(), &paths, Locale::En, egui::Context::default());
         app.store = Some(store);
         // Unknown map: nothing is downloaded.
@@ -949,6 +1111,10 @@ mod tests {
         app.store.as_ref().unwrap().update(|s| s.general.game_mode = ts_core::GameMode::Season).unwrap();
         app.refresh_source();
         assert_eq!((app.request, app.source.mode), (1, ts_core::GameMode::Season));
+        let french = ts_config::LanguageSetting::Fixed(Locale::Fr);
+        app.store.as_ref().unwrap().update(|s| s.general.ui_language = french).unwrap();
+        app.refresh_source();
+        assert_eq!((app.request, app.source.locale, app.t("quests")), (2, Locale::Fr, "Quêtes"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -23,11 +23,10 @@ pub struct Source {
     pub base_url: String,
     /// Conditions of the extracts, kept up to date in the repository.
     pub extracts_url: String,
-    /// Language of the interface.
-    pub language: &'static str,
     pub cache_dir: PathBuf,
     pub timeout: Duration,
     pub mode: GameMode,
+    /// Language of the interface.
     pub locale: Locale,
     /// `None`: the quests of the player are not known.
     pub progress: Option<Progress>,
@@ -56,6 +55,7 @@ pub struct Loaded {
     pub markers: Vec<Marker>,
     /// Name of every map, by key.
     pub all_names: HashMap<String, String>,
+    pub quests: Vec<markers::Quest>,
     /// The data could not be read: the image is alone.
     pub no_data: bool,
     /// Are the exits of the season all described?
@@ -91,7 +91,7 @@ impl Source {
             tracing::warn!("markers of {key}: {e:#}");
         }
         let no_data = data.is_err();
-        let MapData { name, markers, all_names, .. } = data.unwrap_or_default();
+        let MapData { name, markers, all_names, quests, .. } = data.unwrap_or_default();
         Ok(Loaded {
             key: key.to_owned(),
             name: if name.is_empty() { key.replace('-', " ") } else { name },
@@ -104,6 +104,7 @@ impl Source {
             }),
             markers,
             all_names,
+            quests,
             no_data,
             season_complete: table.season_complete,
         })
@@ -119,9 +120,8 @@ impl Source {
         let mode = self.mode.api_path();
         let file = |name: &str| format!("{mode}_{name}.json");
         let get = |name: &str| files.get(&format!("{}/{mode}/{name}", self.base_url), &file(name));
-        // Without a translation, the English names.
-        let names = |name: &str| -> markers::Names {
-            [self.locale, Locale::En]
+        let names_in = |name: &str, locales: &[Locale]| -> markers::Names {
+            locales
                 .iter()
                 .find_map(|l| {
                     let name = format!("{name}_{}", l.code());
@@ -129,26 +129,30 @@ impl Source {
                 })
                 .unwrap_or_default()
         };
-        // The item names are those the application already keeps.
+        // Without a translation, the English names.
+        let names = |name: &str| names_in(name, &[self.locale, Locale::En]);
+        // The application keeps the item names in the language of the game: the
+        // interface may be in another one.
         let items = [self.mode, GameMode::Regular]
             .iter()
             .find_map(|m| DiskCache::new(&self.cache_dir).read::<NamesPayload>(&ResourceKey::ItemNames(*m, self.locale)))
-            .map(|e| e.payload)
-            .unwrap_or_default();
-        let exits = extracts::Reader { table, mode, language: self.language };
+            .map_or_else(|| NamesPayload { names: names("items") }, |e| e.payload);
+        let exits = extracts::Reader { table, mode, language: self.locale.code() };
         let maps = get("maps")?;
         let read = markers::read_map(&maps, key, &names("maps"), &exits, &|id| items.get(id, "Name").map(str::to_owned));
         let mut map = readable(files, &file("maps"), read)?.with_context(|| format!("{key} is not in the data"))?;
         drop(maps);
-        if let Some(progress) = &self.progress {
-            let quests = get("tasks").map_err(anyhow::Error::from).and_then(|t| {
-                let read = markers::read_quests(&t, &map.id, &names("tasks"), progress);
-                Ok(readable(files, &file("tasks"), read)?)
-            });
-            match quests {
-                Ok(quests) => map.markers.extend(quests),
-                Err(e) => tracing::warn!("quests: {e:#}"),
+        let quests = get("tasks").map_err(anyhow::Error::from).and_then(|t| {
+            let texts = markers::QuestNames { shown: &names("tasks"), english: &names_in("tasks", &[Locale::En]) };
+            let read = markers::read_quests(&t, &map.id, &texts, self.progress.as_ref(), map.markers.len());
+            Ok(readable(files, &file("tasks"), read)?)
+        });
+        match quests {
+            Ok((quests, places)) => {
+                map.markers.extend(places);
+                map.quests = quests;
             }
+            Err(e) => tracing::warn!("quests: {e:#}"),
         }
         Ok(map)
     }

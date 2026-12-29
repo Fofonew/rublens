@@ -776,11 +776,14 @@ impl SettingsApp {
         for (text, on) in [
             (texts.get("settings.map_auto_open"), &mut self.edit.map.auto_open),
             (texts.get("settings.map_follow"), &mut self.edit.map.follow),
+            (texts.get("settings.map_zoom"), &mut self.edit.map.zoom),
             (texts.get("settings.map_place_names"), &mut self.edit.map.place_names),
             (texts.get("settings.map_path"), &mut self.edit.map.path),
         ] {
             ui.checkbox(on, text);
         }
+        ui.checkbox(&mut self.edit.map.purge_screenshots, texts.get("settings.map_purge"));
+        hint(ui, self.t("map_purge_hint"));
         ui.add_space(4.0);
         grid(ui, "map", |ui| {
             ui.label(self.t("map_marker_size"));

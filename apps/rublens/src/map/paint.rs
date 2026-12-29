@@ -405,15 +405,16 @@ impl MapApp {
             if !shown || size < 7.0 || !screen.expand(80.0).contains(at) {
                 continue;
             }
+            let text = self.texts.find(&format!("places.{}", l.text)).unwrap_or(&l.text);
             let font = FontId::proportional(size.min(22.0));
             let angle = l.rotation.to_radians();
             let turn = egui::emath::Rot2::from_angle(angle);
-            let flat = Rect::from_center_size(Pos2::ZERO, p.layout_no_wrap(l.text.clone(), font.clone(), TEXT).size());
+            let flat = Rect::from_center_size(Pos2::ZERO, p.layout_no_wrap(text.to_owned(), font.clone(), TEXT).size());
             if !written.free(flat.rotate_bb(turn).translate(at.to_vec2())) {
                 continue;
             }
             for (d, color) in [(1.0, Color32::from_black_alpha(170)), (0.0, Color32::from_white_alpha(150))] {
-                let galley = p.layout_no_wrap(l.text.clone(), font.clone(), color);
+                let galley = p.layout_no_wrap(text.to_owned(), font.clone(), color);
                 let half = galley.size() / 2.0;
                 let corner = at - turn * half + Vec2::splat(d);
                 p.add(egui::epaint::TextShape::new(corner, galley, color).with_angle(angle));
@@ -446,6 +447,9 @@ impl MapApp {
                 let here = map.meta.floor_at(m.position) == self.floor;
                 // One quest brought out: the others step back.
                 let chosen = quest.is_some() && m.quest.as_deref() == quest;
+                if !chosen && m.quest.as_ref().is_some_and(|q| !self.quests_on.contains(q)) {
+                    continue;
+                }
                 let opacity = match quest {
                     Some(_) if chosen => 1.0,
                     Some(_) if m.quest.is_some() => ASIDE,

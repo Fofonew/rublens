@@ -120,6 +120,7 @@ pub struct MapData {
     pub markers: Vec<Marker>,
     /// Name of every map, by key.
     pub all_names: HashMap<String, String>,
+    pub quests: Vec<Quest>,
 }
 
 #[derive(Deserialize)]
@@ -301,7 +302,7 @@ pub fn read_map(
     }
     markers.extend(bosses(map.bosses, |mob| named(&data.mobs, Some(mob))));
     let name = names.get(&map.name).cloned().unwrap_or_else(|| map.normalized_name.replace('-', " "));
-    Ok(Some(MapData { id: map.id, name, markers, all_names }))
+    Ok(Some(MapData { id: map.id, name, markers, all_names, quests: Vec::new() }))
 }
 
 /// One marker per place and boss, at the middle of the points where it can
@@ -349,6 +350,8 @@ struct RawTask {
     #[serde(default)]
     name: String,
     #[serde(default)]
+    min_player_level: u32,
+    #[serde(default)]
     faction_name: Option<String>,
     #[serde(default)]
     task_requirements: Vec<RawRequirement>,
@@ -390,30 +393,81 @@ struct RawLocation {
     positions: Vec<Vec3>,
 }
 
-/// Objectives left on the map `map_id`, for the quests the player can do now:
-/// the ones before are done, this one is not.
-pub fn read_quests(json: &[u8], map_id: &str, names: &Names, progress: &Progress) -> Result<Vec<Marker>, MapError> {
+/// Where the player stands with a quest.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum QuestState {
+    /// No tracker.
+    Unknown,
+    /// Can be done now.
+    Open,
+    /// Not yet: names of the quests to do before, and level to reach.
+    Blocked {
+        after: Vec<String>,
+        level: Option<u32>,
+    },
+    Done,
+    /// Failed, or closed by another choice.
+    Closed,
+}
+
+/// A quest with an objective placed on the map.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Quest {
+    pub id: String,
+    pub name: String,
+    pub state: QuestState,
+    /// Name in the two languages and objectives, normalized for the search.
+    pub search: String,
+    /// Each objective, with its markers.
+    pub goals: Vec<(String, Vec<usize>)>,
+}
+
+/// Texts of the quests.
+pub struct QuestNames<'a> {
+    pub shown: &'a Names,
+    /// A player whose game is in English looks for the English names.
+    pub english: &'a Names,
+}
+
+/// Quests of the map `map_id` with their markers: those that can be done now
+/// first, then by name. The quests of the other side are left out, and the
+/// objectives already done too. The markers in `goals` are counted from
+/// `first`.
+pub fn read_quests(
+    json: &[u8],
+    map_id: &str,
+    names: &QuestNames,
+    progress: Option<&Progress>,
+    first: usize,
+) -> Result<(Vec<Quest>, Vec<Marker>), MapError> {
     let tasks = serde_json::from_slice::<TasksFile>(json)?.data.tasks;
-    let done = |id: &str| progress.quests.contains(id);
-    let mut markers = Vec::new();
+    let name_of = |id: &str| tasks.get(id).and_then(|t| names.shown.get(&t.name)).cloned().unwrap_or_default();
+    // The level in the tracker is typed by hand: a quest done tells more.
+    let level = progress.and_then(|p| {
+        let known = p.quests.iter().filter_map(|q| tasks.get(q)).map(|t| t.min_player_level).max();
+        // 1 is also what the tracker says when it was never filled in.
+        p.level.max(known).filter(|l| *l > 1)
+    });
+    let mut standing = progress.map(|progress| Standing { tasks: &tasks, progress, level, possible: BTreeMap::new() });
+    let mut found: Vec<(Quest, Vec<Marker>)> = Vec::new();
     for task in tasks.values() {
-        let ready = task.task_requirements.iter().all(|r| {
-            // "active": started, which the tracker does not tell; the quest
-            // before it being possible is close enough.
-            done(&r.task)
-                || r.status.iter().any(|s| s == "active")
-                || r.status.iter().any(|s| s == "failed") && progress.closed_quests.contains(&r.task)
-        });
-        let other_side = match (task.faction_name.as_deref(), progress.faction.as_deref()) {
+        let other_side = match (task.faction_name.as_deref(), progress.and_then(|p| p.faction.as_deref())) {
             (Some(quest), Some(player)) => !quest.eq_ignore_ascii_case("any") && !quest.eq_ignore_ascii_case(player),
             _ => false,
         };
-        if !ready || other_side || done(&task.id) || progress.closed_quests.contains(&task.id) {
+        if other_side {
             continue;
         }
-        let name = names.get(&task.name).cloned().unwrap_or_default();
-        for o in task.objectives.iter().filter(|o| !progress.objectives.done.contains(&o.id)) {
-            let detail = names.get(&o.description).cloned().unwrap_or_default();
+        let state = standing.as_mut().map_or(QuestState::Unknown, |s| s.state(task, &name_of));
+        let name = names.shown.get(&task.name).cloned().unwrap_or_default();
+        let mut search = format!("{name} {}", names.english.get(&task.name).map_or("", String::as_str));
+        let (mut goals, mut markers): (Vec<(String, Vec<usize>)>, Vec<Marker>) = Default::default();
+        // A quest that is over is looked at whole.
+        let over = matches!(state, QuestState::Done | QuestState::Closed);
+        let left = |id: &String| over || progress.is_none_or(|p| !p.objectives.done.contains(id));
+        for o in task.objectives.iter().filter(|o| left(&o.id)) {
+            let detail = names.shown.get(&o.description).cloned().unwrap_or_default();
+            let before = markers.len();
             let mut add = |position: Vec3, shape| {
                 if position.is_finite() {
                     markers.push(Marker {
@@ -441,11 +495,89 @@ pub fn read_quests(json: &[u8], map_id: &str, names: &Names, progress: &Progress
                     }
                 }
             }
+            let places = before..markers.len();
+            if places.is_empty() {
+                continue;
+            }
+            // The same words for two objectives: one line.
+            match goals.iter_mut().find(|(text, _)| *text == detail) {
+                Some((_, known)) => known.extend(places),
+                None => {
+                    search.push(' ');
+                    search.push_str(&detail);
+                    goals.push((detail, places.collect()));
+                }
+            }
+        }
+        if !markers.is_empty() {
+            let search = ts_core::text::normalize(&search);
+            found.push((Quest { id: task.id.clone(), name, state, search, goals }, markers));
         }
     }
     // The file has no order of its own: the same one at each opening.
-    markers.sort_by(|a, b| a.name.cmp(&b.name).then(a.position.x.total_cmp(&b.position.x)));
-    Ok(markers)
+    let rank = |q: &Quest| match q.state {
+        QuestState::Unknown | QuestState::Open => 0,
+        QuestState::Blocked { .. } => 1,
+        QuestState::Done | QuestState::Closed => 2,
+    };
+    found.sort_by(|(a, _), (b, _)| (rank(a), &a.name, &a.id).cmp(&(rank(b), &b.name, &b.id)));
+    let (mut quests, mut all) = (Vec::new(), Vec::new());
+    for (mut quest, markers) in found {
+        for place in quest.goals.iter_mut().flat_map(|(_, places)| places) {
+            *place += first + all.len();
+        }
+        all.extend(markers);
+        quests.push(quest);
+    }
+    Ok((quests, all))
+}
+
+/// Where the player stands in the quests of the file.
+struct Standing<'a> {
+    tasks: &'a HashMap<String, RawTask>,
+    progress: &'a Progress,
+    level: Option<u32>,
+    /// Quests already looked at: can they be started? `None` while looking, as
+    /// nothing says that the file has no loop.
+    possible: BTreeMap<&'a str, Option<bool>>,
+}
+
+impl<'a> Standing<'a> {
+    fn state(&mut self, task: &'a RawTask, name_of: &dyn Fn(&str) -> String) -> QuestState {
+        if self.progress.closed_quests.contains(&task.id) {
+            return QuestState::Closed;
+        }
+        if self.progress.quests.contains(&task.id) {
+            return QuestState::Done;
+        }
+        if self.progress.active_quests.contains(&task.id) {
+            return QuestState::Open;
+        }
+        let missing: Vec<&RawRequirement> = task.task_requirements.iter().filter(|r| !self.met(r)).collect();
+        let after: Vec<String> = missing.iter().map(|r| name_of(&r.task)).collect();
+        let level = self.level.filter(|l| *l < task.min_player_level).map(|_| task.min_player_level);
+        if after.is_empty() && level.is_none() { QuestState::Open } else { QuestState::Blocked { after, level } }
+    }
+
+    fn met(&mut self, r: &'a RawRequirement) -> bool {
+        let asks = |status: &str| r.status.iter().any(|s| s == status);
+        self.progress.quests.contains(&r.task)
+            || asks("failed") && self.progress.closed_quests.contains(&r.task)
+            // Started: the tracker does not always tell. The quest before it
+            // being possible is close enough.
+            || asks("active") && self.can_start(&r.task)
+    }
+
+    fn can_start(&mut self, id: &'a str) -> bool {
+        if let Some(known) = self.possible.get(id) {
+            return known.unwrap_or(true);
+        }
+        let Some(task) = self.tasks.get(id) else { return true };
+        self.possible.insert(id, None);
+        let can = !matches!(self.state(task, &|_| String::new()), QuestState::Blocked { .. });
+        self.possible.insert(id, Some(can));
+        can
+    }
 }
 
 #[cfg(test)]
@@ -499,24 +631,81 @@ mod tests {
       "T1":{"id":"T1","name":"T1 name","factionName":"Any","taskRequirements":[],"objectives":[
         {"id":"O1","description":"O1","type":"visit","zones":[{"map":"M1","position":{"x":1,"y":2,"z":3}},{"map":"M2","position":{"x":9,"y":2,"z":3}}]},
         {"id":"O2","description":"O2","type":"findQuestItem","possibleLocations":[{"map":"M1","positions":[{"x":5,"y":2,"z":3},{"x":5.2,"y":2,"z":3},{"x":50,"y":2,"z":3}]}]}]},
-      "T2":{"id":"T2","name":"T2 name","factionName":"BEAR","taskRequirements":[{"task":"T1","status":["complete"]}],"objectives":[
+      "T2":{"id":"T2","name":"T2 name","minPlayerLevel":12,"factionName":"BEAR","taskRequirements":[{"task":"T1","status":["complete"]}],"objectives":[
         {"id":"O3","description":"O3","type":"mark","zones":[{"map":"M1","position":{"x":7,"y":2,"z":3}}]}]}}}}"#;
 
+    fn quests(p: Option<&Progress>) -> (Vec<Quest>, Vec<Marker>) {
+        let shown = names(&[("T1 name", "Première"), ("T2 name", "Seconde"), ("O1", "Aller là")]);
+        let english = names(&[("T1 name", "First"), ("T2 name", "Second")]);
+        read_quests(TASKS.as_bytes(), "M1", &QuestNames { shown: &shown, english: &english }, p, 10).unwrap()
+    }
+
     #[test]
-    fn only_the_quests_that_can_be_done_now_are_shown() {
-        let names = names(&[("T1 name", "First"), ("T2 name", "Second"), ("O1", "Go there")]);
-        let shown = |p: &Progress| -> Vec<(String, f32)> {
-            read_quests(TASKS.as_bytes(), "M1", &names, p).unwrap().into_iter().map(|m| (m.name, m.position.x)).collect()
+    fn each_quest_says_where_the_player_stands() {
+        let states = |p: &Progress| quests(Some(p)).0.into_iter().map(|q| (q.name, q.state)).collect::<Vec<_>>();
+        let (one, two) = ("Première".to_owned(), "Seconde".to_owned());
+        let blocked = |level| QuestState::Blocked { after: vec![one.clone()], level };
+        let mut p = Progress::default();
+        assert_eq!(states(&p), [(one.clone(), QuestState::Open), (two.clone(), blocked(None))]);
+        p.level = Some(5);
+        assert_eq!(states(&p)[1].1, blocked(Some(12)));
+        p.quests.insert("T1".into());
+        let only_level = QuestState::Blocked { after: Vec::new(), level: Some(12) };
+        assert_eq!(states(&p), [(two.clone(), only_level), (one.clone(), QuestState::Done)]);
+        p.level = Some(1);
+        assert_eq!(states(&p)[0], (two.clone(), QuestState::Open), "level never filled in");
+        p.quests.clear();
+        p.active_quests.insert("T2".into());
+        assert_eq!(states(&p)[1], (two.clone(), QuestState::Open), "the tracker knows better");
+        p.closed_quests.insert("T1".into());
+        assert_eq!(states(&p)[1], (one.clone(), QuestState::Closed));
+        p.faction = Some("USEC".into());
+        assert_eq!(states(&p).len(), 1, "the other one is for the other side");
+        assert!(quests(None).0.iter().all(|q| q.state == QuestState::Unknown));
+    }
+
+    #[test]
+    fn the_goals_lead_to_their_markers() {
+        let mut p = Progress::default();
+        let (list, markers) = quests(Some(&p));
+        assert_eq!(list[0].goals, [("Aller là".to_owned(), vec![10]), (String::new(), vec![11, 12])]);
+        assert_eq!(list[1].goals, [(String::new(), vec![13])]);
+        let x: Vec<_> = markers.iter().map(|m| m.position.x).collect();
+        assert_eq!(x, [1.0, 5.0, 50.0, 7.0], "two points of one object are one marker");
+        assert!(list[0].search.contains("premiere first aller la"), "{}", list[0].search);
+        p.objectives.done.insert("O2".into());
+        assert_eq!(quests(Some(&p)).0[0].goals.len(), 1, "objective done");
+    }
+
+    #[test]
+    fn a_quest_to_start_first_must_be_possible() {
+        // T3 asks for T2 started, T2 for T1 done; T4 and T5 ask for each other.
+        let task = |id: &str, after: &str, status: &str| {
+            format!(
+                r#""{id}":{{"id":"{id}","name":"{id}","taskRequirements":[{{"task":"{after}","status":["{status}"]}}],"objectives":[
+                {{"id":"O{id}","description":"d","type":"visit","zones":[{{"map":"M1","position":{{"x":1,"y":2,"z":3}}}}]}}]}}"#
+            )
+        };
+        let tasks = [task("T1", "gone", "active"), task("T2", "T1", "complete"), task("T3", "T2", "active")];
+        let loops = [task("T4", "T5", "active"), task("T5", "T4", "active")];
+        let json = format!(r#"{{"data":{{"tasks":{{{},{}}}}}}}"#, tasks.join(","), loops.join(","));
+        let none = Names::default();
+        let open = |p: &Progress| {
+            let (list, _) = read_quests(json.as_bytes(), "M1", &QuestNames { shown: &none, english: &none }, Some(p), 0).unwrap();
+            list.into_iter().filter(|q| q.state == QuestState::Open).map(|q| q.id).collect::<Vec<_>>()
         };
         let mut p = Progress::default();
-        let first = |x: f32| ("First".to_owned(), x);
-        assert_eq!(shown(&p), [first(1.0), first(5.0), first(50.0)]);
-        p.objectives.done.insert("O2".into());
-        assert_eq!(shown(&p), [first(1.0)], "objective done");
+        assert_eq!(open(&p), ["T1", "T4", "T5"], "T3 waits for T2, which waits for T1");
         p.quests.insert("T1".into());
-        assert_eq!(shown(&p), [("Second".to_owned(), 7.0)], "the next quest opens");
-        p.faction = Some("USEC".into());
-        assert!(shown(&p).is_empty(), "for the other side");
+        assert_eq!(open(&p), ["T2", "T3", "T4", "T5"]);
+    }
+
+    #[test]
+    fn a_failed_quest_stays_in_the_list() {
+        let mut p = Progress::default();
+        p.closed_quests.insert("T1".into());
+        p.objectives.done.extend(["O1".to_owned(), "O2".to_owned()]);
+        assert!(quests(Some(&p)).0.iter().any(|q| q.state == QuestState::Closed));
     }
 
     #[test]

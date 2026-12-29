@@ -1,38 +1,27 @@
 //! Conditions of the extracts in words, and the quests of the map.
 
-use super::load::Loaded;
-use super::{MapApp, Panel};
+use super::{MapApp, Panel, has_keyboard};
 use crate::map::paint::MUTED;
 use crate::ui_kit::GOLD;
 use eframe::egui::{self, Rect, RichText, Vec2};
 use ts_core::GameMode;
+use ts_map::markers::{Quest, QuestState};
 use ts_map::{Layer, Marker, Rule};
 
-/// A quest with something to do on the map.
-#[derive(Debug, PartialEq)]
-pub struct Quest {
-    pub id: String,
-    pub name: String,
-    /// Each objective, with its markers.
-    pub goals: Vec<(String, Vec<usize>)>,
+/// Is a quest on the map? A choice made by hand wins over the tracker, until
+/// the quest is over: what is over is only shown for the time of the window
+/// (`again`).
+fn shown(quest: &Quest, chosen: Option<bool>, again: bool) -> bool {
+    match quest.state {
+        QuestState::Done | QuestState::Closed => again,
+        QuestState::Open => chosen.unwrap_or(true),
+        QuestState::Blocked { .. } | QuestState::Unknown => chosen.unwrap_or(false),
+    }
 }
 
-/// Quests among the markers, in their order.
-pub fn quests(markers: &[Marker]) -> Vec<Quest> {
-    let mut out: Vec<Quest> = Vec::new();
-    for (i, m) in markers.iter().enumerate() {
-        let Some(id) = &m.quest else { continue };
-        let at = out.iter().position(|q| q.id == *id).unwrap_or_else(|| {
-            out.push(Quest { id: id.clone(), name: m.name.clone(), goals: Vec::new() });
-            out.len() - 1
-        });
-        let goals = &mut out[at].goals;
-        match goals.iter_mut().find(|(text, _)| *text == m.detail) {
-            Some((_, places)) => places.push(i),
-            None => goals.push((m.detail.clone(), vec![i])),
-        }
-    }
-    out
+/// Does a quest have every word of the search, itself normalized?
+fn matches(quest: &Quest, search: &str) -> bool {
+    search.split(' ').all(|word| quest.search.contains(word))
 }
 
 /// 20000 → "20 000".
@@ -143,63 +132,154 @@ impl MapApp {
         self.frame(Rect::from_points(&points));
     }
 
-    pub(super) fn quests_panel(&mut self, ui: &mut egui::Ui, body: Rect) {
-        let list = self.map.as_ref().map(|m: &Loaded| quests(&m.markers)).unwrap_or_default();
-        let (mut hovered, mut clicked, mut goal) = (None, None, None);
-        Self::panel(ui, body, |ui| {
-            if list.is_empty() {
-                let text = if self.source.progress.is_none() { "quests_need_token" } else { "no_quest" };
-                ui.label(RichText::new(self.t(text)).color(MUTED).size(12.0));
-                return;
+    /// Quests on the map, after a change of the map, the tracker or a box.
+    pub(super) fn choose_quests(&mut self) {
+        let chosen = self.settings.quests.get(self.source.mode.api_path());
+        let on = |q: &&Quest| shown(q, chosen.and_then(|c| c.get(&q.id)).copied(), self.quests_again.contains(&q.id));
+        self.quests_on = self.map.iter().flat_map(|m| &m.quests).filter(on).map(|q| q.id.clone()).collect();
+    }
+
+    /// A box ticked or not.
+    pub(super) fn show_quest(&mut self, id: &str, on: bool) {
+        let Some(quest) = self.map.as_ref().and_then(|m| m.quests.iter().find(|q| q.id == id)) else { return };
+        if matches!(quest.state, QuestState::Done | QuestState::Closed) {
+            if on {
+                self.quests_again.insert(id.to_owned());
+            } else {
+                self.quests_again.remove(id);
             }
-            ui.label(RichText::new(self.t("quests_hint")).color(MUTED).size(11.5));
-            for q in &list {
-                ui.add_space(5.0);
-                let chosen = self.quest_chosen.as_deref() == Some(&q.id);
-                let name = RichText::new(&q.name).strong();
-                let row = ui.add(egui::Button::selectable(chosen, if chosen { name.color(GOLD) } else { name }).wrap());
-                if row.hovered() {
-                    hovered = Some(q.id.clone());
+        } else {
+            // What the tracker says already is not kept.
+            let kept = on != shown(quest, None, false);
+            let mode = self.source.mode.api_path();
+            self.save(|m| {
+                let chosen = m.quests.entry(mode.to_owned()).or_default();
+                chosen.remove(id);
+                if kept {
+                    chosen.insert(id.to_owned(), on);
                 }
-                if row.clicked() {
-                    clicked = Some((q.id.clone(), !chosen));
+            });
+        }
+        if on {
+            self.turn_on(Layer::Quest);
+        }
+        self.choose_quests();
+    }
+
+    fn turn_on(&mut self, layer: Layer) {
+        if !self.layer_on(layer) {
+            self.save(|m| m.layers.push(layer.id().to_owned()));
+        }
+    }
+
+    /// Why a quest is not among those of the player.
+    fn quest_note(&self, quest: &Quest) -> Option<String> {
+        Some(match &quest.state {
+            QuestState::Unknown | QuestState::Open => return None,
+            QuestState::Done => self.t("quest_done").to_owned(),
+            QuestState::Closed => self.t("quest_closed").to_owned(),
+            QuestState::Blocked { after, level } => {
+                let mut parts = vec![self.t("quest_blocked").to_owned()];
+                parts.extend(level.map(|l| self.t("quest_level").replace("{}", &l.to_string())));
+                if !after.is_empty() {
+                    parts.push(self.t("quest_after").replace("{}", &after.join(", ")));
                 }
-                for (text, places) in &q.goals {
-                    let text = if text.is_empty() { self.layer_name(Layer::Quest) } else { text };
-                    let row = ui.add(egui::Button::new(RichText::new(text).color(MUTED).size(11.5)).frame(false).wrap());
-                    if row.hovered() {
-                        hovered = Some(q.id.clone());
+                parts.join(" · ")
+            }
+        })
+    }
+
+    pub(super) fn quests_panel(&mut self, ui: &mut egui::Ui, body: Rect) {
+        let (mut hovered, mut clicked, mut goal, mut ticked) = (None, None, None, None);
+        let mut search = std::mem::take(&mut self.quest_search);
+        let mut typing = false;
+        let list = self.map.as_ref().map_or(&[][..], |m| &m.quests);
+        Self::panel(ui, body, |ui| {
+            let field = egui::TextEdit::singleline(&mut search).hint_text(self.t("quest_search")).desired_width(f32::INFINITY);
+            typing = has_keyboard(&ui.add(field));
+            let words = ts_core::text::normalize(&search);
+            ui.add_space(2.0);
+            let hint = if self.source.progress.is_none() { "quests_need_token" } else { "quests_hint" };
+            ui.label(RichText::new(self.t(hint)).color(MUTED).size(11.5));
+            let (mine, others): (Vec<&Quest>, Vec<&Quest>) =
+                list.iter().filter(|q| matches(q, &words)).partition(|q| q.state == QuestState::Open);
+            if mine.is_empty() && others.is_empty() {
+                ui.add_space(6.0);
+                ui.label(RichText::new(self.t(if words.is_empty() { "no_quest" } else { "quest_not_found" })).color(MUTED).size(12.0));
+            }
+            let other_title = if self.source.progress.is_none() { "quests_all" } else { "quests_other" };
+            for (title, part) in [("quests_mine", mine), (other_title, others)] {
+                if part.is_empty() {
+                    continue;
+                }
+                ui.add_space(8.0);
+                ui.label(RichText::new(format!("{} ({})", self.t(title), part.len())).color(GOLD).size(12.5));
+                for q in part {
+                    ui.add_space(3.0);
+                    let chosen = self.quest_chosen.as_deref() == Some(&q.id);
+                    let mut on = self.quests_on.contains(&q.id);
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        if ui.checkbox(&mut on, "").on_hover_text(self.t("quest_tick")).changed() {
+                            ticked = Some((q.id.clone(), on));
+                        }
+                        let name = RichText::new(&q.name).strong();
+                        let row = ui.add(egui::Button::selectable(chosen, if chosen { name.color(GOLD) } else { name }).wrap());
+                        if row.hovered() {
+                            hovered = Some(q.id.clone());
+                        }
+                        if row.clicked() {
+                            clicked = Some((q.id.clone(), !chosen));
+                        }
+                    });
+                    if let Some(note) = self.quest_note(q) {
+                        ui.label(RichText::new(note).color(MUTED).size(11.0));
                     }
-                    if row.clicked() {
-                        goal = Some((q.id.clone(), places.clone()));
+                    // The others would push the rest of the list far away.
+                    if !chosen {
+                        continue;
+                    }
+                    for (text, places) in &q.goals {
+                        let text = if text.is_empty() { self.layer_name(Layer::Quest) } else { text };
+                        let row = ui.add(egui::Button::new(RichText::new(text).color(MUTED).size(11.5)).frame(false).wrap());
+                        if row.hovered() {
+                            hovered = Some(q.id.clone());
+                        }
+                        if row.clicked() {
+                            goal = Some((q.id.clone(), places.clone()));
+                        }
                     }
                 }
             }
         });
+        let all_places = |id: &str| -> Vec<usize> {
+            list.iter().find(|q| q.id == id).map(|q| q.goals.iter().flat_map(|(_, p)| p.clone()).collect()).unwrap_or_default()
+        };
+        let go = match (clicked, goal) {
+            (Some((id, true)), _) => {
+                let places = all_places(&id);
+                Some((Some(id), None, places))
+            }
+            (Some((_, false)), _) => Some((None, None, Vec::new())),
+            (None, Some((id, places))) => Some((Some(id), places.first().copied(), places)),
+            (None, None) => None,
+        };
+        self.quest_search = search;
+        self.typing |= typing;
         if hovered.is_some() || self.hover_from_panel {
             self.hover_from_panel = hovered.is_some();
             self.hover_quest(hovered);
         }
-        let places = match (clicked, goal) {
-            (Some((_, false)), _) => {
-                (self.quest_chosen, self.pinned) = (None, None);
-                return;
-            }
-            (Some((id, true)), _) => {
-                let all = list.iter().find(|q| q.id == id).map(|q| q.goals.iter().flat_map(|(_, p)| p.clone()).collect());
-                (self.quest_chosen, self.pinned) = (Some(id), None);
-                all.unwrap_or_default()
-            }
-            (None, Some((id, places))) => {
-                (self.quest_chosen, self.pinned) = (Some(id), places.first().copied());
-                places
-            }
-            (None, None) => return,
-        };
-        if !self.layer_on(Layer::Quest) {
-            self.save(|m| m.layers.push(Layer::Quest.id().to_owned()));
+        if let Some((id, on)) = ticked {
+            self.show_quest(&id, on);
         }
-        self.go_to_markers(&places);
+        if let Some((quest, pinned, places)) = go {
+            (self.quest_chosen, self.pinned) = (quest, pinned);
+            if !places.is_empty() {
+                self.turn_on(Layer::Quest);
+                self.go_to_markers(&places);
+            }
+        }
     }
 
     pub(super) fn hover_quest(&mut self, quest: Option<String>) {
@@ -230,22 +310,26 @@ pub(super) fn card_rect(at: egui::Pos2, size: Vec2, screen: Rect) -> Rect {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ts_map::{Shape, Vec3};
 
-    fn goal(quest: &str, detail: &str) -> Marker {
-        let position = Vec3::new(1.0, 2.0, 3.0);
-        let (name, detail) = (format!("Quest {quest}"), detail.to_owned());
-        Marker { layer: Layer::Quest, position, shape: Shape::Point, name, detail, rules: Vec::new(), quest: Some(quest.to_owned()) }
+    fn quest(state: QuestState) -> Quest {
+        Quest { id: "q".into(), name: "Q".into(), state, search: "livraison rapide fast delivery".into(), goals: Vec::new() }
     }
 
     #[test]
-    fn the_markers_of_a_quest_are_gathered() {
-        let mut other = goal("a", "");
-        (other.layer, other.quest) = (Layer::Boss, None);
-        let list = quests(&[other, goal("a", "Find"), goal("b", "Mark"), goal("a", "Find"), goal("a", "Leave")]);
-        assert_eq!(list.len(), 2);
-        assert_eq!(list[0].goals, [("Find".to_owned(), vec![1, 3]), ("Leave".to_owned(), vec![4])]);
-        assert_eq!((list[1].name.as_str(), list[1].goals.len()), ("Quest b", 1));
+    fn the_tracker_chooses_until_the_player_does() {
+        let blocked = || QuestState::Blocked { after: Vec::new(), level: Some(9) };
+        let on = |state, chosen| shown(&quest(state), chosen, false);
+        assert!(on(QuestState::Open, None) && !on(blocked(), None) && !on(QuestState::Unknown, None));
+        assert!(!on(QuestState::Open, Some(false)) && on(blocked(), Some(true)) && on(QuestState::Unknown, Some(true)));
+        assert!(!on(QuestState::Done, Some(true)), "ticked before it was done: it goes");
+        assert!(shown(&quest(QuestState::Done), None, true));
+    }
+
+    #[test]
+    fn a_quest_is_found_by_its_words() {
+        let q = quest(QuestState::Open);
+        assert!(["", "rapide", "del fast", "livr"].iter().all(|s| matches(&q, s)));
+        assert!(!matches(&q, "fast slow"));
     }
 
     #[test]

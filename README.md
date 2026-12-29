@@ -137,11 +137,13 @@ Unlike the cards, this window takes the mouse and the keyboard while you use it.
 A map opens when a raid loads, and closes when you are back in the menu. If you opened it yourself with F8, it stays open. It opens on another screen than the game if you have one, else in a corner of the game. Move it by its bar and resize it by its edges: the place is remembered.
 
 - Press the screenshot key of the game: the map shows where you are, which way you look, and on which floor. The game writes this in the name of the screenshot. Rublens reads the name, not the image.
-- **Layers** turns on extracts, transits, your quests, spawns, bosses, locked doors, switches, hazards, stationary weapons, BTR stops and containers. The quests need a TarkovTracker token.
+- **Layers** turns on extracts, transits, your quests, spawns, bosses, locked doors, switches, hazards, stationary weapons, BTR stops and containers. The names follow the language of Rublens.
 - The wheel zooms, dragging moves the map, a double click shows it whole. Point at a marker for its details.
 - Extracts say what they ask for: a key, an item, a price, a green flare, no backpackâ€¦ and how often they are open. These conditions are updated once a day, without a new version. In the seasonal mode, prices are those of the season; its other restrictions are not all known, and the map says so.
 - Your screenshots of the raid are joined by a dotted line: your path. **Layers** turns it off.
-- The Quests panel lists your open quests on this map. Click one to see where to go; the others step back. A click on any marker keeps its card open.
+- At each screenshot, the map centers on you and zooms in. Both can be turned off, in **Layers** or in the settings.
+- The settings can also remove the screenshots of a raid when it ends (off by default). They go to the Recycle Bin. Only those with a position are removed.
+- The Quests panel lists the quests of this map, with a search in the language of Rublens or in English. Your open quests are ticked from TarkovTracker. The others are below, with what locks them: tick any of them to show it too. Click a name to see where to go; the others step back. A click on any marker keeps its card open.
 - F8 hides and shows the map. The game keeps the focus: the map only takes the keyboard while you type a name or a code.
 
 **Squad.** Create a squad on the map and send the invite code to your mates. From then on, each screenshot shows your position on their maps, and theirs on yours, with its age. A mate in another raid is listed, not drawn. A right click on the map shows a place to the squad, with your color; a right click on it takes it back. Each player shows one place at a time. It stays at the edge of the map when it is out of sight, and goes at the end of the raid. You stay in the squad from one raid to the next, until you leave it. While the map is closed, nothing is sent.
@@ -220,6 +222,7 @@ Shortcuts only work while the game is in the foreground. A right click on the â‚
 |---|---|
 | No card at all | Set the game to Borderless windowed: Windows cannot draw over exclusive fullscreen. |
 | The ready card warns about OCR | Add the game's language in Windows Settings > Time & language > Language & region, with optical character recognition. |
+| Half of the items are not recognized | In Settings > General, leave the game language on automatic. |
 | Wrong prices (another game mode) | Pick the mode in the game's main menu, or press Ctrl+Alt+P. |
 | Something else | Run `%LOCALAPPDATA%\Programs\Rublens\rublens.exe --check` in a terminal and look at the log (see Files below). |
 

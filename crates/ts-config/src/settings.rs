@@ -75,6 +75,11 @@ impl LanguageSetting {
             LanguageSetting::Auto => detected.unwrap_or(Locale::En),
         }
     }
+
+    /// Is this a choice made by hand that the program itself contradicts?
+    pub fn contradicts(self, detected: Locale) -> bool {
+        matches!(self, LanguageSetting::Fixed(l) if l != detected)
+    }
 }
 
 impl Serialize for LanguageSetting {
@@ -405,6 +410,8 @@ pub struct MapSettings {
     pub auto_open: bool,
     /// Center the map on the player at each screenshot.
     pub follow: bool,
+    /// Zoom in on the player when the map is centered at a screenshot.
+    pub zoom: bool,
     /// Place names written on the map.
     pub place_names: bool,
     /// Line between the screenshots of the raid.
@@ -413,11 +420,16 @@ pub struct MapSettings {
     pub marker_size: f32,
     /// Layers shown (`extract_pmc`, `boss`...).
     pub layers: Vec<String>,
+    /// Quests shown on the map or hidden by hand, by game mode (`pvp-season`)
+    /// then identifier. The others follow the tracker.
+    pub quests: BTreeMap<String, BTreeMap<String, bool>>,
     /// Where the window was left. `None`: another screen than the game, if
     /// there is one, else a corner of the game.
     pub window: Option<WindowPlace>,
     /// Folder of the game screenshots. Empty: found automatically.
     pub screenshots_dir: String,
+    /// At the end of a raid, move its screenshots to the Recycle Bin.
+    pub purge_screenshots: bool,
     pub squad: SquadSettings,
 }
 
@@ -427,12 +439,15 @@ impl Default for MapSettings {
             toggle: Some(Hotkey::must("F8")),
             auto_open: true,
             follow: true,
+            zoom: true,
             place_names: true,
             path: true,
             marker_size: 1.0,
             layers: DEFAULT_LAYERS.map(str::to_owned).to_vec(),
+            quests: BTreeMap::new(),
             window: None,
             screenshots_dir: String::new(),
+            purge_screenshots: false,
             squad: SquadSettings::default(),
         }
     }
@@ -1331,6 +1346,9 @@ mod tests {
 
     #[test]
     fn invalid_language_is_an_error() {
+        let chosen = LanguageSetting::Fixed(Locale::Fr);
+        assert!(chosen.contradicts(Locale::En) && !chosen.contradicts(Locale::Fr));
+        assert!(!LanguageSetting::Auto.contradicts(Locale::En));
         assert!(toml::from_str::<Settings>("[general]\ngame_language = \"klingon\"\n").is_err());
     }
 

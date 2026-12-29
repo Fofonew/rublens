@@ -675,6 +675,10 @@ The language was only read at startup. After a change in the game, French names 
 
 **Measured** by replaying the 447 reads of the session with the French list: 382 end with a card, and every name that was unknown is found. The OCR sometimes loses the number of rounds of a magazine ("mm coups pour" for "mm 30 coups pour"). When several sizes exist, the card is marked as uncertain.
 
+**A language fixed by hand is given up when the game contradicts it (0.15.1).** With the setting on English and the game in French, only the names common to both languages were found: about half of the stash. When `Game.ini` is read, at startup and at each change of the file, and gives another language than the fixed one, the setting goes back to automatic. A language chosen while the game runs holds until then.
+
+**A short name cut at its dot.** "Out. Méd" was read "Méd", and gave another item without a doubt. The dot can be too dim to count as text, which makes the space look wider than the limit. The limit goes from 9 to 11 px (1080p). Eight captures of the game, read in both languages, keep all their certain reads.
+
 ## The item is found wherever the cursor is in it (2026-12-29)
 
 The side borders of an item were looked for on a band of rows centered on the cursor (12 px each side at 1440p). Near the top or the bottom of the item, that band ran into the next row of the grid, where the border may not go on: nothing was found, or a frame around several items. The bands just above and just below the cursor are now tried too, and the smallest valid frame is kept.
@@ -735,6 +739,14 @@ Season 2 (2026-12-26) limits other extracts, but no open source lists them one b
 **Places shown to the squad.** One per player, carried by the same message as the position: the relay only keeps what matters last, and a mate who joins late gets it too. Set out of a raid, it is kept for the next one. The end of a raid removes it. It has no height: a click on a flat map does not give one.
 
 **Path.** The line joins the screenshots of the raid. They are read again from the folder when the map opens, so closing the map loses nothing. The line is dotted: between two screenshots, the way is not known.
+
+**Screenshots removed after the raid (0.15.1).** Off by default, as it touches the files of the player. The main program does it, since the map may be closed. It takes the files whose name holds a position and a minute of the raid, and moves them to the Recycle Bin. A game that closes in a raid does not start it: its log stays as it was until the game starts again.
+
+**Typing (0.15.1).** The window never takes the keyboard by itself. The fields waited for `Response::has_focus`, which is only true once the window has the keyboard, so nothing could be typed. A click on a field now asks for the keyboard; leaving the field or the window gives it back.
+
+**List of quests (0.15.1).** One box per quest of the map. The quests that the tracker gives as open are ticked. The others are below, with what they wait for: quests, a level. A quest that asks for another one to be started is open only if that one can be started. Choices made by hand are kept for each game mode; those on finished quests last until the map closes. Without a tracker, all are in one list, unticked.
+
+**Language of the map (0.15.1).** Extracts, quests, items and places follow the language of the interface, not the one of the game: the map is read, never compared with the screen. The names of places come from the `[places]` table of the locales. About a quarter of the quests have no translation in the source and stay in English.
 
 **Shared settings file.** The application, the map and the settings window all write `config.toml`. Each reads it again before writing if it changed, and the settings window only writes what was changed in it.
 

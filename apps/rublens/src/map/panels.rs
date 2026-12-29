@@ -1,7 +1,7 @@
 //! Bar at the top of the map, and its two panels: layers and squad.
 
 use super::paint::{BORDER, MATES, MUTED, TEXT, sign};
-use super::{MapApp, Panel};
+use super::{MapApp, Panel, has_keyboard};
 use crate::ui_kit::GOLD;
 use eframe::egui::{self, Color32, Pos2, Rect, RichText, Sense, Stroke, Vec2};
 use std::time::{Duration, Instant};
@@ -152,11 +152,13 @@ impl MapApp {
 
     pub(super) fn layers_panel(&mut self, ui: &mut egui::Ui, body: Rect) {
         let mut toggled = None;
-        let (mut follow, mut names, mut path) = (self.settings.follow, self.settings.place_names, self.settings.path);
+        let before = (self.settings.follow, self.settings.zoom, self.settings.place_names, self.settings.path);
+        let (mut follow, mut zoom, mut names, mut path) = before;
         Self::panel(ui, body, |ui| {
             ui.spacing_mut().item_spacing.y = 3.0;
             for layer in Layer::ALL {
-                let count = self.map.as_ref().map_or(0, |m| m.markers.iter().filter(|k| k.layer == layer).count());
+                let counted = |k: &&ts_map::Marker| k.layer == layer && k.quest.as_ref().is_none_or(|q| self.quests_on.contains(q));
+                let count = self.map.as_ref().map_or(0, |m| m.markers.iter().filter(counted).count());
                 let mut on = self.layer_on(layer);
                 ui.horizontal(|ui| {
                     let (icon, _) = ui.allocate_exact_size(Vec2::splat(15.0), Sense::hover());
@@ -177,6 +179,8 @@ impl MapApp {
             ui.checkbox(&mut names, self.t("place_names"));
             ui.checkbox(&mut path, self.t("path"));
             ui.checkbox(&mut follow, self.t("follow"));
+            // The zoom comes with the centering.
+            ui.add_enabled(follow, egui::Checkbox::new(&mut zoom, self.t("zoom")));
         });
         if let Some((layer, on)) = toggled {
             self.save(|m| {
@@ -186,8 +190,8 @@ impl MapApp {
                 }
             });
         }
-        if (follow, names, path) != (self.settings.follow, self.settings.place_names, self.settings.path) {
-            self.save(|m| (m.follow, m.place_names, m.path) = (follow, names, path));
+        if (follow, zoom, names, path) != before {
+            self.save(|m| (m.follow, m.zoom, m.place_names, m.path) = (follow, zoom, names, path));
         }
     }
 
@@ -215,7 +219,7 @@ impl MapApp {
                 ui.add_space(6.0);
                 ui.label(self.t("your_name"));
                 let field = ui.add(egui::TextEdit::singleline(&mut name).hint_text(self.t("default_name")).desired_width(f32::INFINITY));
-                typing |= field.has_focus();
+                typing |= has_keyboard(&field);
                 ui.add_space(6.0);
                 if ui.add(egui::Button::new(self.t("create")).min_size(Vec2::new(ui.available_width(), 26.0))).clicked() {
                     match InviteCode::random() {
@@ -226,7 +230,7 @@ impl MapApp {
                 ui.add_space(8.0);
                 ui.label(self.t("have_a_code"));
                 let field = ui.add(egui::TextEdit::singleline(&mut typed).hint_text("XXXX-XXXX-XXXX").desired_width(f32::INFINITY));
-                typing |= field.has_focus();
+                typing |= has_keyboard(&field);
                 if field.changed() {
                     refused = false;
                 }
@@ -292,7 +296,7 @@ impl MapApp {
             leave = ui.button(self.t("leave")).clicked();
         });
         (self.name_edit, self.code_edit, self.code_refused, self.copied) = (name, typed, refused, copied);
-        self.typing = typing;
+        self.typing |= typing;
         if let Some(code) = join {
             self.code_edit.clear();
             self.join(code);

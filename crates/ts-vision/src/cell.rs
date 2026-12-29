@@ -136,8 +136,9 @@ fn name_text(frame: &Frame, item: Rect, scale: f32) -> Option<Rect> {
     // at its colored background.
     let tag_min = ((band.bottom - band.top) as f32 * 0.4) as usize;
     let tag = |x: i32| (band.top..band.bottom).filter(|&y| saturated(frame.rgb(x as u32, y as u32))).count() >= tag_min;
-    // Space between two words ("Razor HD Gen.2"): ~7 px in 1440p.
-    let max_gap = (9.0 * scale).round() as i32;
+    // Space between two words ("Razor HD Gen.2"): ~7 px in 1440p, ~13 when the
+    // dot before it is too dim to count ("Out. Méd").
+    let max_gap = (11.0 * scale).round() as i32;
     let start_within = (12.0 * scale).round() as i32;
 
     let first = (band.left..band.right).rev().take(start_within as usize).find(|&x| lit(x))?;
@@ -356,5 +357,19 @@ mod tests {
             let cells = find_item_cells(&f, 4.0 / 3.0, &UiTheme::default());
             assert_eq!(cells.iter().filter(|c| c.rect.top == f.origin.y + 1).count(), 5, "{line:?}");
         }
+    }
+
+    #[test]
+    fn a_dim_dot_does_not_cut_the_name() {
+        // "Out. Méd": the dot is too dim to count as text.
+        let pitch = 84;
+        let mut f = grid(pitch, 5, 4);
+        let first_word = 3 * pitch - 12 - 14;
+        for y in pitch + 4..pitch + 12 {
+            let i = ((y * f.width as i32 + first_word) * 4) as usize;
+            f.bgra[i..i + 3].copy_from_slice(&[220, 220, 220]);
+        }
+        let c = find_item_cell(&f, Point::new(500 + pitch + 20, 300 + pitch + 40), 4.0 / 3.0, &UiTheme::default()).unwrap();
+        assert!(c.name.unwrap().left <= 500 + first_word);
     }
 }

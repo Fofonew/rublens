@@ -38,6 +38,11 @@ impl Texts {
         }
     }
 
+    /// Text for `key` in this very language, if it has one.
+    pub fn find(&self, key: &str) -> Option<&str> {
+        self.map.get(key).map(String::as_str)
+    }
+
     pub fn code(&self) -> &'static str {
         self.code
     }
