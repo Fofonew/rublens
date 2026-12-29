@@ -63,14 +63,42 @@ impl MapApp {
         let drag = ui.interact(rect, ui.scope_id().with("move"), Sense::click_and_drag());
         self.grab(&drag, (false, false, false));
 
-        let cross = Rect::from_center_size(Pos2::new(rect.right() - 18.0, rect.center().y), Vec2::splat(24.0));
-        let r = ui.interact(cross, ui.scope_id().with("close"), Sense::click()).on_hover_text(self.t("close_hint"));
-        let color = if r.hovered() { Color32::WHITE } else { MUTED };
-        let (c, d) = (cross.center(), 4.5);
-        ui.painter().line_segment([c + Vec2::new(-d, -d), c + Vec2::new(d, d)], Stroke::new(1.5, color));
-        ui.painter().line_segment([c + Vec2::new(d, -d), c + Vec2::new(-d, d)], Stroke::new(1.5, color));
+        // From the right: close, minimize, always on top.
+        let button = |ui: &mut egui::Ui, place: f32, name: &str, hint: &str| {
+            let at = Pos2::new(rect.right() - 18.0 - 24.0 * place, rect.center().y);
+            ui.interact(Rect::from_center_size(at, Vec2::splat(24.0)), ui.scope_id().with(name), Sense::click()).on_hover_text(hint)
+        };
+        let lines = |ui: &egui::Ui, r: &egui::Response, color: Color32, lines: &[[(f32, f32); 2]]| {
+            let color = if r.hovered() { Color32::WHITE } else { color };
+            for line in lines {
+                ui.painter().line_segment(line.map(|(x, y)| r.rect.center() + Vec2::new(x, y)), Stroke::new(1.5, color));
+            }
+        };
+        let close = button(ui, 0.0, "close", self.t("close_hint"));
+        lines(ui, &close, MUTED, &[[(-4.5, -4.5), (4.5, 4.5)], [(4.5, -4.5), (-4.5, 4.5)]]);
+        let minimize = button(ui, 1.0, "minimize", self.t("minimize_hint"));
+        lines(ui, &minimize, MUTED, &[[(-4.5, 4.0), (4.5, 4.0)]]);
+        if minimize.clicked()
+            && let Some(w) = self.window
+        {
+            w.minimize();
+        }
+        let on_top = self.settings.on_top;
+        let pin = button(ui, 2.0, "on_top", self.t(if on_top { "on_top_hint" } else { "not_on_top_hint" }));
+        // A drawing pin: head, body, collar, needle.
+        let drawing = [
+            [(-3.0, -5.5), (3.0, -5.5)],
+            [(-2.0, -5.5), (-2.0, 0.0)],
+            [(2.0, -5.5), (2.0, 0.0)],
+            [(-4.5, 0.5), (4.5, 0.5)],
+            [(0.0, 0.5), (0.0, 6.0)],
+        ];
+        lines(ui, &pin, if on_top { GOLD } else { MUTED }, &drawing);
+        if pin.clicked() {
+            self.save(|m| m.on_top = !on_top);
+        }
 
-        let inner = Rect::from_min_max(rect.min + Vec2::new(8.0, 0.0), Pos2::new(cross.left() - 4.0, rect.bottom()));
+        let inner = Rect::from_min_max(rect.min + Vec2::new(8.0, 0.0), Pos2::new(pin.rect.left() - 4.0, rect.bottom()));
         let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(inner).layout(egui::Layout::left_to_right(egui::Align::Center)));
         let mut chosen = None;
         let title = self.map.as_ref().map_or_else(|| self.map_name(&self.wanted), |m| m.name.clone());
@@ -97,16 +125,17 @@ impl MapApp {
             }
             if self.code.is_some() {
                 let color = match self.status {
+                    _ if self.raid_missed => WARNING,
                     Status::Connected => Color32::from_rgb(0x5A, 0xCB, 0x7C),
                     Status::Connecting => MUTED,
                     Status::Offline | Status::Limited => WARNING,
                 };
                 let (dot, r) = ui.allocate_exact_size(Vec2::splat(9.0), Sense::hover());
                 ui.painter().circle_filled(dot.center(), 3.5, color);
-                r.on_hover_text(self.status_text());
+                r.on_hover_text(if self.raid_missed { self.t("raid_missed") } else { self.status_text() });
             }
         });
-        r.clicked()
+        close.clicked()
     }
 
     /// Left, right and bottom edges, and the lower corners.
@@ -139,11 +168,12 @@ impl MapApp {
     pub(super) fn panel(ui: &mut egui::Ui, body: Rect, content: impl FnOnce(&mut egui::Ui)) {
         let width = PANEL_WIDTH.min(body.width() - 16.0);
         let rect = Rect::from_min_max(Pos2::new(body.right() - 8.0 - width, body.top() + 6.0), body.max - Vec2::splat(8.0));
-        let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(rect).id_salt("panel"));
+        // The panel takes the mouse: the map behind neither zooms nor moves.
+        let builder = egui::UiBuilder::new().max_rect(rect).id_salt("panel").sense(Sense::click_and_drag());
+        let mut ui = ui.new_child(builder);
         egui::Frame::new().fill(ui.visuals().panel_fill).stroke(Stroke::new(1.0, BORDER)).corner_radius(5.0).inner_margin(10.0).show(
             &mut ui,
             |ui| {
-                // The map behind does not move with the panel.
                 let max_height = rect.height() - 20.0;
                 egui::ScrollArea::vertical().max_height(max_height).auto_shrink([false, true]).show(ui, content);
             },
@@ -264,13 +294,16 @@ impl MapApp {
                 let color = if self.status == Status::Connecting { MUTED } else { WARNING };
                 ui.label(RichText::new(self.status_text()).color(color).size(12.0));
             }
+            if self.raid_missed {
+                ui.label(RichText::new(self.t("raid_missed")).color(WARNING).size(12.0));
+            }
             ui.separator();
             if self.roster.members().is_empty() {
                 ui.label(RichText::new(self.t("nobody")).color(MUTED));
             }
             for m in self.roster.members() {
                 let here = self.map.as_ref().and_then(|map| self.position_here(m, map));
-                let place = match &m.place {
+                let place = match m.place_at(ts_core::time::now_unix()) {
                     None => self.t("not_in_raid").to_owned(),
                     Some(p) if here.is_some() => format!("{} · {}", self.map_name(&p.map), self.age(ts_core::time::now_unix() - m.seen)),
                     Some(p) if p.at.is_some() => format!("{} · {}", self.map_name(&p.map), self.t("other_raid")),

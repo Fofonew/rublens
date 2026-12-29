@@ -41,7 +41,7 @@ const AROUND: f32 = 320.0;
 /// Closest zoom, in points per meter.
 const CLOSEST: f32 = 16.0;
 /// Smallest window, in physical pixels at 100 %.
-const MIN_WINDOW: (u32, u32) = (300, 260);
+const MIN_WINDOW: (u32, u32) = (420, 260);
 
 /// Folder of the game screenshots: the one of the settings, else the usual one.
 fn screenshots_dir(settings: &Settings) -> Option<std::path::PathBuf> {
@@ -77,6 +77,12 @@ impl Purge {
     }
 }
 
+/// Asked from the window library, never set behind its back: it writes the
+/// styles of the window again now and then.
+fn level(on_top: bool) -> egui::WindowLevel {
+    if on_top { egui::WindowLevel::AlwaysOnTop } else { egui::WindowLevel::Normal }
+}
+
 fn title(locale: Locale) -> &'static str {
     crate::i18n::texts(locale).get("map.window_title")
 }
@@ -99,9 +105,8 @@ pub fn run(paths: AppPaths) -> Result<()> {
             .with_inner_size([place.width() as f32, place.height() as f32])
             .with_decorations(false)
             .with_resizable(false)
-            .with_taskbar(false)
             .with_active(false)
-            .with_always_on_top(),
+            .with_window_level(level(settings.map.on_top)),
         ..Default::default()
     };
     eframe::run_native(
@@ -152,7 +157,7 @@ fn choose_place(
     monitors: &[(ts_platform::Rect, ts_platform::Rect, bool)],
 ) -> ts_platform::Rect {
     if let Some(p) = saved {
-        let rect = ts_platform::Rect::from_xywh(p.x, p.y, p.width, p.height);
+        let rect = ts_platform::Rect::from_xywh(p.x, p.y, p.width.max(MIN_WINDOW.0), p.height.max(MIN_WINDOW.1));
         // The bar at the top must be reachable.
         let bar = ts_platform::Rect::from_xywh(p.x, p.y, p.width, 30);
         if monitors.iter().filter_map(|(m, ..)| m.intersect(&bar)).any(|r| r.width() >= 120 && r.height() >= 15) {
@@ -166,7 +171,7 @@ fn choose_place(
         return ts_platform::Rect::from_xywh(work.left + (work.width() - w) as i32 / 2, work.top + (work.height() - h) as i32 / 2, w, h);
     }
     let screen = game.or_else(|| monitors.first().map(|(m, ..)| *m)).unwrap_or(ts_platform::Rect::new(0, 0, 1920, 1080));
-    let side = (screen.height() * 38 / 100).max(MIN_WINDOW.1);
+    let side = (screen.height() * 38 / 100).max(MIN_WINDOW.0);
     let margin = (screen.height() / 60) as i32;
     ts_platform::Rect::from_xywh(screen.right - side as i32 - margin, screen.top + margin, side, side)
 }
@@ -262,6 +267,12 @@ struct MapApp {
     name_edit: String,
     code_edit: String,
     code_refused: bool,
+    /// A screenshot was taken in a raid that the logs of the game do not tell.
+    raid_missed: bool,
+    /// Folder of the game given to the worker.
+    game_dir: String,
+    /// Is the window on top? The setting reaches it once it is shown.
+    on_top_now: bool,
     copied: Option<Instant>,
     /// Marker whose card stays open.
     pinned: Option<usize>,
@@ -317,6 +328,9 @@ impl MapApp {
             panel: None,
             code_edit: String::new(),
             code_refused: false,
+            raid_missed: false,
+            game_dir: settings.general.game_dir.clone(),
+            on_top_now: settings.map.on_top,
             copied: None,
             pinned: None,
             quest_chosen: None,
@@ -364,7 +378,14 @@ impl MapApp {
             return;
         }
         let relay = self.settings.squad.relay_url.clone();
-        self.settings = store.get().map.clone();
+        let saved = store.get();
+        self.settings = saved.map.clone();
+        if saved.general.game_dir != self.game_dir {
+            self.game_dir.clone_from(&saved.general.game_dir);
+            if let Some(w) = &self.worker {
+                w.order(Order::GameDir(self.game_dir.clone()));
+            }
+        }
         if self.settings.squad.relay_url != relay {
             self.join_saved();
         }
@@ -512,6 +533,7 @@ impl MapApp {
     fn on_update(&mut self, update: Update) {
         match update {
             Update::Raid(raid) => {
+                self.raid_missed = false;
                 let same = matches!((&raid, &self.raid), (Some(a), Some(b)) if a.since == b.since);
                 self.raid = raid;
                 if !same {
@@ -531,6 +553,8 @@ impl MapApp {
             }
             Update::MarkGone => self.mark = None,
             Update::Shot(shot, at) => {
+                // Only a raid gives a position.
+                self.raid_missed = self.raid.is_none();
                 let [x, y, z] = shot.position;
                 if self.path.last().is_none_or(|(_, last)| *last < at) {
                     self.path.push((Vec3::new(x, y, z), at));
@@ -659,6 +683,19 @@ impl MapApp {
         self.follow_keyboard(ui.ctx());
 
         let full = ui.max_rect();
+        if full.height() <= panels::HEADER {
+            // Minimized: the view must not be fitted to nothing.
+            ui.ctx().request_repaint_after(REFRESH);
+            return false;
+        }
+        // The window library shows a hidden window when its level changes.
+        if self.on_top_now != self.settings.on_top && self.window.is_none_or(QuietWindow::is_shown) {
+            self.on_top_now = self.settings.on_top;
+            self.ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(level(self.on_top_now)));
+        }
+        if let Some(w) = self.window.filter(|_| !self.settings.on_top && ui.input(|i| i.pointer.any_pressed())) {
+            w.raise();
+        }
         let header = Rect::from_min_size(full.min, Vec2::new(full.width(), panels::HEADER));
         let body = Rect::from_min_max(header.left_bottom(), full.max);
         self.canvas(ui, body);
@@ -952,6 +989,8 @@ mod tests {
         assert_eq!(choose_place(Some(saved), Some(MAIN.0), &[MAIN, SIDE]), R::from_xywh(800, -1000, 900, 700));
         let r = choose_place(Some(saved), Some(MAIN.0), &[MAIN]);
         assert!(MAIN.0.contains(Point::new(r.left, r.top)), "screen unplugged: {r:?}");
+        let small = WindowPlace { width: 300, ..saved };
+        assert_eq!(choose_place(Some(small), Some(MAIN.0), &[MAIN, SIDE]).width(), MIN_WINDOW.0, "room for the buttons");
     }
 
     fn app() -> MapApp {
@@ -1042,16 +1081,94 @@ mod tests {
 
     /// Clicks at a place of the window, which does not have the keyboard.
     fn click(app: &mut MapApp, at: egui::Pos2) {
-        let ctx = app.ctx.clone();
         let button =
             |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
-        for events in [vec![egui::Event::PointerMoved(at)], vec![button(true)], vec![button(false)], vec![]] {
+        frames(app, [vec![egui::Event::PointerMoved(at)], vec![button(true)], vec![button(false)], vec![]]);
+    }
+
+    /// Draws one image for each list of events.
+    fn frames(app: &mut MapApp, images: impl IntoIterator<Item = Vec<egui::Event>>) {
+        let ctx = app.ctx.clone();
+        for events in images {
             let screen_rect = Some(Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(700.0, 500.0)));
             let input = egui::RawInput { screen_rect, focused: false, events, ..Default::default() };
             let mut output = ctx.run_ui(input, |ui| {
                 app.draw(ui);
             });
             output.textures_delta.clear();
+        }
+    }
+
+    #[test]
+    fn a_raid_the_logs_do_not_tell_is_said() {
+        let mut app = app();
+        let shot = || ts_platform::screenshots::Shot { minute: String::new(), position: [1.0, 1.0, 1.0], heading: 0.0 };
+        app.on_update(Update::Shot(shot(), SystemTime::now()));
+        assert!(app.raid_missed);
+        app.on_update(Update::Raid(Some(Raid::default())));
+        app.on_update(Update::Shot(shot(), SystemTime::now()));
+        assert!(!app.raid_missed);
+    }
+
+    #[test]
+    fn the_pin_keeps_the_map_on_top_or_not() {
+        let mut app = app();
+        app.take_map(loaded("customs"));
+        let pin = egui::pos2(700.0 - 66.0, 16.0);
+        assert!(app.settings.on_top);
+        click(&mut app, pin);
+        assert!(!app.settings.on_top);
+        click(&mut app, pin);
+        assert!(app.settings.on_top);
+    }
+
+    #[test]
+    fn a_minimized_window_keeps_the_view() {
+        let mut app = app();
+        app.take_map(loaded("customs"));
+        frames(&mut app, [vec![]]);
+        let (view, screen) = (app.view, app.canvas.screen);
+        let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, Vec2::ZERO)), ..Default::default() };
+        let mut output = app.ctx.clone().run_ui(input, |ui| {
+            app.draw(ui);
+        });
+        output.textures_delta.clear();
+        assert_eq!((app.view, app.canvas.screen), (view, screen));
+    }
+
+    #[test]
+    fn the_mouse_on_a_panel_leaves_the_map_alone() {
+        use egui::Event;
+        // Does the wheel, then a drag, change what the map shows?
+        let moves = |panel: Option<Panel>, at: egui::Pos2| {
+            let mut app = app();
+            app.take_map(loaded("customs"));
+            app.panel = panel;
+            let wheel = Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Line,
+                delta: Vec2::new(0.0, 3.0),
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Wheel,
+                modifiers: Default::default(),
+            };
+            let button =
+                |pos, pressed| Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+            let to = at + Vec2::new(-40.0, 30.0);
+            frames(&mut app, [vec![], vec![Event::PointerMoved(at)], vec![]]);
+            let start = app.view.unwrap();
+            frames(&mut app, [vec![wheel], vec![], vec![], vec![]]);
+            let zoomed = app.view.unwrap();
+            frames(&mut app, [vec![button(at, true)], vec![Event::PointerMoved(to)], vec![], vec![button(to, false)], vec![]]);
+            (zoomed.zoom != start.zoom, app.view.unwrap().center != zoomed.center)
+        };
+        let (map, panel) = (egui::pos2(200.0, 250.0), egui::pos2(560.0, 75.0));
+        assert_eq!(moves(None, panel), (true, true), "no panel there");
+        for p in [Panel::Layers, Panel::Quests, Panel::Squad] {
+            assert_eq!(moves(Some(p), map), (true, true));
+            // Between the lines too, where nothing else takes the mouse.
+            for y in (55..110).step_by(5) {
+                assert_eq!(moves(Some(p), egui::pos2(panel.x, y as f32)), (false, false), "{y}");
+            }
         }
     }
 
@@ -1237,6 +1354,6 @@ mod tests {
         let grab = |edges| Grab { cursor: Point::new(10, 10), window: R::new(0, 0, 600, 500), edges };
         assert_eq!(grabbed(&grab((false, false, false)), Point::new(15, 7), 1.0), R::new(5, -3, 605, 497));
         assert_eq!(grabbed(&grab((false, true, true)), Point::new(60, 40), 1.0), R::new(0, 0, 650, 530));
-        assert_eq!(grabbed(&grab((true, false, false)), Point::new(900, 10), 1.0), R::new(300, 0, 600, 500), "smallest width");
+        assert_eq!(grabbed(&grab((true, false, false)), Point::new(900, 10), 1.0), R::new(180, 0, 600, 500), "smallest width");
     }
 }

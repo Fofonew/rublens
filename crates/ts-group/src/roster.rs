@@ -6,12 +6,16 @@ use crate::message::{Mark, Message, Place};
 pub const MAX_MEMBERS: usize = 10;
 /// A member silent for longer than this is forgotten.
 pub const FORGET_SECS: i64 = 3 * 3600;
+/// A raid lasts less than an hour. A member who says nothing for longer is no
+/// longer in it: their program was stopped before it could tell. A position
+/// older than this is from another raid.
+pub const RAID_SECS: i64 = 75 * 60;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Member {
     pub id: String,
     pub name: String,
-    /// `None`: not in a raid.
+    /// `None`: not in a raid. See [`place_at`](Self::place_at).
     pub place: Option<Place>,
     /// Date (Unix, s) of the last message.
     pub heard: i64,
@@ -25,10 +29,15 @@ pub struct Member {
 }
 
 impl Member {
+    /// Where they are at `now` (Unix, s); `None`: not in a raid.
+    pub fn place_at(&self, now: i64) -> Option<&Place> {
+        self.place.as_ref().filter(|_| now - self.heard < RAID_SECS)
+    }
+
     /// Position to draw on `map`. In another raid of the same map, the
     /// position would mislead: it is left out.
-    pub fn position_on(&self, map: &str, raid: Option<&str>) -> Option<([f32; 3], f32)> {
-        let place = self.place.as_ref().filter(|p| p.map == map)?;
+    pub fn position_on(&self, map: &str, raid: Option<&str>, now: i64) -> Option<([f32; 3], f32)> {
+        let place = self.place_at(now).filter(|p| p.map == map)?;
         place.at.filter(|_| same_raid(raid, place.raid.as_deref()))
     }
 
@@ -63,9 +72,13 @@ impl Roster {
     }
 
     /// Takes a message received at `at` (Unix, s); `true` if something changed.
-    pub fn apply(&mut self, m: Message, at: i64) -> bool {
+    pub fn apply(&mut self, mut m: Message, at: i64) -> bool {
         if m.member == self.own {
             return false;
+        }
+        if m.position_age() > RAID_SECS {
+            // Up to 0.15.1, an old log of the game could pass for a raid.
+            m.place = None;
         }
         let seen = at.saturating_sub(m.position_age());
         let marked = at.saturating_sub(m.mark_age());
@@ -122,7 +135,7 @@ mod tests {
         assert!(!r.apply(msg("a", 2, Some(("customs", "R1", 2.0))), 111), "older message, delivered late");
         assert!(!r.apply(msg("a", 3, Some(("customs", "R1", 9.0))), 112), "replayed message");
         let a = &r.members()[0];
-        assert_eq!(a.position_on("customs", Some("R1")).unwrap().0[0], 3.0);
+        assert_eq!(a.position_on("customs", Some("R1"), 120).unwrap().0[0], 3.0);
         assert_eq!((a.seen, a.slot, r.members()[1].slot), (110, 0, 1));
     }
 
@@ -157,11 +170,26 @@ mod tests {
         let mut r = Roster::new("me");
         r.apply(msg("a", 1, Some(("customs", "R1", 1.0))), 100);
         let a = &r.members()[0];
-        assert!(a.position_on("woods", Some("R1")).is_none());
-        assert!(a.position_on("customs", Some("R2")).is_none(), "another raid of the same map");
-        assert!(a.position_on("customs", None).is_some(), "raid not known yet");
+        assert!(a.position_on("woods", Some("R1"), 120).is_none());
+        assert!(a.position_on("customs", Some("R2"), 120).is_none(), "another raid of the same map");
+        assert!(a.position_on("customs", None, 120).is_some(), "raid not known yet");
         r.apply(msg("a", 2, None), 101);
-        assert!(r.members()[0].position_on("customs", Some("R1")).is_none(), "back in the menu");
+        assert!(r.members()[0].position_on("customs", Some("R1"), 120).is_none(), "back in the menu");
+    }
+
+    #[test]
+    fn a_raid_nobody_ended_is_over() {
+        let mut r = Roster::new("me");
+        r.apply(msg("a", 1, Some(("customs", "R1", 1.0))), 100);
+        let a = &r.members()[0];
+        assert!(a.place_at(100 + 50 * 60).is_some(), "a whole raid without a screenshot");
+        assert!(a.place_at(100 + RAID_SECS).is_none(), "their program was stopped");
+        assert!(a.position_on("customs", Some("R1"), 100 + RAID_SECS).is_none());
+        // Seen for real: a raid of three weeks ago, read in an unused install.
+        let mut old = msg("a", 1_700_000_000, Some(("customs", "R1", 1.0)));
+        old.place.as_mut().unwrap().taken = Some(0);
+        r.apply(old, 200);
+        assert!(r.members()[0].place_at(200).is_none());
     }
 
     #[test]

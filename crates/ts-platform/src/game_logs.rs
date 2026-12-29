@@ -8,7 +8,7 @@
 
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use std::time::{Duration, Instant, SystemTime};
 use ts_core::GameMode;
 
 /// At most this much of a log is read at once: the mode line is short and
@@ -34,17 +34,58 @@ pub fn last_session_mode(text: &str) -> Option<GameMode> {
 }
 
 /// The game's `Logs` folder: in the folder `chosen` in the settings if it is
-/// there, else from the install location (launcher or Steam).
+/// there, else the one of the game that runs, else of the install used last.
 pub fn logs_dir(chosen: &str) -> Option<PathBuf> {
-    logs_in(chosen).or_else(|| install_dirs().into_iter().map(|d| d.join("Logs")).find(|d| d.is_dir()))
+    logs_in(chosen)
+        .or_else(|| logs_under(&crate::game::running_game_dir()?))
+        .or_else(|| used_last(install_dirs().iter().filter_map(|d| logs_under(d))))
+}
+
+/// `Logs` of an install folder. Steam puts the game in a `build` folder.
+fn logs_under(install: &Path) -> Option<PathBuf> {
+    used_last([install.join("Logs"), install.join("build").join("Logs")].into_iter().filter(|d| d.is_dir()))
+}
+
+/// A player who went from the launcher to Steam may have kept both installs.
+fn used_last(folders: impl Iterator<Item = PathBuf>) -> Option<PathBuf> {
+    let last_use = |logs: &PathBuf| latest_application_log(logs).and_then(|f| std::fs::metadata(f).ok()?.modified().ok());
+    folders.map(|d| (last_use(&d), d)).max_by_key(|(used, _)| *used).map(|(_, d)| d)
+}
+
+/// Keeps the `Logs` folder found, and looks again now and then: another install
+/// of the game may have been started since.
+#[derive(Debug, Default)]
+pub struct LogsFolder {
+    found: Option<PathBuf>,
+    looked: Option<Instant>,
+}
+
+impl LogsFolder {
+    const AGAIN: Duration = Duration::from_secs(10);
+
+    pub fn get(&mut self, chosen: &str) -> Option<&Path> {
+        if self.looked.is_none_or(|t| t.elapsed() >= Self::AGAIN) {
+            self.looked = Some(Instant::now());
+            let found = logs_dir(chosen);
+            if found != self.found {
+                tracing::info!("game logs: {found:?}");
+                self.found = found;
+            }
+        }
+        self.found.as_deref()
+    }
+
+    /// The folder in the settings changed.
+    pub fn forget(&mut self) {
+        self.looked = None;
+    }
 }
 
 /// `Logs` folder of a folder typed by the player: the one of the game, or
 /// `Logs` itself.
 pub fn logs_in(chosen: &str) -> Option<PathBuf> {
     let dir = typed_dir(chosen)?;
-    let logs = dir.join("Logs");
-    if logs.is_dir() {
+    if let Some(logs) = logs_under(&dir) {
         return Some(logs);
     }
     let is_logs = dir.file_name().is_some_and(|n| n.eq_ignore_ascii_case("Logs"));
@@ -164,6 +205,14 @@ fn follow_raid(raid: &mut Option<Raid>, line: &str) {
     }
 }
 
+/// Nothing written for this long: the raid of the log is over. A raid lasts less
+/// than an hour, and the game may write nothing until its end.
+const RAID_SILENCE: Duration = Duration::from_secs(2 * 3600);
+
+fn is_over(written: SystemTime) -> bool {
+    written.elapsed().is_ok_and(|silent| silent > RAID_SILENCE)
+}
+
 /// Follows the application log: mode picked by the player, and raid.
 #[derive(Debug, Default)]
 pub struct GameWatcher {
@@ -182,15 +231,24 @@ impl GameWatcher {
     /// the game reports one different from the previous report (the first
     /// report included).
     pub fn poll(&mut self, logs: &Path) -> Option<GameMode> {
-        let written = self.tail.read(logs)?;
+        let written = self.tail.read(logs);
+        // A game closed in a raid never writes the end of it.
+        if self.tail.modified.is_some_and(is_over) {
+            self.raid = None;
+            return last_session_mode(&written?.text).and_then(|m| self.report(m));
+        }
+        let written = written?;
         if written.new_session {
             self.raid = None;
         }
         for line in written.text.lines() {
             follow_raid(&mut self.raid, line);
         }
-        let found = last_session_mode(&written.text)?;
-        (self.mode.replace(found) != Some(found)).then_some(found)
+        last_session_mode(&written.text).and_then(|m| self.report(m))
+    }
+
+    fn report(&mut self, mode: GameMode) -> Option<GameMode> {
+        (self.mode.replace(mode) != Some(mode)).then_some(mode)
     }
 
     /// Current raid, as of the last [`poll`](Self::poll). A game that crashed
@@ -324,6 +382,47 @@ mod tests {
         assert_eq!(states[2], Some(found.clone()), "the server gives the exact map");
         assert_eq!(states[3], Some(Raid { started: true, ..found }));
         assert_eq!(states[4], None, "back in the menu");
+    }
+
+    #[test]
+    fn the_install_used_last_is_followed() {
+        let root = std::env::temp_dir().join(format!("ts-installs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let hours_ago = |h: u64| SystemTime::now() - Duration::from_secs(h * 3600);
+        let log = |install: &str, hours: u64| {
+            let session = root.join(install).join("Logs/log_1");
+            std::fs::create_dir_all(&session).unwrap();
+            let file = session.join("1 application_000.log");
+            // In a raid, never seen to end.
+            std::fs::write(&file, RAID.lines().take(4).map(|l| format!("{l}\n")).collect::<String>()).unwrap();
+            std::fs::File::options().write(true).open(&file).unwrap().set_modified(hours_ago(hours)).unwrap();
+            file
+        };
+        let launcher = log("launcher", 24 * 20);
+        log("steam/build", 1);
+        let logs = |install: &str| logs_under(&root.join(install));
+        assert_eq!(logs("steam"), Some(root.join("steam").join("build").join("Logs")));
+        assert_eq!(logs_in(root.join("steam").to_str().unwrap()), logs("steam"));
+        let both = [logs("launcher").unwrap(), logs("steam").unwrap()];
+        assert_eq!(used_last(both.clone().into_iter()), logs("steam"), "the launcher one is no longer used");
+        assert_eq!(used_last(both.into_iter().rev()), logs("steam"));
+
+        let raid = |install: &str| {
+            let mut w = GameWatcher::new();
+            w.poll(&logs(install).unwrap());
+            w.raid().map(|r| r.map.clone())
+        };
+        assert_eq!(raid("launcher"), None, "a raid of three weeks ago");
+        assert_eq!(raid("steam").as_deref(), Some("Sandbox_high"), "the game writes nothing during a raid");
+        // The log grows old while it is followed.
+        let mut w = GameWatcher::new();
+        std::fs::File::options().write(true).open(&launcher).unwrap().set_modified(hours_ago(1)).unwrap();
+        w.poll(&logs("launcher").unwrap());
+        assert!(w.raid().is_some());
+        std::fs::File::options().write(true).open(&launcher).unwrap().set_modified(hours_ago(3)).unwrap();
+        w.poll(&logs("launcher").unwrap());
+        assert!(w.raid().is_none());
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// Replays the logs of this machine:

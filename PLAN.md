@@ -740,6 +740,18 @@ Season 2 (2026-12-26) limits other extracts, but no open source lists them one b
 
 **Path.** The line joins the screenshots of the raid. They are read again from the folder when the map opens, so closing the map loses nothing. The line is dotted: between two screenshots, the way is not known.
 
+**Mates in the wrong raid, or in none (0.15.2).** Seen in a squad of four, from the messages kept by the relay: one mate was announced in a raid of 20 days before, two were never in a raid, and their positions were not drawn. The logs were looked for at the root of the install, launcher first. Steam keeps them in `build\Logs`, and an install that is no longer used still has its own. Now:
+
+- the folder of the game that runs is used first, then the install whose log was written last; it is looked for again every 10 s;
+- a log silent for 2 h has no raid in progress;
+- a mate silent for 75 min is no longer shown in a raid, and a position older than that is ignored (old versions still send some);
+- the last message, on closing, is tried a second time;
+- a screenshot with a position while no raid is known shows a warning in the squad panel.
+
+**Always on top, minimize (0.15.2).** Both are buttons next to the cross; the first is also a setting, on by default. The map now has a button in the taskbar: without it, a minimized or covered map could only be found again with the key. The key and the start of a raid also bring back a minimized map. A click on the map does not activate it, so it does not come to the front by itself either: it is raised by hand when it is not kept on top.
+
+**Mouse over a panel (0.15.2).** The background of the panels let the mouse through: the wheel scrolled the list of quests and zoomed the map behind. The panels now take the mouse.
+
 **Screenshots removed after the raid (0.15.1).** Off by default, as it touches the files of the player. The main program does it, since the map may be closed. It takes the files whose name holds a position and a minute of the raid, and moves them to the Recycle Bin. A game that closes in a raid does not start it: its log stays as it was until the game starts again.
 
 **Typing (0.15.1).** The window never takes the keyboard by itself. The fields waited for `Response::has_focus`, which is only true once the window has the keyboard, so nothing could be typed. A click on a field now asks for the keyboard; leaving the field or the window gives it back.

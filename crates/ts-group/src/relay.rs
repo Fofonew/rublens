@@ -261,7 +261,14 @@ impl Relay {
             pending = match to_send.recv_timeout(pause) {
                 Ok(newer) => Some(newer),
                 Err(RecvTimeoutError::Timeout) => Some(message),
-                Err(RecvTimeoutError::Disconnected) => return,
+                // The player leaves: one last try, or the mates would still see
+                // them in the raid.
+                Err(RecvTimeoutError::Disconnected) => {
+                    if !limited {
+                        let _ = self.send(&message);
+                    }
+                    return;
+                }
             };
         }
     }

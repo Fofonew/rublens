@@ -408,6 +408,8 @@ pub struct MapSettings {
     pub toggle: Option<Hotkey>,
     /// Open the map when a raid loads, close it when the raid ends.
     pub auto_open: bool,
+    /// Keep the map over the other windows, the game included.
+    pub on_top: bool,
     /// Center the map on the player at each screenshot.
     pub follow: bool,
     /// Zoom in on the player when the map is centered at a screenshot.
@@ -438,6 +440,7 @@ impl Default for MapSettings {
         MapSettings {
             toggle: Some(Hotkey::must("F8")),
             auto_open: true,
+            on_top: true,
             follow: true,
             zoom: true,
             place_names: true,

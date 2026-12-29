@@ -144,6 +144,7 @@ A map opens when a raid loads, and closes when you are back in the menu. If you 
 - At each screenshot, the map centers on you and zooms in. Both can be turned off, in **Layers** or in the settings.
 - The settings can also remove the screenshots of a raid when it ends (off by default). They go to the Recycle Bin. Only those with a position are removed.
 - The Quests panel lists the quests of this map, with a search in the language of Rublens or in English. Your open quests are ticked from TarkovTracker. The others are below, with what locks them: tick any of them to show it too. Click a name to see where to go; the others step back. A click on any marker keeps its card open.
+- The pin at the top keeps the map over the other windows, or not. The button next to it minimizes the map to the taskbar.
 - F8 hides and shows the map. The game keeps the focus: the map only takes the keyboard while you type a name or a code.
 
 **Squad.** Create a squad on the map and send the invite code to your mates. From then on, each screenshot shows your position on their maps, and theirs on yours, with its age. A mate in another raid is listed, not drawn. A right click on the map shows a place to the squad, with your color; a right click on it takes it back. Each player shows one place at a time. It stays at the edge of the map when it is out of sight, and goes at the end of the raid. You stay in the squad from one raid to the next, until you leave it. While the map is closed, nothing is sent.

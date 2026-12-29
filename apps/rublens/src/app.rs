@@ -27,7 +27,7 @@ use ts_input::{HotkeyEvent, HotkeyListener};
 use ts_ocr::WinOcr;
 use ts_overlay::{Card, Overlay, OverlayEvent, PanelRequest, ShowRequest, Style, TrayEntry, TrayMenu, external};
 use ts_platform::game::{find_game_window, refresh_game_window, ui_scale_for};
-use ts_platform::game_logs::GameWatcher;
+use ts_platform::game_logs::{GameWatcher, LogsFolder};
 use ts_platform::game_settings::LanguageWatcher;
 use ts_platform::{GameWindow, Point, Rect};
 use ts_scan::{
@@ -123,7 +123,7 @@ struct App {
     game_checked: Option<Instant>,
     /// Follows the PvP / PvE mode the player picks in the game.
     game_watcher: GameWatcher,
-    game_logs: Option<std::path::PathBuf>,
+    game_logs: LogsFolder,
     config_mtime: Option<SystemTime>,
     config_checked: Instant,
     tray_refreshed: Instant,
@@ -273,7 +273,6 @@ pub fn run(paths: AppPaths, just_updated: bool) -> Result<()> {
     let store = Arc::new(store);
     let progress = tracked_progress(&store.get(), &paths);
     let settings = Arc::new(store.get().with_progress(progress.as_ref()));
-    let game_logs = ts_platform::game_logs::logs_dir(&settings.general.game_dir);
 
     let update_dir = paths.cache_dir.join("update");
     if !just_updated && updates_itself(&settings) && update::install_staged(&update_dir) {
@@ -330,7 +329,7 @@ pub fn run(paths: AppPaths, just_updated: bool) -> Result<()> {
         game: None,
         game_checked: None,
         game_watcher: GameWatcher::new(),
-        game_logs,
+        game_logs: LogsFolder::default(),
         config_checked: Instant::now(),
         tray_refreshed: Instant::now(),
         started: Instant::now(),
@@ -655,13 +654,9 @@ impl App {
 
     /// The game reported a mode (main menu choice): the prices follow it.
     fn follow_game_mode(&mut self) {
-        if self.game_logs.is_none() && self.game.is_some() {
-            // Installed or moved since the start.
-            self.game_logs = ts_platform::game_logs::logs_dir(&self.settings.general.game_dir);
-        }
-        let Some(logs) = self.game_logs.clone() else { return };
+        let Some(logs) = self.game_logs.get(&self.settings.general.game_dir) else { return };
         // The raids are followed too: read whatever the setting.
-        let Some(mode) = self.game_watcher.poll(&logs) else { return };
+        let Some(mode) = self.game_watcher.poll(logs) else { return };
         if self.settings.general.follow_game_mode && mode != self.settings.general.game_mode {
             tracing::info!("game mode from the game logs: {mode:?}");
             self.set_mode(mode);
@@ -1646,7 +1641,7 @@ impl App {
     /// Applies the saved settings, completed by the tracker.
     fn use_settings(&mut self, saved: &Settings) {
         if saved.general.game_dir != self.settings.general.game_dir {
-            self.game_logs = ts_platform::game_logs::logs_dir(&saved.general.game_dir);
+            self.game_logs.forget();
         }
         let (new, old) = (tracker_config(saved), tracker_config(&self.settings));
         // Another character: its last known progress, until the next read.

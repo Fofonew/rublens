@@ -99,6 +99,17 @@ mod imp {
     }
 
     fn process_exe_name(hwnd: HWND) -> Option<String> {
+        process_exe(hwnd)?.rsplit(['\\', '/']).next().map(str::to_owned)
+    }
+
+    /// Folder of the executable of the game that runs.
+    pub fn running_game_dir() -> Option<std::path::PathBuf> {
+        let game = find_game_window()?;
+        let exe = process_exe(HWND(game.hwnd as *mut core::ffi::c_void))?;
+        std::path::Path::new(&exe).parent().map(Into::into)
+    }
+
+    fn process_exe(hwnd: HWND) -> Option<String> {
         let mut pid = 0u32;
         unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
         if pid == 0 {
@@ -111,8 +122,7 @@ mod imp {
             let res = QueryFullProcessImageNameW(handle, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut len);
             let _ = CloseHandle(handle);
             res.ok()?;
-            let full = String::from_utf16_lossy(&buf[..len as usize]);
-            full.rsplit(['\\', '/']).next().map(str::to_owned)
+            Some(String::from_utf16_lossy(&buf[..len as usize]))
         }
     }
 
@@ -142,7 +152,7 @@ mod imp {
 }
 
 #[cfg(windows)]
-pub use imp::{find_game_window, is_foreground, refresh_game_window};
+pub use imp::{find_game_window, is_foreground, refresh_game_window, running_game_dir};
 
 #[cfg(test)]
 mod tests {

@@ -321,24 +321,94 @@ impl QuietWindow {
         let _ = (typing, before);
     }
 
-    /// Shows the window if it was hidden, hides it otherwise. The focus stays
-    /// where it is.
+    /// Shows the window if it was hidden, minimized or covered, hides it
+    /// otherwise. The focus stays where it is.
     pub fn toggle(self) {
+        if !self.is_shown() || self.is_covered() {
+            return self.show();
+        }
         #[cfg(windows)]
         unsafe {
-            use windows::Win32::UI::WindowsAndMessaging::{IsWindowVisible, SW_HIDE, SW_SHOWNOACTIVATE, ShowWindowAsync};
-            let visible = IsWindowVisible(self.hwnd()).as_bool();
-            let _ = ShowWindowAsync(self.hwnd(), if visible { SW_HIDE } else { SW_SHOWNOACTIVATE });
+            use windows::Win32::UI::WindowsAndMessaging::{SW_HIDE, ShowWindowAsync};
+            let _ = ShowWindowAsync(self.hwnd(), SW_HIDE);
         }
     }
 
-    /// Shows the window if it is hidden, without giving it the keyboard.
-    pub fn show(self) {
+    /// Neither hidden nor minimized; another window may cover it.
+    pub fn is_shown(self) -> bool {
         #[cfg(windows)]
         unsafe {
-            use windows::Win32::UI::WindowsAndMessaging::{IsWindowVisible, SW_SHOWNOACTIVATE, ShowWindowAsync};
-            if !IsWindowVisible(self.hwnd()).as_bool() {
+            use windows::Win32::UI::WindowsAndMessaging::{IsIconic, IsWindowVisible};
+            IsWindowVisible(self.hwnd()).as_bool() && !IsIconic(self.hwnd()).as_bool()
+        }
+        #[cfg(not(windows))]
+        false
+    }
+
+    /// Is another window over the middle of this one?
+    fn is_covered(self) -> bool {
+        #[cfg(windows)]
+        unsafe {
+            use windows::Win32::Foundation::POINT;
+            use windows::Win32::UI::WindowsAndMessaging::{GA_ROOT, GetAncestor, WindowFromPoint};
+            let Some(r) = self.rect() else { return false };
+            let over = WindowFromPoint(POINT { x: r.center().x, y: r.center().y });
+            !over.is_invalid() && GetAncestor(over, GA_ROOT) != self.hwnd()
+        }
+        #[cfg(not(windows))]
+        false
+    }
+
+    /// Shows the window in front of the others, without giving it the keyboard.
+    pub fn show(self) {
+        #[cfg(windows)]
+        if !self.is_shown() {
+            unsafe {
+                use windows::Win32::UI::WindowsAndMessaging::{SW_SHOWNOACTIVATE, ShowWindowAsync};
                 let _ = ShowWindowAsync(self.hwnd(), SW_SHOWNOACTIVATE);
+            }
+        }
+        self.raise();
+    }
+
+    /// Minimizes the window to the taskbar.
+    pub fn minimize(self) {
+        #[cfg(windows)]
+        unsafe {
+            use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, SW_MINIMIZE, SW_SHOWMINNOACTIVE, ShowWindowAsync};
+            // With the keyboard, it goes to the next window; otherwise nothing
+            // else changes.
+            let ours = GetForegroundWindow() == self.hwnd();
+            let _ = ShowWindowAsync(self.hwnd(), if ours { SW_MINIMIZE } else { SW_SHOWMINNOACTIVE });
+        }
+    }
+
+    /// Puts the window over all the others, or among them again.
+    fn set_on_top(self, on: bool) {
+        #[cfg(windows)]
+        unsafe {
+            use windows::Win32::UI::WindowsAndMessaging::{
+                HWND_NOTOPMOST, HWND_TOPMOST, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos,
+            };
+            let level = if on { HWND_TOPMOST } else { HWND_NOTOPMOST };
+            let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS;
+            if let Err(e) = SetWindowPos(self.hwnd(), Some(level), 0, 0, 0, 0, flags) {
+                tracing::warn!("window level not changed: {e}");
+            }
+        }
+        #[cfg(not(windows))]
+        let _ = on;
+    }
+
+    /// Brings the window in front of the others once, without giving it the
+    /// keyboard: a click on it does not, as it is never activated.
+    pub fn raise(self) {
+        #[cfg(windows)]
+        unsafe {
+            use windows::Win32::UI::WindowsAndMessaging::{GWL_EXSTYLE, GetWindowLongPtrW, WS_EX_TOPMOST};
+            if GetWindowLongPtrW(self.hwnd(), GWL_EXSTYLE) & WS_EX_TOPMOST.0 as isize == 0 {
+                self.set_on_top(true);
+                self.set_on_top(false);
             }
         }
     }
@@ -366,13 +436,14 @@ impl QuietWindow {
         None
     }
 
-    /// Moves the window, always on top, without giving it the focus.
+    /// Moves the window without giving it the focus. It stays over or under the
+    /// others as it was.
     pub fn place(self, rect: crate::Rect) {
         #[cfg(windows)]
         unsafe {
-            use windows::Win32::UI::WindowsAndMessaging::{HWND_TOPMOST, SWP_NOACTIVATE, SetWindowPos};
+            use windows::Win32::UI::WindowsAndMessaging::{SWP_NOACTIVATE, SWP_NOZORDER, SetWindowPos};
             let (w, h) = (rect.width() as i32, rect.height() as i32);
-            if let Err(e) = SetWindowPos(self.hwnd(), Some(HWND_TOPMOST), rect.left, rect.top, w, h, SWP_NOACTIVATE) {
+            if let Err(e) = SetWindowPos(self.hwnd(), None, rect.left, rect.top, w, h, SWP_NOACTIVATE | SWP_NOZORDER) {
                 tracing::warn!("window not placed: {e}");
             }
         }

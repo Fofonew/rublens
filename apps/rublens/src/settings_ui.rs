@@ -775,6 +775,7 @@ impl SettingsApp {
         let texts = self.texts();
         for (text, on) in [
             (texts.get("settings.map_auto_open"), &mut self.edit.map.auto_open),
+            (texts.get("settings.map_on_top"), &mut self.edit.map.on_top),
             (texts.get("settings.map_follow"), &mut self.edit.map.follow),
             (texts.get("settings.map_zoom"), &mut self.edit.map.zoom),
             (texts.get("settings.map_place_names"), &mut self.edit.map.place_names),

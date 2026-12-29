@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use ts_group::{InviteCode, Link, Mark, Message, Place, RelayConfig};
-use ts_platform::game_logs::{GameWatcher, Raid};
+use ts_platform::game_logs::{GameWatcher, LogsFolder, Raid};
 use ts_platform::screenshots::{self, FolderWatch, Shot};
 
 /// Between two looks at the logs of the game.
@@ -14,7 +14,7 @@ const LOG_POLL: Duration = Duration::from_secs(1);
 /// Between two looks for a folder that does not exist yet.
 const FOLDER_RETRY: Duration = Duration::from_secs(5);
 /// Time given to the last message of a member who leaves.
-const GOODBYE: Duration = Duration::from_secs(2);
+const GOODBYE: Duration = Duration::from_secs(4);
 
 #[derive(Debug, Clone)]
 pub struct Squad {
@@ -30,6 +30,8 @@ pub enum Order {
     /// Place shown to the squad; `None` takes it back. Its raid is filled in
     /// here.
     Mark(Option<Mark>),
+    /// Folder of the game typed in the settings.
+    GameDir(String),
     /// Says goodbye, then answers.
     Quit(Sender<()>),
 }
@@ -64,7 +66,7 @@ impl Worker {
         let (update_tx, updates) = unbounded();
         let shots = screenshots.clone().map_or_else(never, |dir| watch_folder(dir, FOLDER_RETRY));
         let mut state = State {
-            logs: None,
+            logs: LogsFolder::default(),
             game_dir,
             screenshots,
             game_open,
@@ -89,6 +91,11 @@ impl Worker {
                         Ok(Order::Mark(mark)) => {
                             state.mark = mark;
                             state.announce();
+                        }
+                        Ok(Order::GameDir(dir)) => {
+                            state.game_dir = dir;
+                            state.logs.forget();
+                            state.follow_game();
                         }
                         Ok(Order::Quit(done)) => {
                             state.leave();
@@ -153,7 +160,7 @@ fn watch_folder(dir: PathBuf, retry: Duration) -> Receiver<()> {
 
 struct State {
     game_dir: String,
-    logs: Option<PathBuf>,
+    logs: LogsFolder,
     screenshots: Option<PathBuf>,
     game_open: fn() -> bool,
     game: GameWatcher,
@@ -175,10 +182,7 @@ impl State {
     }
 
     fn follow_game(&mut self) {
-        if self.logs.is_none() {
-            self.logs = ts_platform::game_logs::logs_dir(&self.game_dir);
-        }
-        let Some(logs) = &self.logs else { return };
+        let Some(logs) = self.logs.get(&self.game_dir) else { return };
         self.game.poll(logs);
         // A game closed in a raid leaves its log as it was.
         let raid = self.game.raid().filter(|_| (self.game_open)()).cloned();

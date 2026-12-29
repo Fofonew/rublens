@@ -528,10 +528,11 @@ impl MapApp {
 
     /// Position of a mate, if they are in this raid and on this map.
     pub(super) fn position_here(&self, m: &ts_group::Member, map: &Loaded) -> Option<([f32; 3], f32)> {
-        let theirs = m.place.as_ref()?;
+        let now = ts_core::time::now_unix();
+        let theirs = m.place_at(now)?;
         let same_map = same_image(&theirs.map, map);
         let raid = if self.on_raid_map() { self.raid.as_ref().and_then(|r| r.id.as_deref()) } else { None };
-        same_map.then(|| m.position_on(&theirs.map, raid)).flatten()
+        same_map.then(|| m.position_on(&theirs.map, raid, now)).flatten()
     }
 
     /// What is known of a marker, beside `at`.
