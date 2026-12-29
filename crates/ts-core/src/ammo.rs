@@ -250,8 +250,14 @@ mod tests {
             item("salewa", None, None),
             other,
         ];
-        let trader =
-            crate::Trader { id: "p".into(), name: "Prapor".into(), normalized_name: "prapor".into(), image_link: None, pay_rates: vec![] };
+        let trader = crate::Trader {
+            id: "p".into(),
+            name: "Prapor".into(),
+            normalized_name: "prapor".into(),
+            image_link: None,
+            pay_rates: vec![],
+            levels: vec![],
+        };
         Catalog::new(
             crate::GameMode::Regular,
             crate::Locale::En,
@@ -269,7 +275,7 @@ mod tests {
 
     #[test]
     fn the_verdict_follows_what_the_player_can_buy() {
-        use crate::progress::{Manual, Progress};
+        use crate::progress::{Manual, Progress, SeenTraders};
         use AmmoVerdict::*;
         use std::collections::BTreeMap;
         let c = catalog();
@@ -277,7 +283,7 @@ mod tests {
         let buyer = |tracker: Option<&Progress>, level: Option<u8>, quest: Option<bool>| {
             let traders = level.map(|l| ("prapor".to_owned(), l)).into_iter().collect();
             let quests = quest.map(|q| ("quest".to_owned(), q)).into_iter().collect();
-            Buyer::new(&c, tracker, Manual { traders: &traders, quests: &quests })
+            Buyer::new(&c, tracker, &SeenTraders::new(), Manual { traders: &traders, quests: &quests })
         };
         let is = |b: &Buyer, expected: [AmmoVerdict; 7]| {
             let ids = ["a", "b", "q", "top", "weak", "pack", "other"];
@@ -295,7 +301,12 @@ mod tests {
         assert_eq!(buyer(Some(&tracker), Some(3), Some(false)), buyer(None, Some(3), None));
 
         // Nothing known about the traders: no verdict at all.
-        assert_eq!(Buyer::new(&c, Some(&Progress::default()), Manual { traders: &no_level, quests: &no_quest }), None);
+        assert_eq!(Buyer::new(&c, Some(&Progress::default()), &SeenTraders::new(), Manual { traders: &no_level, quests: &no_quest }), None);
+        // What the game showed wins over the tracker, not over the player.
+        let seen = [("p".to_owned(), 3)].into();
+        let by_hand = BTreeMap::from([("prapor".to_owned(), 2)]);
+        let level = |traders| Buyer::new(&c, Some(&tracker), &seen, Manual { traders, quests: &no_quest }).unwrap().level("p");
+        assert_eq!((level(&no_level), level(&by_hand)), (3, 2));
         // An offer not unlocked yet is told, with what it asks.
         let locked = |b: &Buyer, id: &str| judge(c.item_by_id(id).unwrap(), &c, b).unwrap().locked.map(|o| (o.level, o.quest.is_some()));
         assert_eq!(locked(&buyer(None, Some(1), None).unwrap(), "b"), Some((3, false)));

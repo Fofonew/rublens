@@ -639,6 +639,7 @@ pub fn sample_card(fields: OverlayFields, rules: &SellRules, labels: &Labels, mo
         normalized_name: "peacekeeper".into(),
         image_link: None,
         pay_rates: vec![],
+        levels: vec![],
     }];
     let catalog = Catalog::new(mode, Locale::En, ts_core::DataOrigin::Network, 1_000, vec![item], traders, FleaMarket::default());
     let it = catalog.item(0).expect("sample item");
@@ -703,6 +704,7 @@ mod tests {
             normalized_name: "therapist".into(),
             image_link: None,
             pay_rates: vec![],
+            levels: vec![],
         }];
         Catalog::new(GameMode::Regular, Locale::En, DataOrigin::Network, 1_000, items, traders, FleaMarket::default())
     }

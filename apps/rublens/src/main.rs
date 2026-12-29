@@ -71,6 +71,10 @@ struct Cli {
     /// the other, and prints what it holds. LANGUAGE: that of the game (en, fr…).
     #[arg(long, num_args = 2, value_names = ["LANGUAGE", "FOLDER"], hide = true)]
     inventory_preview: Option<Vec<String>>,
+    /// Internal use: prints the levels of the traders on a full-screen capture
+    /// IN.png of the page of a trader. LANGUAGE: that of the game (en, fr…).
+    #[arg(long, num_args = 2, value_names = ["LANGUAGE", "IN"], hide = true)]
+    traders_preview: Option<Vec<String>>,
     /// Internal use: draws the card shown for the cursor at X Y on a full-screen
     /// capture IN.png of the game into OUT.png, without showing anything.
     #[arg(long, num_args = 4, value_names = ["IN", "X", "Y", "OUT"], hide = true)]
@@ -139,6 +143,15 @@ fn main() -> ExitCode {
     }
     if let Some([language, folder]) = cli.inventory_preview.as_deref() {
         return match app::inventory_preview(&paths, language, std::path::Path::new(folder)) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("{e:#}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+    if let Some([language, file]) = cli.traders_preview.as_deref() {
+        return match app::traders_preview(&paths, language, std::path::Path::new(file)) {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
                 eprintln!("{e:#}");

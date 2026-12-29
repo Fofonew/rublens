@@ -33,7 +33,7 @@ pub use catalog::{Catalog, DataOrigin};
 pub use image::RgbImage;
 pub use locale::{Locale, Script};
 pub use matcher::{Match, NameField, NameIndex, SearchOptions};
-pub use model::{FleaMarket, GameMode, Item, ItemFlags, PayRate, Trader, TraderOffer};
+pub use model::{FleaMarket, GameMode, Item, ItemFlags, LoyaltyLevel, PayRate, Trader, TraderOffer};
 pub use needs::{NeedMode, Needs, Want};
 pub use pricing::{AdviceReason, BestSale, FeeContext, FleaQuote, FleaReference, PriceSummary, SellAdvice, SellRules, TraderQuote, advise};
 pub use progress::{Buyer, Counts, Manual, Progress};

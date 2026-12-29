@@ -543,7 +543,7 @@ impl Search<'_> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use ts_platform::Point;
 
@@ -553,7 +553,7 @@ mod tests {
     }
 
     /// The image at another size, as the game would draw it.
-    fn resized(f: &Frame, zoom: f32) -> Frame {
+    pub(crate) fn resized(f: &Frame, zoom: f32) -> Frame {
         let (width, height) = ((f.width as f32 * zoom) as u32, (f.height as f32 * zoom) as u32);
         let mut bgra = Vec::new();
         for y in 0..height {

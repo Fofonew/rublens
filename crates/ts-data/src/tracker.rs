@@ -5,6 +5,7 @@
 //! player: it stays available offline, and the settings window, which is
 //! another process, shows it.
 
+use crate::raw::hundredths;
 use crate::source::HttpSource;
 use crossbeam_channel::{Receiver, RecvTimeoutError, Sender, unbounded};
 use serde::{Deserialize, Serialize};
@@ -19,7 +20,7 @@ use ts_core::{Counts, GameMode, Progress};
 const INTEL_CENTER: &str = "5d484fdf654e7600691aadf8";
 /// What is kept of an answer. Increment it when more is: an unchanged answer
 /// would otherwise never fill the new fields.
-const STATE_FORMAT: u32 = 3;
+const STATE_FORMAT: u32 = 4;
 /// Longest wait after failures.
 const MAX_BACKOFF: Duration = Duration::from_secs(3600);
 
@@ -296,6 +297,8 @@ struct RawProgress {
     pmc_faction: Option<String>,
     #[serde(default)]
     player_level: Option<f64>,
+    #[serde(default)]
+    game_edition: Option<f64>,
 }
 
 #[derive(Deserialize)]
@@ -322,6 +325,8 @@ struct RawTrader {
     /// Lenient: an odd value must not lose the rest of the answer.
     #[serde(default)]
     level: Option<f64>,
+    #[serde(default)]
+    reputation: Option<f64>,
 }
 
 impl RawProgress {
@@ -332,6 +337,7 @@ impl RawProgress {
         // Without a single module, the hideout was never filled in: level 0
         // would be a guess.
         let intel_center_level = (!modules.is_empty()).then(|| modules.iter().filter_map(level).max().unwrap_or(0).min(3));
+        let reputation = self.traders_progress.iter().filter_map(|t| Some((t.id.clone(), hundredths(t.reputation?)))).collect();
         let traders: BTreeMap<_, _> =
             self.traders_progress.into_iter().filter_map(|t| Some((t.id, (t.level? as u8).clamp(1, MAX_TRADER_LEVEL)))).collect();
         let counts = |v: Vec<RawDone>| {
@@ -342,6 +348,8 @@ impl RawProgress {
         let active_quests = self.tasks_progress.iter().filter(|d| d.active == Some(true) && !d.complete).map(|d| d.id.clone()).collect();
         Progress {
             traders,
+            reputation,
+            edition: self.game_edition.map(|e| e as u8),
             quests: done(self.tasks_progress),
             intel_center_level,
             closed_quests,
@@ -389,6 +397,7 @@ mod tests {
         );
         assert_eq!(p.quests, ["q1".to_owned()].into());
         assert_eq!(p.traders, [("54cb".to_owned(), 2), ("odd".to_owned(), 4)].into());
+        assert_eq!((p.reputation.get("54cb"), p.reputation.get("null"), p.edition), (Some(&35), None, Some(1)));
         assert_eq!(p.intel_center_level, Some(2));
         assert_eq!((p.level, p.active_quests), (Some(10), ["q2".to_owned()].into()));
         assert_eq!((p.closed_quests, p.faction), (["q3".to_owned()].into(), Some("USEC".into())));
@@ -465,6 +474,10 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("rublens-real-progress-{}", std::process::id()));
         let source = std::sync::Arc::new(crate::HttpSource::new("https://localhost:9", secs(1), "test"));
         let catalog = crate::Loader::new(source, crate::DiskCache::new(dir)).load_local(mode, ts_core::Locale::En).expect("snapshot");
+        for t in catalog.traders().iter().filter(|t| t.pays_by_level()) {
+            let stored = (progress.traders.get(&t.id), progress.reputation.get(&t.id));
+            println!("{}: stored {stored:?}, level {:?}", t.normalized_name, progress.trader_level(t, catalog.needs().quests()));
+        }
         for name in ["Spark plug", "Bolts", "Salewa first aid kit", "Dorm room 206 key", "Gas analyzer", "CPU fan"] {
             let Some(item) = catalog.items().iter().find(|i| i.name == name) else { continue };
             let count = |m| {

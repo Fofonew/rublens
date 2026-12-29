@@ -19,6 +19,17 @@ impl View {
         View { center: area.center().to_vec2(), zoom: fit_zoom(area, screen), target: None }
     }
 
+    /// Centered on `center` (map units), at rest.
+    pub fn at(center: [f32; 2], zoom: f32) -> View {
+        View { center: center.into(), zoom, target: None }
+    }
+
+    /// Center and zoom once the movement in progress ends.
+    pub fn goal(self) -> ([f32; 2], f32) {
+        let (center, zoom) = self.target.unwrap_or((self.center, self.zoom));
+        (center.into(), zoom)
+    }
+
     pub fn to_screen(self, screen: Rect, p: [f32; 2]) -> Pos2 {
         screen.center() + (Vec2::from(p) - self.center) * self.zoom
     }

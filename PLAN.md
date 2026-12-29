@@ -802,3 +802,15 @@ The first two rows of the stash never had a price label: the game adds a blue re
 ---
 
 Sources: [RatScanner](https://github.com/RatScanner/RatScanner) · [RatEye](https://github.com/RatScanner/RatEye) · [tarkov.dev schema](https://github.com/the-hideout/tarkov-api) · [Patch 1.3.5.0, GameLeap](https://www.gameleap.com/articles/escape-from-tarkov-1-3-5-0-patch-notes-all-changes) · [Patch 1.3.5.0, patched.gg](https://patched.gg/games/escape-from-tarkov/patch-1350) · [Tauri v2 for an overlay (DEV)](https://dev.to/manasightgg/why-i-chose-tauri-v2-for-a-desktop-overlay-in-2026-597h) · [Tarkov Bazaar](https://www.overwolf.com/app/chaisoft-tarkov_bazaar)
+
+**Levels of the traders (0.16.1).** Reported by the user: level 2 on the pages of TarkovTracker, level 1 in Rublens. The answer of its API keeps the last value stored, while the pages work the level out from the character and the quests done.
+
+| Source | For | Against | Kept |
+|---|---|---|---|
+| Level of the API | Nothing to do | Often old: 1 instead of 2 for six traders of seven | As a minimum |
+| Same calculation as the pages: level of the character, reputation of the quests done, 0.20 from Edge of Darkness on | Follows the quests; the rules are in the tarkov.dev data | Up to 0.30 short, or 0.15 over, on the reputation shown by the pages | Without anything better |
+| **Screens of the traders in the game** | The truth; one screen shows every trader | The player must open it once | First, unless a level is set by hand after it |
+
+The badges are read by counting strokes (I, II, III) or by the solid foot of the crown, and the names with the letters of the game font: 9 traders in 27 ms on a real capture, nothing found on the other captures. Two reads in a row must agree. The latest of the two wins between a level set by hand and one read in the game: a level read replaces the one set by hand, which was often forgotten, once it is saved and when the logs tell the mode. Badges under 13 pixels (below 1600×900) are not read: a crown looks like III there. Two screens are read: the page of a trader (one row at the top) and the list of the traders (centered rows, larger names, no badge on a locked trader). I, II and the crown come from real captures; III was only checked on drawn badges, no capture of it was found.
+
+**View of each map (0.16.1).** The window came back to its place, but the map started whole at each raid. Its center and zoom are now kept by map, in the cache rather than in the settings: they change at every drag, and each change of the settings makes the application read them again. They are written after one second at rest, and when the window closes.

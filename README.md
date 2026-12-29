@@ -41,7 +41,7 @@ The first row of the card says where to sell. The flea fee is deducted, with the
 
 - The flea is advised when it pays at least 10 % more than the best trader, fee deducted. The threshold can be changed, as well as a minimum gain in roubles.
 - Otherwise the card advises the trader and shows the gap.
-- Traders pay more at each loyalty level. The Character tab of the settings takes them from TarkovTracker, or from you.
+- Traders pay more at each loyalty level. Rublens reads them in the game: open the list of the traders or the page of one of them, out of raid, and the levels of all of them are known (from 1600×900 up). Until then they come from TarkovTracker, or from you, in the Character tab of the settings.
 - The price of a weapon at a trader, marked ≈, is the one with its standard parts. Other parts change it, and so does wear.
 - The fee takes the Intelligence Center level and the Hideout management skill into account.
 
@@ -147,7 +147,7 @@ A map opens when a raid loads, and closes when you are back in the menu. If you 
 
 - Press the screenshot key of the game: the map shows where you are, which way you look, and on which floor. The game writes this in the name of the screenshot. Rublens reads the name, not the image.
 - **Layers** turns on extracts, transits, your quests, spawns, bosses, locked doors, switches, hazards, stationary weapons, BTR stops and containers. The names follow the language of Rublens.
-- The wheel zooms, dragging moves the map, a double click shows it whole. Point at a marker for its details.
+- The wheel zooms, dragging moves the map, a double click shows it whole. Point at a marker for its details. Each map opens again where you left it, with the same zoom, and so does the window.
 - Extracts say what they ask for: a key, an item, a price, a green flare, no backpack… and how often they are open. These conditions are updated once a day, without a new version. In the seasonal mode, prices are those of the season; its other restrictions are not all known, and the map says so.
 - Your screenshots of the raid are joined by a dotted line: your path. **Layers** turns it off.
 - At each screenshot, the map centers on you and zooms in. Both can be turned off, in **Layers** or in the settings.

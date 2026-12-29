@@ -371,7 +371,14 @@ mod tests {
             DataOrigin::Network,
             0,
             vec![item],
-            vec![Trader { id: "t1".into(), name: "Prapor".into(), normalized_name: "prapor".into(), image_link: None, pay_rates: vec![] }],
+            vec![Trader {
+                id: "t1".into(),
+                name: "Prapor".into(),
+                normalized_name: "prapor".into(),
+                image_link: None,
+                pay_rates: vec![],
+                levels: vec![],
+            }],
             FleaMarket::default(),
         )
     }
@@ -384,11 +391,12 @@ mod tests {
             normalized_name: id.into(),
             image_link: None,
             pay_rates: vec![PayRate { level: 1, per_10k: rates[0] }, PayRate { level: 2, per_10k: rates[1] }],
+            levels: vec![],
         };
         let traders = vec![trader("mechanic", [4400, 4600]), trader("peacekeeper", [4500, 4700])];
         let c = Catalog::new(GameMode::Season, Locale::En, DataOrigin::Network, 0, items, traders, FleaMarket::default());
         let levels = [("mechanic".to_owned(), level)].into();
-        let buyer = Buyer::new(&c, None, Manual { traders: &levels, quests: &Default::default() });
+        let buyer = Buyer::new(&c, None, &Default::default(), Manual { traders: &levels, quests: &Default::default() });
         summarize(&c.items()[0], &c, &SellRules::default(), buyer.as_ref())
     }
 

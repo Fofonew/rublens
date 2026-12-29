@@ -21,6 +21,7 @@ use ts_capture::{GdiCapturer, ScreenCapturer};
 use ts_config::{AppPaths, ConfigStore, DisplayMode, Hotkey, LanguageSetting, Settings};
 use ts_core::amount::undercut;
 use ts_core::pricing::summarize;
+use ts_core::progress::SeenTraders;
 use ts_core::{AmmoAdvice, AmmoVerdict, Buyer, Catalog, GameMode, Item, Locale, Progress};
 use ts_data::{CatalogStore, DataConfig, DataService, IconConfig, IconStore, TrackerConfig, TrackerService, TrackerState};
 use ts_input::{HotkeyEvent, HotkeyListener};
@@ -99,6 +100,8 @@ struct App {
     /// Reads the stash in the menus.
     memory: Option<StashMemory>,
     remembered: Remembered,
+    /// Levels of the traders seen in the game, in the current mode.
+    seen_traders: SeenTraders,
     paths: AppPaths,
     store: Arc<ConfigStore>,
     /// Settings in use: the saved ones, completed by the tracker.
@@ -323,10 +326,42 @@ impl Remembered {
     }
 }
 
-/// Reader of the stash, while the game is out of raid.
+fn traders_file(cache: &Path, mode: GameMode) -> PathBuf {
+    cache.join(format!("traders-{mode}.json").to_lowercase().replace(' ', "-"))
+}
+
+/// Levels of the traders the game showed last; empty when turned off.
+pub fn seen_traders(s: &Settings, paths: &AppPaths) -> SeenTraders {
+    if !s.progress.read_traders {
+        return SeenTraders::new();
+    }
+    let file = std::fs::read(traders_file(&paths.cache_dir, s.general.game_mode)).ok();
+    file.and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+}
+
+/// The next look is for the traders rather than the stash: one in four, so that
+/// the rows of the stash are still seen while scrolling, or at once to confirm
+/// a first read.
+fn traders_turn(turn: u8, look: &SeenTraders) -> bool {
+    turn.is_multiple_of(4) || !look.is_empty()
+}
+
+/// Levels known after a look at the screen, which may miss some traders;
+/// `None` when it says the same as before.
+fn add_traders(known: &SeenTraders, look: &SeenTraders) -> Option<SeenTraders> {
+    let mut all = known.clone();
+    all.extend(look.iter().map(|(id, &level)| (id.clone(), level)));
+    (all != *known).then_some(all)
+}
+
+/// Reader of the stash and of the traders, while the game is out of raid.
 struct StashMemory {
     reader: StashReader,
     ticker: Receiver<Instant>,
+    /// Looks asked for so far.
+    turn: u8,
+    /// Last levels read: they count once read twice in a row.
+    look: SeenTraders,
 }
 
 /// Prices shown on the items (stash, containers).
@@ -383,6 +418,7 @@ pub fn run(paths: AppPaths, just_updated: bool) -> Result<()> {
         stash: None,
         memory: None,
         remembered: Remembered::load(&paths.cache_dir, settings.general.game_mode),
+        seen_traders: seen_traders(&settings, &paths),
         key_maps: None,
         key_answer: crossbeam_channel::unbounded(),
         ammo: None,
@@ -1217,7 +1253,7 @@ impl App {
         let catalog = self.catalogs.catalog();
         let item = catalog.item(ident.item_index)?;
         let rules = self.settings.sell_rules();
-        let buyer = buyer(&self.settings, &catalog, self.progress.as_ref());
+        let buyer = buyer(&self.settings, &catalog, self.progress.as_ref(), &self.seen_traders);
         let summary = summarize(item, &catalog, &rules, buyer.as_ref());
         let card = cards::price_card(&PriceInput {
             item,
@@ -1616,14 +1652,14 @@ impl App {
 
     /// Reads the stash in the menus, not in a raid.
     fn follow_stash(&mut self, in_game: bool) {
-        let wanted = self.settings.stash.remember;
+        let wanted = self.settings.stash.remember || self.settings.progress.read_traders;
         if !wanted || self.game.is_none() || self.game_watcher.raid().is_some() {
             self.memory = None;
         } else if in_game && self.memory.is_none() {
             match StashReader::start(self.locale) {
                 Ok(reader) => {
                     let ticker = tick(Duration::from_millis(self.settings.stash.remember_ms));
-                    self.memory = Some(StashMemory { reader, ticker });
+                    self.memory = Some(StashMemory { reader, ticker, turn: 0, look: SeenTraders::new() });
                 }
                 Err(e) => tracing::warn!("stash not remembered: {e}"),
             }
@@ -1643,10 +1679,17 @@ impl App {
         if self.game_watcher.mode().is_some_and(|m| m != self.remembered.mode) {
             return;
         }
-        job.task = Task::Remember;
-        job.bounds = ts_vision::stash_area(job.bounds, job.ui_scale);
-        if let Some(memory) = &self.memory {
-            memory.reader.ask(job);
+        let Some(memory) = &mut self.memory else { return };
+        let (stash, traders) = (self.settings.stash.remember, self.settings.progress.read_traders);
+        if traders && (!stash || traders_turn(memory.turn, &memory.look)) {
+            job.task = Task::Traders;
+            job.bounds = ts_vision::traders_area(job.bounds, job.ui_scale);
+        } else {
+            job.task = Task::Remember;
+            job.bounds = ts_vision::stash_area(job.bounds, job.ui_scale);
+        }
+        if memory.reader.ask(job) {
+            memory.turn = memory.turn.wrapping_add(1);
         }
     }
 
@@ -1661,11 +1704,57 @@ impl App {
                     self.draw_stash();
                 }
             }
+            Outcome::Traders(look) => {
+                let Some(memory) = &mut self.memory else { return };
+                // The screen may still be opening.
+                if memory.look == look {
+                    if !look.is_empty() {
+                        self.keep_traders(&look);
+                    }
+                } else {
+                    memory.look = look;
+                }
+            }
             Outcome::Failed(e) => {
                 tracing::warn!("stash not remembered: {e}");
                 self.memory = None;
             }
             Outcome::Items { .. } | Outcome::Unchanged => {}
+        }
+    }
+
+    /// The game showed the levels of the traders.
+    fn keep_traders(&mut self, look: &SeenTraders) {
+        let mode = self.remembered.mode;
+        if let Some(all) = add_traders(&self.seen_traders, look) {
+            tracing::info!("levels of {} traders read in the game", look.len());
+            let file = traders_file(&self.paths.cache_dir, mode);
+            let written = serde_json::to_vec(&all).map_err(std::io::Error::other).and_then(|b| {
+                let new = file.with_extension("new");
+                std::fs::write(&new, b)?;
+                std::fs::rename(&new, &file)
+            });
+            if let Err(e) = written {
+                tracing::warn!("levels of the traders not saved: {e}");
+                return;
+            }
+            self.seen_traders = all;
+        }
+        // A level set by hand and forgotten would hide the real one. Without the
+        // logs, the mode is only a guess: nothing set by hand is removed.
+        if self.game_watcher.mode() != Some(mode) {
+            return;
+        }
+        let catalog = self.catalogs.catalog();
+        let by_hand = &self.settings.progress.mode(mode).traders;
+        let old: Vec<String> = look
+            .keys()
+            .filter_map(|id| catalog.trader_by_id(id))
+            .map(|t| t.normalized_name.clone())
+            .filter(|name| by_hand.contains_key(name))
+            .collect();
+        if !old.is_empty() {
+            self.update_settings(|s| s.progress.mode_mut(mode).traders.retain(|name, _| !old.contains(name)));
         }
     }
 
@@ -1700,7 +1789,7 @@ impl App {
     fn on_stash_read(&mut self, outcome: Outcome) {
         let Some(view) = self.stash.as_mut() else { return };
         let (items, catalog) = match outcome {
-            Outcome::Unchanged | Outcome::Stash(_) => return,
+            Outcome::Unchanged | Outcome::Stash(_) | Outcome::Traders(_) => return,
             Outcome::Items { items, catalog } => (items, catalog),
             Outcome::Failed(e) => {
                 tracing::warn!("item prices: {e}");
@@ -1732,7 +1821,7 @@ impl App {
     /// Draws the labels of the last read.
     fn draw_stash(&self) {
         let Some(view) = self.stash.as_ref().filter(|v| !v.items.is_empty()) else { return };
-        let buyer = buyer(&self.settings, &view.catalog, self.progress.as_ref());
+        let buyer = buyer(&self.settings, &view.catalog, self.progress.as_ref(), &self.seen_traders);
         let (s, progress) = (&self.settings, self.progress.as_ref());
         let tags = match view.kind {
             StashKind::Prices => stash_tags(&view.items, &view.catalog, s, buyer.as_ref(), progress, self.labels),
@@ -1922,7 +2011,8 @@ impl App {
             self.remembered.save(&self.paths.cache_dir);
             self.remembered = Remembered::load(&self.paths.cache_dir, new.general.game_mode);
         }
-        if mode_changed || new.stash != old.stash {
+        self.seen_traders = seen_traders(&new, &self.paths);
+        if mode_changed || new.stash != old.stash || new.progress.read_traders != old.progress.read_traders {
             // Started again on the next tick, without the look in progress.
             self.memory = None;
         }
@@ -2241,8 +2331,8 @@ pub fn tracked_progress(s: &Settings, paths: &AppPaths) -> Option<Progress> {
 }
 
 /// What the player can buy, for the verdict on the rounds.
-pub fn buyer(s: &Settings, catalog: &Catalog, progress: Option<&Progress>) -> Option<Buyer> {
-    Buyer::new(catalog, progress, s.progress.mode(s.general.game_mode).manual())
+pub fn buyer(s: &Settings, catalog: &Catalog, progress: Option<&Progress>, seen: &SeenTraders) -> Option<Buyer> {
+    Buyer::new(catalog, progress, seen, s.progress.mode(s.general.game_mode).manual())
 }
 
 pub fn verdict<'a>(item: &'a Item, catalog: &'a Catalog, buyer: Option<&Buyer>) -> Option<AmmoAdvice<'a>> {
@@ -2521,7 +2611,7 @@ pub fn stash_preview(paths: &AppPaths, png: &Path, out: &Path) -> Result<()> {
         );
     }
     // The three views: OUT.png, OUT-sort.png, OUT-keys.png.
-    let buyer = buyer(&settings, &job.catalog, None);
+    let buyer = buyer(&settings, &job.catalog, None, &seen_traders(&settings, paths));
     let timeout = Duration::from_secs(settings.data.request_timeout_secs);
     let maps = crate::map::key_maps(&settings.data.base_url, paths.cache_dir.clone(), timeout, settings.general.game_mode, Locale::En)?;
     let mut chosen = settings.clone();
@@ -2539,6 +2629,33 @@ pub fn stash_preview(paths: &AppPaths, png: &Path, out: &Path) -> Result<()> {
             draw_over(&mut image, Point::new(area.left, area.top), (w, h), &bgra);
         }
         image.save_png(&out.with_file_name(format!("{name}{view}.png")))?;
+    }
+    Ok(())
+}
+
+/// Reads the levels of the traders on a full-screen capture.
+pub fn traders_preview(paths: &AppPaths, language: &str, file: &Path) -> Result<()> {
+    let locale: Locale = language.parse().map_err(|_| anyhow::anyhow!("unknown language: {language}"))?;
+    let catalog = fresh_catalog(&documentation_settings(paths)?, paths, locale);
+    let frame = ts_capture::Frame::load_png(file, Point::new(0, 0))?;
+    let ui_scale = ui_scale_for(frame.width, frame.height);
+    let job = Job {
+        task: Task::Traders,
+        bounds: ts_vision::traders_area(frame.rect(), ui_scale),
+        ui_scale,
+        cursor: Point::new(-1000, -1000),
+        catalog: Arc::clone(&catalog),
+        icons: None,
+        policy: MatchPolicy::default(),
+        icon_policy: IconPolicy::default(),
+    };
+    let mut engine = Engine::new(Still(frame), ts_scan::open_ocr(locale)?.engine);
+    let started = Instant::now();
+    let Outcome::Traders(levels) = engine.run(&job) else { anyhow::bail!("capture not read") };
+    anyhow::ensure!(!levels.is_empty(), "no trader on this capture");
+    println!("{} traders in {} ms", levels.len(), started.elapsed().as_millis());
+    for (id, level) in &levels {
+        println!("{}: {level}", catalog.trader_by_id(id).map_or(id.as_str(), |t| t.display_name()));
     }
     Ok(())
 }
@@ -2677,7 +2794,7 @@ pub fn preview(paths: &AppPaths, query: &str, out: &Path) -> Result<()> {
     let ident = identify(&catalog, query, false, &MatchPolicy::default()).with_context(|| format!("no item looks like \"{query}\""))?;
     let item = catalog.item(ident.item_index).context("item not found")?;
     let rules = settings.sell_rules();
-    let buyer = buyer(&settings, &catalog, progress.as_ref());
+    let buyer = buyer(&settings, &catalog, progress.as_ref(), &seen_traders(&settings, paths));
     let summary = summarize(item, &catalog, &rules, buyer.as_ref());
     let card = cards::price_card(&PriceInput {
         item,
@@ -2736,7 +2853,7 @@ fn fresh_catalog(settings: &Settings, paths: &AppPaths, locale: Locale) -> Arc<C
 fn item_card(ident: &Identification, catalog: &Catalog, settings: &Settings, labels: &Labels) -> Result<Card> {
     let item = catalog.item(ident.item_index).context("item not found")?;
     let rules = settings.sell_rules();
-    let buyer = buyer(settings, catalog, None);
+    let buyer = buyer(settings, catalog, None, &SeenTraders::new());
     Ok(cards::price_card(&PriceInput {
         item,
         summary: &summarize(item, catalog, &rules, buyer.as_ref()),
@@ -2802,6 +2919,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_stash_is_read_more_often_than_the_traders() {
+        let none = SeenTraders::new();
+        assert_eq!((0..8).filter(|&t| traders_turn(t, &none)).count(), 2);
+        // A first read is confirmed at once.
+        let read = SeenTraders::from([("prapor".to_owned(), 2)]);
+        assert!((0..8).all(|t| traders_turn(t, &read)));
+    }
+
+    #[test]
+    fn a_look_at_the_traders_adds_to_what_is_known() {
+        let levels = |l: &[(&str, u8)]| -> SeenTraders { l.iter().map(|&(id, level)| (id.to_owned(), level)).collect() };
+        let known = levels(&[("prapor", 2), ("skier", 1)]);
+        assert_eq!(add_traders(&known, &levels(&[("prapor", 2)])), None);
+        // Skier was not readable; after a wipe, a level goes down.
+        assert_eq!(add_traders(&known, &levels(&[("prapor", 1), ("ref", 1)])), Some(levels(&[("prapor", 1), ("ref", 1), ("skier", 1)])));
+    }
+
+    #[test]
     fn an_unreadable_icon_name_waits_for_the_tooltip() {
         let p = MatchPolicy::default();
         // A hovered cell's name the OCR could not read (light highlight).
@@ -2825,7 +2960,7 @@ mod tests {
         let index = |name: &str| catalog.items().iter().position(|i| i.normalized_name == name).unwrap();
         let mut s = Settings::default();
         s.progress.pvp.traders.insert("prapor".into(), 2);
-        let buyer = buyer(&s, &catalog, None);
+        let buyer = buyer(&s, &catalog, None, &SeenTraders::new());
         let mark_with = |s: &Settings, name: &str, twins: &[&str], buyer: Option<&Buyer>| {
             let item = StashItem { cell: Rect::new(0, 0, 63, 63), item: index(name), twins: twins.iter().map(|t| index(t)).collect() };
             stash_tags(&[item], &catalog, s, buyer, None, labels::for_locale(Locale::En))[0].mark

@@ -34,6 +34,9 @@ pub struct Quest {
     pub faction: Option<String>,
     pub min_level: u8,
     pub needs: Vec<QuestNeed>,
+    /// Reputation gained once done, in hundredths, by trader identifier.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reputation: Vec<(String, i32)>,
 }
 
 impl Quest {

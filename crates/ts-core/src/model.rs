@@ -179,7 +179,7 @@ impl Item {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Trader {
     pub id: String,
     #[serde(default)]
@@ -189,6 +189,19 @@ pub struct Trader {
     /// What the trader pays, by loyalty level.
     #[serde(default)]
     pub pay_rates: Vec<PayRate>,
+    /// What each loyalty level asks for.
+    #[serde(default)]
+    pub levels: Vec<LoyaltyLevel>,
+}
+
+/// What a trader asks for before giving a loyalty level.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LoyaltyLevel {
+    pub level: u8,
+    /// Level of the character.
+    pub player: u32,
+    /// Reputation, in hundredths.
+    pub reputation: i32,
 }
 
 /// Share of the base price a trader pays from a loyalty level on.

@@ -14,7 +14,7 @@ use anyhow::{Result, anyhow};
 use eframe::egui::{self, Color32, RichText, Sense, Stroke, StrokeKind, Vec2};
 use std::time::{Duration, Instant, SystemTime};
 use ts_config::{AppPaths, ConfigStore, Density, DisplayMode, Hotkey, LanguageSetting, MAX_BAND_TEXT, Settings, Side};
-use ts_core::progress::MAX_TRADER_LEVEL;
+use ts_core::progress::{MAX_TRADER_LEVEL, SeenTraders};
 use ts_core::{AmmoVerdict, Catalog, FleaReference, GameMode, Locale, NeedMode};
 use ts_data::{TrackerError, TrackerState};
 use ts_overlay::{Card, external};
@@ -183,6 +183,8 @@ struct SettingsApp {
     catalog_mtime: Option<SystemTime>,
     /// What the application last read from the tracker, in the current mode.
     tracker: TrackerState,
+    /// Levels of the traders the game showed, in the current mode.
+    seen_traders: SeenTraders,
     /// The same for every mode, in the order of `GameMode::ALL`.
     trackers: [TrackerState; 3],
     /// Token being typed, before it goes to its mode.
@@ -204,6 +206,7 @@ impl SettingsApp {
         let saved = (*store.get()).clone();
         let trackers = GameMode::ALL.map(|m| tracker_state(&saved, &paths, m));
         let tracker = tracker_state(&saved, &paths, saved.general.game_mode);
+        let seen_traders = crate::app::seen_traders(&saved, &paths);
         let res = ts_platform::game_settings::read().resolution.unwrap_or((2560, 1440));
         let mut app = SettingsApp {
             file_mtime: mtime(&paths.config_file),
@@ -227,6 +230,7 @@ impl SettingsApp {
             catalog: None,
             catalog_mtime: None,
             tracker,
+            seen_traders,
             trackers,
             new_token: String::new(),
             relay: None,
@@ -777,7 +781,7 @@ impl SettingsApp {
         section(ui, self.t("keep_title"));
         hint(ui, self.t("keep_hint"));
         let tracked = self.tracker.progress.as_ref();
-        if self.catalog.as_ref().is_some_and(|c| crate::app::buyer(&self.edit, c, tracked).is_none()) {
+        if self.catalog.as_ref().is_some_and(|c| crate::app::buyer(&self.edit, c, tracked, &self.seen_traders).is_none()) {
             let warning = format!("⚠ {}", self.t("ammo_no_trader_level"));
             if ui.link(RichText::new(warning).color(WARNING)).clicked() {
                 self.open(Tab::Character);
@@ -987,17 +991,21 @@ impl SettingsApp {
         let t = |key: &str| texts.get(&format!("settings.{key}"));
         let Some(catalog) = &self.catalog else { return };
         let tracked = self.tracker.progress.as_ref();
-        let known = crate::app::buyer(&self.edit, catalog, tracked).is_some();
-        let progress = self.edit.progress.mode_mut(mode);
+        let known = crate::app::buyer(&self.edit, catalog, tracked, &self.seen_traders).is_some();
+        let seen = &self.seen_traders;
         section(ui, t("trader_levels"));
         hint(ui, t("trader_levels_hint"));
+        let reads = &mut self.edit.progress.read_traders;
+        let turned = ui_kit::switch(ui, reads, t("read_traders")).changed();
+        hint(ui, t("read_traders_hint"));
+        let progress = self.edit.progress.mode_mut(mode);
         grid(ui, "traders", |ui| {
             for trader in catalog.traders().iter().filter(|t| t.pays_by_level()) {
                 let mut level = progress.traders.get(&trader.normalized_name).copied();
                 ui.label(trader.display_name());
-                // The tracker leaves out the traders at level 1.
-                let auto = tracked.filter(|p| !p.traders.is_empty()).map(|p| p.traders.get(&trader.id).copied().unwrap_or(1));
-                let auto = match auto {
+                let tracker = || tracked.and_then(|p| p.trader_level(trader, catalog.needs().quests()));
+                let auto = match seen.get(&trader.id).copied().or_else(tracker) {
+                    Some(l) if seen.contains_key(&trader.id) => t("level_in_game").replace("{}", &l.to_string()),
                     Some(l) => format!("TarkovTracker ({l})"),
                     None if known => t("level_by_default").to_owned(),
                     None => t("not_set").to_owned(),
@@ -1011,6 +1019,9 @@ impl SettingsApp {
                 ui.end_row();
             }
         });
+        if turned {
+            self.seen_traders = crate::app::seen_traders(&self.edit, &self.paths);
+        }
     }
 
     /// What the card says of a round: its bands, their texts, and the rows.
@@ -1050,6 +1061,7 @@ impl SettingsApp {
     fn read_trackers(&mut self) {
         self.trackers = GameMode::ALL.map(|m| tracker_state(&self.edit, &self.paths, m));
         self.tracker = tracker_state(&self.edit, &self.paths, self.edit.general.game_mode);
+        self.seen_traders = crate::app::seen_traders(&self.edit, &self.paths);
     }
 
     /// One field for every token: its first letters tell its mode.
@@ -1157,7 +1169,7 @@ impl SettingsApp {
         let catalog = self.catalog.as_ref().filter(|_| self.real_preview())?;
         let s = self.resolved();
         let progress = self.tracker.progress.as_ref();
-        let buyer = crate::app::buyer(&s, catalog, progress);
+        let buyer = crate::app::buyer(&s, catalog, progress, &self.seen_traders);
         let item = if self.tab == Tab::Ammo {
             let rounds =
                 || ts_core::ammo::rounds(catalog.items()).filter(|(_, a)| a.caliber == PREVIEW_CALIBER).map(|(i, a)| (i, a.penetration));
@@ -1974,6 +1986,25 @@ mod tests {
         assert_eq!(app.tracker_status(GameMode::Regular), None);
         app.edit.progress.pvp.token.0 = "PVE_x".into();
         assert!(app.tracker_status(GameMode::Regular).unwrap().0.contains("PvP"));
+    }
+
+    #[test]
+    fn the_levels_the_game_showed_are_used() {
+        let dir = TempDir::new("seen");
+        let mut app = app(dir.path());
+        let ctx = egui::Context::default();
+        app.tab = Tab::Ammo;
+        frame(&ctx, &mut app, vec![]);
+        assert_eq!(app.preview_card().banner, None);
+        let peacekeeper = app.catalog.as_ref().unwrap().traders().iter().find(|t| t.normalized_name == "peacekeeper").unwrap().id.clone();
+        std::fs::create_dir_all(&app.paths.cache_dir).unwrap();
+        std::fs::write(app.paths.cache_dir.join("traders-pvp.json"), format!("{{\"{peacekeeper}\": 2}}")).unwrap();
+        app.read_trackers();
+        assert!(matches!(app.preview_card().banner, Some((ts_overlay::Mark::Rare, _))));
+        // Turned off: only what is set here counts.
+        app.edit.progress.read_traders = false;
+        app.read_trackers();
+        assert_eq!(app.preview_card().banner, None);
     }
 
     #[test]

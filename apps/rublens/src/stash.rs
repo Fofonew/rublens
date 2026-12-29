@@ -13,6 +13,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use ts_capture::{Frame, ScreenCapturer};
+use ts_core::progress::SeenTraders;
 use ts_core::{Catalog, Locale};
 use ts_data::{IconLookup, IconStore};
 use ts_ocr::TextRecognizer;
@@ -21,7 +22,7 @@ use ts_scan::{
     Confidence, IconPolicy, IconSample, Identification, Look, MatchPolicy, ScanTimings, Scanner, ScannerConfig, Slot, icon_candidates,
     identify_short, resolve_with_icons, text_signature,
 };
-use ts_vision::find_stash;
+use ts_vision::{NameRead, Names, Portrait, TextSize, find_stash, find_traders};
 
 /// The whole screen is searched again at least this often, even when no known
 /// item changed: new ones may have come into empty slots.
@@ -37,6 +38,8 @@ pub enum Task {
     Labels,
     /// The rows of the stash. `bounds` is then [`ts_vision::stash_area`].
     Remember,
+    /// The levels of the traders. `bounds` is then [`ts_vision::traders_area`].
+    Traders,
 }
 
 /// What to read, and with what.
@@ -73,6 +76,8 @@ pub enum Outcome {
     },
     /// Visible part of the stash.
     Stash(Look),
+    /// Levels of the traders on screen.
+    Traders(SeenTraders),
     /// Same items at the same places as last time, or no stash on screen.
     Unchanged,
     Failed(String),
@@ -153,6 +158,8 @@ pub struct Engine<C, R> {
     /// Shared or doubtful names: the icon counts too.
     settled: HashMap<(u64, u64), Option<Found>>,
     catalog: Option<Arc<Catalog>>,
+    /// Names of the traders, once their screen was met.
+    traders: Option<Names>,
     seen: Vec<Seen>,
     bounds: Option<Rect>,
     /// First row of the stash at the last look.
@@ -170,6 +177,7 @@ impl<C: ScreenCapturer, R: TextRecognizer> Engine<C, R> {
             names: HashMap::new(),
             settled: HashMap::new(),
             catalog: None,
+            traders: None,
             seen: Vec::new(),
             bounds: None,
             first_row: None,
@@ -187,6 +195,7 @@ impl<C: ScreenCapturer, R: TextRecognizer> Engine<C, R> {
         // New data: the item numbers changed.
         if !self.catalog.as_ref().is_some_and(|c| Arc::ptr_eq(c, &job.catalog)) {
             self.catalog = Some(Arc::clone(&job.catalog));
+            self.traders = None;
             self.names.clear();
             self.settled.clear();
             self.seen.clear();
@@ -198,6 +207,10 @@ impl<C: ScreenCapturer, R: TextRecognizer> Engine<C, R> {
         };
         if job.task == Task::Remember {
             return self.look(&frame, job).map_or(Outcome::Unchanged, Outcome::Stash);
+        }
+        if job.task == Task::Traders {
+            // Empty too: two equal reads count when nothing came between them.
+            return Outcome::Traders(self.trader_levels(&frame, job));
         }
         let recent = self.full_read.is_some_and(|t| t.elapsed() < FULL_READ) && self.bounds == Some(job.bounds);
         if recent && !self.pending && !self.seen.is_empty() && self.seen.iter().all(|s| text_signature(&frame, s.name) == s.signature) {
@@ -229,6 +242,21 @@ impl<C: ScreenCapturer, R: TextRecognizer> Engine<C, R> {
             return Outcome::Unchanged;
         }
         Outcome::Items { items, catalog: Arc::clone(&job.catalog) }
+    }
+
+    /// Level of each trader whose name is read for certain.
+    fn trader_levels(&mut self, frame: &Frame, job: &Job) -> SeenTraders {
+        let found = find_traders(frame, job.ui_scale);
+        if found.is_empty() {
+            return SeenTraders::new();
+        }
+        let traders = job.catalog.traders();
+        let names = self.traders.get_or_insert_with(|| Names::new(traders.iter().map(|t| t.display_name())));
+        let read = |p: &Portrait| {
+            let name = names.read(frame, &p.name, p.name_scale, TextSize::Full, None).filter(NameRead::is_sure)?;
+            Some((traders.get(name.index)?.id.clone(), p.level))
+        };
+        found.iter().filter_map(read).collect()
     }
 
     /// Visible rows of the stash; `None` if there is none, or nothing new.

@@ -257,6 +257,9 @@ pub struct ProgressSettings {
     /// Interval between two reads (the tracker asks for 60 s or more, and
     /// allows 1,000 reads a day).
     pub refresh_interval_secs: u64,
+    /// Reads the levels of the traders when the game shows them. They replace
+    /// the ones set by hand.
+    pub read_traders: bool,
     pub pvp: ModeProgress,
     pub pve: ModeProgress,
     pub season: ModeProgress,
@@ -267,6 +270,7 @@ impl Default for ProgressSettings {
         ProgressSettings {
             tracker_url: DEFAULT_TRACKER_URL.into(),
             refresh_interval_secs: 300,
+            read_traders: true,
             pvp: ModeProgress::default(),
             pve: ModeProgress::default(),
             season: ModeProgress::default(),

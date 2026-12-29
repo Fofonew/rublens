@@ -69,11 +69,12 @@ rublens --readme-images docs/img               # README images
 
 `--readme-images` renders the settings window and the ammo chart off-screen (software rasterization of the egui triangles), and the cards of two items. Nothing is shown on screen: the command can run during a game.
 
-Two hidden commands draw over a full-screen capture of the game, with the application's own reading and placement:
+Hidden commands take a full-screen capture of the game, with the application's own reading and placement:
 
 ```sh
 rublens --scene-preview IN.png X Y OUT.png   # what shows for a cursor at X Y: card of the item, of the inspect window, or price copy
 rublens --stash-preview IN.png OUT.png       # prices on the items, with the time of each read
+rublens --traders-preview fr IN.png          # levels of the traders, from their list or the page of one of them (fr: language of the game)
 ```
 
 The images `hover.jpg`, `inspect.jpg`, `offer.jpg` and `stash.jpg` of `docs/img` are crops of their output. Crop out player names and balances before publishing one.

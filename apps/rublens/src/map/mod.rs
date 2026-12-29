@@ -11,6 +11,7 @@ mod load;
 mod paint;
 mod panels;
 mod view;
+mod views;
 mod worker;
 
 use crate::i18n::Texts;
@@ -29,6 +30,7 @@ use ts_map::{Layer, Vec3, meta};
 use ts_platform::game_logs::Raid;
 use ts_platform::system::QuietWindow;
 use view::View;
+use views::Views;
 use worker::{Order, Squad, Update, Worker};
 
 const LOCK: &str = "RublensMap";
@@ -134,6 +136,7 @@ pub fn run(paths: AppPaths) -> Result<()> {
             app.config_mtime = mtime(&paths);
             app.worker = Some(worker);
             app.store = Some(store);
+            app.views = Views::load(paths.cache_dir.join("map-views.json"));
             app.window = window;
             app.join_saved();
             app.show_map(FIRST_MAP);
@@ -191,6 +194,7 @@ impl eframe::App for Window {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.0.views.save(true);
         if let Some(w) = &self.0.worker {
             w.quit();
         }
@@ -250,6 +254,8 @@ struct MapApp {
     tiles: Vec<(Option<usize>, egui::TextureHandle, [f32; 4])>,
     canvas: paint::Canvas,
     view: Option<View>,
+    /// What each map showed last.
+    views: Views,
     /// `None`: main floor.
     floor: Option<usize>,
 
@@ -317,6 +323,7 @@ impl MapApp {
             tiles: Vec::new(),
             canvas: paint::Canvas::default(),
             view: None,
+            views: Views::default(),
             floor: None,
             raid: None,
             me: None,
@@ -488,7 +495,7 @@ impl MapApp {
         let screen = self.canvas.screen;
         self.canvas = paint::Canvas::default();
         self.canvas.screen = screen;
-        self.view = None;
+        self.view = self.views.get(&loaded.key);
         self.floor = None;
         (self.pinned, self.quest_chosen, self.quest_hovered) = (None, None, None);
         // The pixels go to the graphics card: not kept twice.
@@ -702,6 +709,11 @@ impl MapApp {
         let header = Rect::from_min_size(full.min, Vec2::new(full.width(), panels::HEADER));
         let body = Rect::from_min_max(header.left_bottom(), full.max);
         self.canvas(ui, body);
+        if let Some((map, view)) = self.map.as_ref().zip(self.view) {
+            let whole = self.canvas.screen.map(|s| View::fit(map_area(map), s.size()));
+            self.views.set(&map.key, view, whole);
+        }
+        self.views.save(false);
         let close = self.header(ui, header);
         match self.panel {
             Some(Panel::Layers) => self.layers_panel(ui, body),
@@ -1027,6 +1039,36 @@ mod tests {
         assert!(app.view.is_none(), "the whole map");
         app.take_map(loaded("customs"));
         assert!(app.view.is_some(), "on the player");
+    }
+
+    #[test]
+    fn the_next_raid_starts_from_the_view_left() {
+        let dir = std::env::temp_dir().join(format!("rublens-map-view-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let window = || {
+            let mut app = app();
+            app.views = Views::load(dir.join("map-views.json"));
+            app.take_map(loaded("customs"));
+            app
+        };
+        let mut first = window();
+        frames(&mut first, [vec![]]);
+        let whole = first.view.unwrap();
+        first.view = Some(View::at([420.0, 310.0], whole.zoom * 2.0));
+        frames(&mut first, [vec![]]);
+        first.views.save(true);
+        let mut next = window();
+        frames(&mut next, [vec![]]);
+        assert_eq!(next.view, first.view);
+        // Whole again: it will fit the next window, whatever its size.
+        next.view = Some(whole);
+        frames(&mut next, [vec![]]);
+        next.views.save(true);
+        assert!(window().view.is_none());
+        // The other maps are not concerned.
+        next.take_map(loaded("woods"));
+        assert!(next.view.is_none());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

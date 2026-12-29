@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use std::fmt;
 use std::marker::PhantomData;
 use ts_core::needs::{HideoutLevel, LevelNeed, Quest, QuestNeed};
-use ts_core::{AmmoOffer, AmmoStats, FleaMarket, Item, ItemFlags, PayRate, Trader, TraderOffer};
+use ts_core::{AmmoOffer, AmmoStats, FleaMarket, Item, ItemFlags, LoyaltyLevel, PayRate, Trader, TraderOffer};
 
 // ---------- Items ----------
 
@@ -286,9 +286,28 @@ struct RawTraderLevel {
     level: Option<u64>,
     #[serde(default)]
     pay_rate: Option<f64>,
+    #[serde(default, deserialize_with = "lenient_u64")]
+    required_player_level: Option<u64>,
+    #[serde(default)]
+    required_reputation: Option<f64>,
+}
+
+/// A reputation in hundredths.
+pub(crate) fn hundredths(reputation: f64) -> i32 {
+    (reputation * 100.0).round() as i32
 }
 
 impl RawTraderLevel {
+    fn asks(&self) -> Option<LoyaltyLevel> {
+        // Without the rule, the level cannot be worked out.
+        let (player, reputation) = (self.required_player_level?, self.required_reputation?);
+        Some(LoyaltyLevel {
+            level: u8::try_from(self.level?).ok()?,
+            player: u32::try_from(player).ok()?,
+            reputation: hundredths(reputation),
+        })
+    }
+
     fn into_rate(self) -> Option<PayRate> {
         let rate = self.pay_rate.filter(|r| (0.0..=1.0).contains(r))?;
         Some(PayRate { level: u8::try_from(self.level?).ok()?, per_10k: (rate * 10_000.0).round() as u32 })
@@ -306,6 +325,7 @@ impl TradersFile {
                     name: String::new(),
                     normalized_name: t.normalized_name.unwrap_or_default(),
                     image_link: t.image_link,
+                    levels: t.levels.iter().filter_map(RawTraderLevel::asks).collect(),
                     pay_rates: t.levels.into_iter().filter_map(RawTraderLevel::into_rate).collect(),
                     id: t.id,
                 })
@@ -342,6 +362,21 @@ struct RawQuest {
     objectives: Vec<RawObjective>,
     #[serde(default)]
     needed_keys: Option<Vec<RawKeys>>,
+    #[serde(default)]
+    finish_rewards: Option<RawRewards>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawRewards {
+    #[serde(default)]
+    trader_standing: Option<Vec<RawStanding>>,
+}
+
+#[derive(Deserialize)]
+struct RawStanding {
+    trader: String,
+    standing: f64,
 }
 
 #[derive(Deserialize)]
@@ -413,6 +448,13 @@ impl RawQuest {
             faction: self.faction_name.filter(|f| f != "Any"),
             min_level: self.min_player_level.unwrap_or(0).min(255) as u8,
             needs,
+            reputation: self
+                .finish_rewards
+                .and_then(|r| r.trader_standing)
+                .unwrap_or_default()
+                .into_iter()
+                .map(|s| (s.trader, hundredths(s.standing)))
+                .collect(),
         }
     }
 }
@@ -729,10 +771,11 @@ mod tests {
     #[test]
     fn parses_traders() {
         let json = r#"{"data": {"54cb": {"id": "54cb", "name": "54cb Nickname", "normalizedName": "prapor",
-            "imageLink": "https://assets.tarkov.dev/54cb.webp", "levels": [{"level": 1}, {"level": 2, "payRate": 0.46}, {"level": 3, "payRate": 7}]}}, "translations": []}"#;
+            "imageLink": "https://assets.tarkov.dev/54cb.webp", "levels": [{"level": 1}, {"level": 2, "payRate": 0.46, "requiredPlayerLevel": 7, "requiredReputation": 0.6}, {"level": 3, "payRate": 7}]}}, "translations": []}"#;
         let p = serde_json::from_str::<TradersFile>(json).unwrap().into_payload();
         assert_eq!(p.traders.len(), 1);
         assert_eq!(p.traders[0].normalized_name, "prapor");
         assert_eq!(p.traders[0].pay_rates, [ts_core::PayRate { level: 2, per_10k: 4600 }]);
+        assert_eq!(p.traders[0].levels, [LoyaltyLevel { level: 2, player: 7, reputation: 60 }]);
     }
 }
