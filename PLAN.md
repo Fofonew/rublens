@@ -762,6 +762,41 @@ Season 2 (2026-12-26) limits other extracts, but no open source lists them one b
 
 **Shared settings file.** The application, the map and the settings window all write `config.toml`. Each reads it again before writing if it changed, and the settings window only writes what was changed in it.
 
+**One look for every window (0.16.0).** Colors, fonts, panels, switches and the side menu are in `ui_kit.rs`: night blue, a colored line at the top of each panel, Bahnschrift (shipped with Windows 10 and 11, one file for every weight). The in-game card has the same colors. The old default font is always written in the configuration, so schema 6 replaces it once.
+
+**"Keep" band.** Shown only when TarkovTracker confirms the need: without it, a quest done long ago would say "keep" forever. The card then keeps its short form.
+
+**Sorting the stash, keys.** Two more views on the reader of the price labels, with their own shortcuts. To sell: barter items nobody needs, rounds not worth keeping, weapon parts if asked. Everything else is kept. The maps of the keys come from the `locks`, `padlocks` and `accessKeys` of the maps file (10 MB), read on a thread that keeps only the table. A key read without its full number is not guessed: the icons of the keys are alike.
+
+**Search in the ammo chart.** It looks in every caliber and takes over the selection, which comes back when the search is emptied. The other rounds leave the table and stay as faint points. The scale does not change while typing.
+
+**Remembering the stash.** Out of raid, a second reader looks at the stash twice a second and keeps what each cell holds, by game mode (`stash-<mode>.json` in the cache folder, ids and counts only). The scroll bar gives the number of the first row: 15.73 pixels a row at 1440p for a handle of 238, checked on a stash scrolled by 0, 3, 14 and 15 rows. So the images are not stitched. A row seen again replaces what was known; a shift of one or two rows is put right by the items already known; a stash that no longer looks like itself was sorted, and starts again.
+
+Measured on four captures of a French stash (318 items): 82 % read for sure, nothing counted twice, every stack right. The others are mostly weapon parts that look alike: they count for nothing. A new screen takes 0.45 s, then 0.1 to 0.16 s for a full read; a look that finds nothing new takes a few milliseconds.
+
+The first two rows of the stash never had a price label: the game adds a blue reflection there, and the borders were not recognized.
+
+**One line per need.** Without the tracker, or on a doubtful read, the card added up all the hideout levels on one line, with their names cut short. Each level and each quest now always has its line and its amount: "×15", or "4/15" when the stash is known. The stash fills the first levels first, and the quests only take what was found in raid. The last line adds up those left out.
+
+**Names read in the font of the game.** Windows OCR does not know this font. It read "M80" as "Maa", "UH-1" as "LIH—I", and nothing in ".45 ACP AP". Each case had got its own fix: a second size, a word repeated side by side, a list of confusions. Options compared:
+
+- *More fixes on Windows OCR*: each one helps a few names and can break others.
+- *An embedded OCR (PaddleOCR)*: about 25 MB, and it does not know the font either.
+- *Comparing the picture with the letters of the game* (chosen): the names are a closed list, the font never changes, and the prices were already read this way.
+
+`letters.rs` in `ts-vision` holds the 80 letters (15 KB of text, the mean of real captures) and walks the list of names as a tree. It gives a name of the list or nothing. The item frames, the tooltips and the titles share the same letters, at two sizes. A name is certain when the closest other name is far enough, all the more so as the text is dim, and when no letter touches it. The OCR is only used for what remains: a name partly hidden, a text that is not an item, a quest.
+
+**Review before 0.16.0.** An independent review found defects, fixed with a test for each rule:
+
+- A name that starts at the left edge of its cell fills it. When a longer name of the list starts the same way, nothing tells if it is cut: it is not sure any more. The last letter of a cut name must also fit as well as the others, because half an "A" reads as "F". Cost on 2,122 reads: "T-5000M", "SA58/FAL" and one "Toothpaste" now go through the Windows OCR or the tooltip.
+- An empty cell of the stash needs the borders of the grid around it. The black body of a window opened over the stash was taken for empty cells. The borders are about 7 levels brighter than the cell between two rows, 15 between two columns: with 3 asked, 274 of 294 cells stay empty.
+- The remembered stash only follows the mode the game reports, and an item that cannot be read no longer keeps the name of the one before it.
+- The new shortcuts leave the ones the player had chosen.
+
+**Measured** on 2,122 names of real captures (3440×1440, English and French), the whole chain before and after: 122 more reads are certain and one no longer is. On the 1,385 certain both times, the name is the same. The 52 closest calls were checked by eye: all right. A frame takes 3 ms and a tooltip 9 to 13 ms; the names are ready in 9 ms. The second size and the repeated words are gone. The rules that forgive the misreads of the OCR stay, for the names it still reads.
+
+**Reading the network of the game: not done.** It is the only way to get the whole stash at once, containers included. It means a local proxy, a root certificate and the hosts file, on a connection that carries the session of the account, and the license of the game forbids it.
+
 **Still to be tried** in a real raid: opening with the game in the foreground, two real players in the same raid.
 
 ---

@@ -7,7 +7,7 @@
 
 use crate::identify::{Confidence, Identification};
 use ts_core::text::normalize;
-use ts_core::{Catalog, Match, NameField};
+use ts_core::{Catalog, ItemFlags, Match, NameField};
 
 /// Thresholds of the icon decision.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -59,6 +59,18 @@ pub fn icon_candidates(catalog: &Catalog, ident: &Identification, cells: Option<
     out
 }
 
+/// Is the doubt between keys that differ by their number only ("Dorm 204",
+/// "Dorm 220")? Their icons are alike: they cannot settle it.
+pub fn only_the_number_tells(catalog: &Catalog, ident: &Identification) -> bool {
+    let words = |index: usize| {
+        let item = catalog.item(index).filter(|i| i.flags.contains(ItemFlags::KEYS))?;
+        Some(normalize(&item.short_name).replace(|c: char| c.is_ascii_digit(), ""))
+    };
+    let Some(best) = words(ident.item_index) else { return false };
+    let number = |index: usize| catalog.item(index).map(|i| normalize(&i.short_name));
+    ident.alternatives.iter().any(|m| words(m.item_index).as_ref() == Some(&best) && number(m.item_index) != number(ident.item_index))
+}
+
 /// Picks the candidate whose icon clearly matches. `scores` gives, for each
 /// candidate of [`icon_candidates`], its similarity, or `None` when its
 /// reference icon is unavailable. `None` (still doubtful) unless every
@@ -84,7 +96,20 @@ pub fn resolve_with_icons(ident: &Identification, scores: &[(usize, Option<f32>)
 mod tests {
     use super::*;
     use crate::identify::Doubt;
-    use ts_core::{DataOrigin, FleaMarket, GameMode, Item, ItemFlags, Locale};
+    use ts_core::{DataOrigin, FleaMarket, GameMode, Item, Locale};
+
+    #[test]
+    fn a_cut_number_on_a_key_is_not_guessed() {
+        let key = |id: &str, short: &str| Item { flags: ItemFlags::KEYS, ..item(id, short, 1, 1) };
+        let items = vec![key("a", "Dorm 220"), key("b", "Dorm 204"), key("c", "Dorm 203"), key("d", "Machinery"), item("e", "M855", 1, 1)];
+        let c = Catalog::new(GameMode::Regular, Locale::En, DataOrigin::Network, 0, items, vec![], FleaMarket::default());
+        let read = |text: &str| crate::identify_short(&c, text, Some((1, 1)), &crate::MatchPolicy::default()).unwrap();
+        let cut = read("Dorm 20");
+        assert_eq!(cut.confidence, Confidence::Low);
+        assert!(only_the_number_tells(&c, &cut));
+        assert_eq!((read("Dorm 204").item_index, read("Dorm 204").confidence), (1, Confidence::High));
+        assert!(!only_the_number_tells(&c, &read("Machin")));
+    }
 
     fn item(id: &str, short: &str, w: u8, h: u8) -> Item {
         Item {

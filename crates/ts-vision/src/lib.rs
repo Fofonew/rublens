@@ -5,7 +5,9 @@
 //! - [`tooltip`]: the hover tooltip (grey frame, black fill, full name);
 //! - [`inspect`]: the inspection windows (title bar, red button);
 //! - [`digits`]: the price under the cursor;
-//! - [`cell`]: the grid item under the cursor and its short name.
+//! - [`cell`]: the grid item under the cursor and its short name;
+//! - [`letters`]: a name of a known list, in the font of the game;
+//! - [`stash`]: the visible rows of the stash, the counts of its stacks.
 //!
 //! The colors are grouped in [`UiTheme`]: if a patch changes them, or in HDR,
 //! we adjust the theme without touching the algorithms.
@@ -16,7 +18,9 @@ pub mod cell;
 pub mod digits;
 pub mod icon;
 pub mod inspect;
+pub mod letters;
 pub mod signature;
+pub mod stash;
 pub mod theme;
 pub mod tooltip;
 
@@ -24,7 +28,9 @@ pub use cell::{ItemCell, find_item_cell, find_item_cells};
 pub use digits::read_amount;
 pub use icon::{ICON_CELL_PX, IconSample};
 pub use inspect::{InspectWindow, find_inspect_windows};
+pub use letters::{NameRead, Names, TextLine, TextSize, text_lines};
 pub use signature::signature;
+pub use stash::{StashGrid, find_stash, stash_area};
 pub use theme::{ColorRange, UiTheme};
 pub use tooltip::{TooltipBox, find_tooltip, tooltip_over};
 

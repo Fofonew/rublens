@@ -20,8 +20,8 @@ impl Color {
     }
 }
 
-/// Colors, inspired by the game interface (black background, grey border,
-/// gold accent).
+/// Colors, those of the windows of the application (night blue, gold accent).
+/// The background stays darker: it lies over the game.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Palette {
     pub background: Color,
@@ -33,21 +33,24 @@ pub struct Palette {
     pub good: Color,
     pub bad: Color,
     pub uncertain: Color,
+    /// Still needed for a quest or the hideout.
+    pub needed: Color,
 }
 
 impl Default for Palette {
     fn default() -> Self {
         Palette {
-            background: Color::hex(0x0D0F10),
-            border: Color::hex(0x525A5A),
-            title: Color::hex(0xF4F2EC),
-            text: Color::hex(0xDAD7CF),
-            muted: Color::hex(0x8E9391),
-            best: Color::hex(0xE2BC62),
+            background: Color::hex(0x101A20),
+            border: Color::hex(0x425966),
+            title: Color::hex(0xFFFFFF),
+            text: Color::hex(0xE4E9EA),
+            muted: Color::hex(0x9AABB3),
+            best: Color::hex(0xF0B94E),
             good: Color::hex(0x86C98A),
             bad: Color::hex(0xE27C6C),
             // Blue, far from the gold of sure reads and the red of errors.
             uncertain: Color::hex(0x72A7E6),
+            needed: Color::hex(0xC4B2F7),
         }
     }
 }
@@ -83,6 +86,6 @@ pub struct Style {
 
 impl Default for Style {
     fn default() -> Self {
-        Style { font_family: "Segoe UI".into(), background_opacity: 0.94, density: Density::Comfortable, palette: Palette::default() }
+        Style { font_family: "Bahnschrift".into(), background_opacity: 0.94, density: Density::Comfortable, palette: Palette::default() }
     }
 }

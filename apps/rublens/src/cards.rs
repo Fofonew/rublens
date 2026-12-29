@@ -8,9 +8,9 @@ use ts_core::{
     AdviceReason, AmmoAdvice, AmmoVerdict, BestSale, Catalog, DataOrigin, GameMode, Item, Locale, Neighbor, PriceSummary, SellRules, Want,
 };
 use ts_data::DataStatus;
-use ts_overlay::{Accent, Card, Icon, Mark, Row, Tag, TagKind, Tone};
+use ts_overlay::{Accent, Card, Icon, Mark, Outline, Row, Tag, TagKind, Tone};
 use ts_platform::Rect;
-use ts_scan::{Confidence, Identification};
+use ts_scan::{Confidence, Identification, Owned};
 
 pub struct PriceInput<'a> {
     pub item: &'a Item,
@@ -39,46 +39,123 @@ pub struct Wanted {
     pub quests: Vec<Want>,
     /// Tell whether they must be found in raid.
     pub fir: bool,
+    /// The tracker confirms the hideout levels, the quests: what is done is
+    /// left out.
+    pub known: (bool, bool),
+    /// Most lines, one per level or quest.
+    pub lines: usize,
+    /// "Keep" band above what the tracker confirms.
+    pub band: bool,
+    /// How many are in the stash, as far as it was seen.
+    pub have: Option<Owned>,
 }
 
 impl Wanted {
+    /// Those in the stash that count for these uses: when all of them must be
+    /// found in raid, the others do not.
+    fn stock(&self, wants: &[&[Want]]) -> Option<u32> {
+        let sum = |f: fn(&Want) -> u32| wants.iter().copied().flatten().filter(|w| !w.key).map(f).sum::<u32>();
+        let (left, in_raid) = (sum(|w| w.left), sum(|w| w.in_raid));
+        let have = self.have.filter(|_| left > 0)?;
+        Some(if in_raid == left { have.found_in_raid } else { have.total })
+    }
+
+    /// "3/10": in the stash, out of what is left to gather. "×10" when the
+    /// stash is not known.
+    pub fn progress(&self) -> String {
+        let left = ts_core::needs::total(&self.quests) + ts_core::needs::total(&self.hideout);
+        match self.stock(&[&self.quests, &self.hideout]) {
+            _ if left == 0 => String::new(),
+            Some(have) => format!("{}/{}", compact(u64::from(have), '.'), compact(u64::from(left), '.')),
+            None => format!("×{}", compact(u64::from(left), '.')),
+        }
+    }
+
     pub fn icons(&self) -> Vec<Icon> {
         [(Icon::Hideout, &self.hideout), (Icon::Quest, &self.quests)].into_iter().filter(|(_, w)| !w.is_empty()).map(|(i, _)| i).collect()
     }
 }
 
-/// Longest list of quests or levels on a card, in characters.
-const MAX_NAMES: usize = 44;
-
-/// "⌂ Hideout  ×6  FIR  Medstation 2, Lavatory 3 +1". `fir`: tell whether they
-/// must be found in raid.
-fn wanted_row(icon: Icon, label: &str, wants: &[Want], fir: bool, l: &Labels) -> Option<Row> {
-    let first = wants.first()?;
-    let mut names = first.name.clone();
-    let mut told = 1;
-    for w in &wants[1..] {
-        if names.chars().count() + 2 + w.name.chars().count() > MAX_NAMES {
-            break;
-        }
-        names.push_str(", ");
-        names.push_str(&w.name);
-        told += 1;
+/// "Keep" band, for what the tracker says is still needed.
+fn keep(w: &Wanted, l: &Labels) -> Option<String> {
+    let kept = |known: bool, wants| if known { wants } else { &[][..] };
+    let (hideout, quests) = (kept(w.known.0, &w.hideout), kept(w.known.1, &w.quests));
+    if !w.band || (hideout.is_empty() && quests.is_empty()) {
+        return None;
     }
-    if told < wants.len() {
-        names.push_str(&format!(" +{}", wants.len() - told));
-    }
-    let total = ts_core::needs::total(wants);
-    let value = if total == 0 { l.need_key.to_owned() } else { format!("×{}", group_thousands(u64::from(total))) };
-    let row = Row::new(label, value).detail(names).icon(icon);
-    // A key is never handed over.
-    if !fir || total == 0 {
-        return Some(row);
-    }
-    Some(match wants.iter().map(|w| w.in_raid).sum::<u32>() {
-        0 => row.badge(l.need_not_fir, Accent::Muted),
-        n if n == total => row.badge(l.need_fir, Accent::Best),
-        n => row.badge(format!("{n} {}", l.need_fir), Accent::Best),
+    let left = ts_core::needs::total(hideout) + ts_core::needs::total(quests);
+    let count = |n: u32| group_thousands(u64::from(n));
+    Some(match w.stock(&[hideout, quests]) {
+        _ if left == 0 => l.need_keep.to_owned(),
+        Some(have) if have >= left => format!("{} · {} / {}", l.need_enough, count(have), count(left)),
+        Some(have) => format!("{} · {} / {}", l.need_keep, count(have), count(left)),
+        None => format!("{} · ×{}", l.need_keep, count(left)),
     })
+}
+
+/// One line per hideout level and per quest: "⌂ Vents 2  3/5", or "×5" when the
+/// stash is not known. The last line adds up those left out.
+fn uses(w: &Wanted, l: &Labels) -> Vec<Row> {
+    let shares = w.have.map(|have| shares(have, &w.hideout, &w.quests));
+    let share = |i: usize| shares.as_ref().map(|s| s[i]);
+    let amount = |got: Option<u32>, left: u32| {
+        let left = group_thousands(u64::from(left));
+        got.map_or_else(|| format!("×{left}"), |got| format!("{}/{left}", group_thousands(u64::from(got))))
+    };
+    let all: Vec<(Icon, &Want, Option<u32>)> = std::iter::repeat_n(Icon::Hideout, w.hideout.len())
+        .chain(std::iter::repeat_n(Icon::Quest, w.quests.len()))
+        .zip(w.hideout.iter().chain(&w.quests))
+        .enumerate()
+        .map(|(i, (icon, want))| (icon, want, share(i)))
+        .collect();
+    // Room for both kinds.
+    let levels = w.hideout.len().min(w.lines.saturating_sub(w.quests.len()).max(w.lines / 2));
+    let quests = w.hideout.len()..w.hideout.len() + w.quests.len().min(w.lines - levels);
+    let (shown, others): (Vec<_>, Vec<_>) = all.into_iter().enumerate().partition(|(i, _)| *i < levels || quests.contains(i));
+    let mut rows: Vec<Row> = shown
+        .into_iter()
+        .map(|(_, (icon, want, got))| {
+            let value = if want.key { l.need_key.to_owned() } else { amount(got, want.left) };
+            let row = Row::new(&want.name, value).icon(icon);
+            // A key is never handed over.
+            match want.in_raid {
+                _ if !w.fir || want.key => row,
+                0 => row.badge(l.need_not_fir, Accent::Muted),
+                n if n == want.left => row.badge(l.need_fir, Accent::Best),
+                n => row.badge(format!("{n} {}", l.need_fir), Accent::Best),
+            }
+        })
+        .collect();
+    if !others.is_empty() {
+        let wants = || others.iter().map(|(_, o)| o).filter(|(_, want, _)| !want.key);
+        let left: u32 = wants().map(|(_, want, _)| want.left).sum();
+        let got = wants().map(|(_, _, got)| *got).sum();
+        let value = if left > 0 { amount(got, left) } else { String::new() };
+        rows.push(Row::new(l.need_more.replace("{}", &others.len().to_string()), value));
+    }
+    rows
+}
+
+/// What the stash already gives to each level, then to each quest, the first
+/// ones first. What must be found in raid takes only such items, and the other
+/// uses leave them for it as long as they can.
+fn shares(have: Owned, hideout: &[Want], quests: &[Want]) -> Vec<u32> {
+    let wants: Vec<&Want> = hideout.iter().chain(quests).filter(|w| !w.key).collect();
+    let mut found = have.found_in_raid.min(have.total);
+    let mut shares: Vec<u32> = Vec::new();
+    for w in &wants {
+        let got = w.in_raid.min(found);
+        found -= got;
+        shares.push(got);
+    }
+    let mut rest = have.total - shares.iter().sum::<u32>();
+    for (w, share) in wants.iter().zip(&mut shares) {
+        let got = (w.left - w.in_raid).min(rest);
+        rest -= got;
+        *share += got;
+    }
+    let mut shares = shares.into_iter();
+    hideout.iter().chain(quests).map(|w| if w.key { 0 } else { shares.next().unwrap_or(0) }).collect()
 }
 
 /// Price card of an identified item.
@@ -99,8 +176,8 @@ pub fn price_card(p: &PriceInput) -> Card {
             rows.extend(locked_row(a, l));
         }
     }
-    rows.extend(wanted_row(Icon::Hideout, l.need_hideout, &p.wanted.hideout, p.wanted.fir, l));
-    rows.extend(wanted_row(Icon::Quest, l.need_quests, &p.wanted.quests, p.wanted.fir, l));
+    rows.extend(uses(p.wanted, l));
+    let needed = keep(p.wanted, l).filter(|_| p.ident.confidence == Confidence::High).map(|text| (Mark::Needed, text));
     // A doubt on the round marks nothing: the same short name exists in several
     // calibers. A doubt that does not change the verdict does not matter here.
     let banner = ammo.filter(|_| p.ammo_sure).and_then(|a| {
@@ -113,6 +190,11 @@ pub fn price_card(p: &PriceInput) -> Card {
         let band = band(p.ammo_card, a.verdict);
         band.show.then(|| (mark(a.verdict).unwrap_or(Mark::Skip), band.text_or(text).to_owned()))
     });
+    // A round to keep anyway says why first; one to leave does not hide a need.
+    let banner = match banner {
+        Some((Mark::Skip, _)) | None => needed.or(banner),
+        keep => keep,
+    };
     // No "sell" under "keep".
     if p.fields.advice
         && banner.as_ref().is_none_or(|(mark, _)| *mark == Mark::Skip)
@@ -301,13 +383,63 @@ pub fn price_tag(cell: Rect, s: &PriceSummary, twins: &[PriceSummary], mark: Opt
             price: "?".to_owned(),
             mark,
             icons,
+            outline: None,
         };
     }
     let mut price = value.map_or_else(|| "–".to_owned(), |v| compact(v, if l.decimal_comma { ',' } else { '.' }));
     if !twins.is_empty() {
         price.push_str(" ?");
     }
-    Tag { cell, kind, place, price, mark, icons }
+    Tag { cell, kind, place, price, mark, icons, outline: None }
+}
+
+/// What to do with an item of the stash.
+pub fn sort(item: &Item, w: &Wanted, round: Option<AmmoVerdict>, sell_mods: bool) -> Outline {
+    use ts_core::ItemFlags as F;
+    if !w.quests.is_empty() {
+        return Outline::Quest;
+    }
+    if !w.hideout.is_empty() {
+        return Outline::Hideout;
+    }
+    // Weapons, gear, medicine, food, keys, containers: up to the player.
+    let loot = item.flags.contains(F::BARTER) || (sell_mods && item.flags.contains(F::MODS));
+    let poor_round = round == Some(AmmoVerdict::Ordinary);
+    let kept = [F::KEYS, F::CONTAINER, F::GUN].into_iter().any(|f| item.flags.contains(f));
+    if (loot || poor_round) && !kept { Outline::Sell } else { Outline::Keep }
+}
+
+/// Label of the "what to sell" view. `price`: label of the same item with its
+/// price; `gathered`: [`Wanted::progress`].
+pub fn sort_tag(price: Tag, outline: Outline, gathered: String) -> Tag {
+    let price = Tag { mark: None, outline: Some(outline), ..price };
+    match outline {
+        // Nobody buys it: only the frame.
+        Outline::Sell if price.kind == TagKind::Worthless => Tag { place: String::new(), price: String::new(), icons: Vec::new(), ..price },
+        Outline::Sell => Tag { icons: Vec::new(), ..price },
+        Outline::Quest | Outline::Hideout => Tag { place: gathered, price: String::new(), ..price },
+        _ => Tag { place: String::new(), price: String::new(), icons: Vec::new(), ..price },
+    }
+}
+
+/// Label of a key: the maps it is for. `next`: map of the next raid, `quest`:
+/// a quest still wants the key.
+pub fn key_tag(cell: Rect, maps: &[&str], here: Option<bool>, quest: bool) -> Tag {
+    let outline = match (here, quest) {
+        (Some(false), _) => Some(Outline::Elsewhere),
+        (_, true) => Some(Outline::Quest),
+        (Some(true), false) => Some(Outline::Here),
+        (None, false) => None,
+    };
+    let place = match maps {
+        [] => "?".to_owned(),
+        // Told by the frame.
+        _ if here == Some(true) => String::new(),
+        [first] => (*first).to_owned(),
+        [first, others @ ..] => format!("{first} +{}", others.len()),
+    };
+    let icons = if quest { vec![Icon::Quest] } else { Vec::new() };
+    Tag { cell, kind: TagKind::Unknown, place, price: String::new(), mark: None, icons, outline }
 }
 
 /// Where an item sells best, and its price there.
@@ -932,6 +1064,22 @@ mod tests {
             };
             save(&price(0, &ident(Confidence::High, vec![])), &settings, &format!("{code}-price"));
             save(&price(0, &ident(Confidence::High, vec![])), &compact, &format!("{code}-price-compact"));
+            let summary = ts_core::pricing::summarize(c.item(0).unwrap(), &c, &SellRules::default(), None);
+            let needed = price_card(&PriceInput {
+                item: c.item(0).unwrap(),
+                summary: &summary,
+                ident: &ident(Confidence::High, vec![]),
+                catalog: &c,
+                fields: OverlayFields::default(),
+                rules: &SellRules::default(),
+                ammo: None,
+                ammo_sure: false,
+                ammo_card: &AmmoCardSettings::default(),
+                wanted: &needed_for_all(),
+                labels: l,
+                now: 1_000 + 360,
+            });
+            save(&needed, &settings, &format!("{code}-needed"));
             let doubt = ident(Confidence::Low, vec![Match { item_index: 1, field: NameField::Name, score: 0.68 }]);
             save(&price(0, &doubt), &settings, &format!("{code}-uncertain"));
             let mut banned_id = ident(Confidence::High, vec![]);
@@ -977,15 +1125,121 @@ mod tests {
         }
     }
 
+    fn needed_for_all() -> Wanted {
+        let want = |name: &str, left, in_raid| Want { name: name.into(), left, in_raid, key: false };
+        Wanted {
+            hideout: vec![want("Vents 2", 5, 0), want("Bitcoin Farm 1", 15, 0), want("Bitcoin Farm 2", 15, 0)],
+            quests: vec![want("Semiconductor Crisis", 2, 2), want("Half-Empty", 10, 10)],
+            fir: true,
+            known: (true, true),
+            lines: 4,
+            band: true,
+            have: None,
+        }
+    }
+
+    #[test]
+    fn an_item_still_needed_says_keep_and_for_what() {
+        let l = crate::labels::for_locale(ts_core::Locale::En);
+        let all = needed_for_all();
+        let band = |w: Wanted| keep(&w, l).unwrap_or_default();
+        assert_eq!(band(all.clone()), "Keep · ×47");
+        // Without the tracker, a quest done long ago would say "keep".
+        assert_eq!(band(Wanted { known: (false, false), ..all.clone() }), "");
+        assert_eq!(band(Wanted { known: (true, false), ..all.clone() }), "Keep · ×35");
+        // What the stash holds: out of raid, it only counts for the hideout.
+        let have = |total, found_in_raid| Wanted { have: Some(Owned { total, found_in_raid }), ..all.clone() };
+        assert_eq!(band(have(12, 3)), "Keep · 12 / 47");
+        assert_eq!(band(have(50, 3)), "Enough · 50 / 47");
+        let quests = Wanted { hideout: Vec::new(), ..have(50, 3) };
+        assert_eq!((quests.progress(), band(quests)), ("3/12".into(), "Keep · 3 / 12".into()));
+        assert_eq!((all.progress().as_str(), Wanted::default().progress().as_str()), ("×47", ""));
+        assert_eq!(band(Wanted { band: false, ..all }), "");
+        assert_eq!(band(Wanted { known: (true, true), band: true, ..Wanted::default() }), "");
+    }
+
+    #[test]
+    fn each_level_and_quest_has_its_line_and_amount() {
+        let l = crate::labels::for_locale(ts_core::Locale::En);
+        let all = needed_for_all();
+        let lines = |w: &Wanted| -> Vec<(String, String)> { uses(w, l).into_iter().map(|r| (r.label, r.value)).collect() };
+        let told = |lines: &[(&str, &str)]| -> Vec<(String, String)> { lines.iter().map(|&(a, b)| (a.into(), b.into())).collect() };
+        // Both kinds have their place, and what is left out is counted. The
+        // same lines whether the tracker confirms the needs or not.
+        let expected = told(&[
+            ("Vents 2", "×5"),
+            ("Bitcoin Farm 1", "×15"),
+            ("Semiconductor Crisis", "×2"),
+            ("Half-Empty", "×10"),
+            ("Others (1)", "×15"),
+        ]);
+        assert_eq!(lines(&all), expected);
+        assert_eq!(lines(&Wanted { known: (false, false), band: false, ..all.clone() }), expected);
+        for n in 1..=8 {
+            assert!(uses(&Wanted { lines: n, ..all.clone() }, l).len() <= n + 1, "{n}");
+        }
+        // The stash fills the first level first. The quests only take what was
+        // found in raid.
+        let have = Wanted { have: Some(Owned { total: 12, found_in_raid: 3 }), ..all };
+        assert_eq!(
+            lines(&have),
+            told(&[
+                ("Vents 2", "5/5"),
+                ("Bitcoin Farm 1", "4/15"),
+                ("Semiconductor Crisis", "2/2"),
+                ("Half-Empty", "1/10"),
+                ("Others (1)", "0/15"),
+            ])
+        );
+    }
+
+    #[test]
+    fn only_loot_nobody_needs_is_to_sell() {
+        let with = |flag| {
+            let mut i = item();
+            i.flags = ItemFlags::empty();
+            i.flags.insert(flag);
+            i
+        };
+        let none = Wanted::default();
+        let (loot, part, key) = (with(ItemFlags::BARTER), with(ItemFlags::MODS), with(ItemFlags::KEYS));
+        assert_eq!(sort(&loot, &none, None, false), Outline::Sell);
+        let all = needed_for_all();
+        assert_eq!(sort(&loot, &all, None, false), Outline::Quest);
+        assert_eq!(sort(&loot, &Wanted { quests: Vec::new(), ..all }, None, false), Outline::Hideout);
+        assert_eq!((sort(&part, &none, None, false), sort(&part, &none, None, true)), (Outline::Keep, Outline::Sell));
+        assert_eq!(sort(&key, &none, None, true), Outline::Keep);
+        // A medical kit has none of these flags.
+        assert_eq!(sort(&with(ItemFlags::empty()), &none, None, true), Outline::Keep);
+        let round = with(ItemFlags::AMMO);
+        assert_eq!(sort(&round, &none, Some(AmmoVerdict::Ordinary), false), Outline::Sell);
+        assert_eq!(sort(&round, &none, Some(AmmoVerdict::Rare), false), Outline::Keep);
+    }
+
+    #[test]
+    fn a_key_shows_its_map_and_stands_out_on_the_chosen_one() {
+        let cell = Rect::from_xywh(0, 0, 63, 63);
+        let tag = |maps: &[&str], here, quest| {
+            let t = key_tag(cell, maps, here, quest);
+            (t.outline, t.place)
+        };
+        assert_eq!(tag(&["Customs"], None, false), (None, "Customs".into()));
+        assert_eq!(tag(&["Customs"], Some(true), false), (Some(Outline::Here), String::new()));
+        assert_eq!(tag(&["Customs"], Some(true), true), (Some(Outline::Quest), String::new()));
+        // Of no use in the next raid, quest or not.
+        assert_eq!(tag(&["Customs", "Woods"], Some(false), true), (Some(Outline::Elsewhere), "Customs +1".into()));
+        assert_eq!(tag(&[], Some(false), false).1, "?");
+    }
+
     #[test]
     fn found_in_raid_is_said_only_for_those_that_must_be() {
         let want = |left, in_raid| Want { name: "Q".into(), left, in_raid, key: false };
         let l = crate::labels::for_locale(ts_core::Locale::En);
-        let badge = |fir, wants: &[Want]| wanted_row(Icon::Quest, "Quests", wants, fir, l).unwrap().badge;
+        let badge = |fir, wants: &[Want]| uses(&Wanted { quests: wants.to_vec(), fir, lines: 4, ..Wanted::default() }, l).remove(0).badge;
         let told = |text: &str, accent| Some((text.to_owned(), accent));
         assert_eq!(badge(true, &[want(4, 0)]), told("not FIR", Accent::Muted));
         assert_eq!(badge(true, &[want(4, 4)]), told("FIR", Accent::Best));
-        assert_eq!(badge(true, &[want(2, 0), want(2, 2)]), told("2 FIR", Accent::Best));
+        assert_eq!(badge(true, &[want(4, 2)]), told("2 FIR", Accent::Best));
         // Turned off, or a key: nothing.
         assert_eq!(badge(false, &[want(4, 4)]), None);
         assert_eq!(badge(true, &[Want { key: true, ..want(1, 0) }]), None);

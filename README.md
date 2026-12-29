@@ -13,6 +13,7 @@ Hover an item: a card shows its recent flea price, its 24 h average, the best tr
 ### Reading an item
 
 - **Automatic scan.** The cursor rests on an item and the card appears. It goes away when the cursor leaves. Only sure reads are shown.
+- **The names of the game.** The picture is compared with the letters of the game font, among the items that exist. Windows text recognition is only used for the rest, such as a name partly hidden.
 - **Shift+click.** Reads the short name printed on the icon, without waiting for the tooltip. The click still reaches the game, which moves the item in some screens: the shortcut can be changed.
 - **F4 / Shift+F4.** Reads the tooltip or the open inspect window. On an inspect window, the card sticks to the top, on the side with room left.
 - **Inspect windows.** When an inspect window opens, its card shows next to it by itself, and stays until the window closes.
@@ -23,7 +24,7 @@ Once shown, the card stays still while you stay on the item, even when the game'
 
 ### Doubtful names
 
-Some short names are shared by several items ("Bandage", "M62", "Docs"), and the text recognition sometimes misreads a letter. Rublens then compares the item's icon with the reference icons of the candidates and keeps the one that clearly matches. On 38 stash screenshots, the icons settled 59 of these reads. When the icons do not settle it, or when the name cannot be read at all, the card waits for the game's tooltip and shows as soon as it opens. If two items have almost the same name, the card is marked as uncertain and gives the other names. A thin bar along the bottom of the item shows that the read is in progress.
+Some short names are shared by several items ("Bandage", "M62", "Docs"), and some are partly hidden by the icon. Rublens then compares the item's icon with the reference icons of the candidates and keeps the one that clearly matches. On 38 stash screenshots, the icons settled 59 of these reads. When the icons do not settle it, or when the name cannot be read at all, the card waits for the game's tooltip and shows as soon as it opens. If two items have almost the same name, the card is marked as uncertain and gives the other names. A thin bar along the bottom of the item shows that the read is in progress.
 
 A card that may be wrong has a blue stripe instead of a gold one, and lists the other candidates.
 
@@ -59,6 +60,12 @@ F6 shows on every item of the stash, a container or a backpack where to sell it 
 - "Hover": several items share this name and look alike, at different prices. The tooltip tells them apart.
 - A price followed by "?": the item has a twin, at about the same price.
 
+Shift+F6 sorts the items instead, with a frame on each: red to sell, with the price; yellow for a quest; blue for the hideout; green for the rest (weapons, gear, medicine, keys). "3/10" means three in the stash out of ten to gather.
+
+Rublens remembers what the stash holds: open it and scroll through it once, out of raid. The cards then tell how many you already have. When every use wants items found in raid, only those are counted. The content of the containers is not, nor are the items whose name is not certain. All of it stays on your computer, and a setting turns it off.
+
+Ctrl+F6 shows which map each key is for. The keys of the map last opened in the raid map stand out, in yellow when a quest wants them. The others go dark.
+
 ### Price of an offer
 
 <p align="center"><img src="docs/img/offer.jpg" alt="Offer window: the minimum price is 17 777, and a card says that 17 700 was copied" width="620"></p>
@@ -71,7 +78,7 @@ In the offer window or the flea list, point at a price and press Ctrl+C. Rublens
 
 ### Items to keep for the hideout and the quests
 
-The card tells what an item is still needed for: a house for the hideout, an exclamation mark for the quests. Each line gives the number of items, then the hideout levels or the quests, with a short mark before them:
+The card tells what an item is still needed for: a house for the hideout, an exclamation mark for the quests. Each hideout level and each quest has its line, with how many it takes. "4/15" means that the stash holds four of the fifteen. The Content tab sets how many lines show, and the last one adds up the others. A short mark follows:
 
 - **FIR**: all of them must be found in raid. **2 FIR**: only two of them.
 - **not FIR**: bought ones will do.
@@ -124,6 +131,8 @@ Rounds are compared by penetration, then damage. Barters, crafts and flea market
 <p align="center"><img src="docs/img/ammo.png" alt="Ammo chart: damage and penetration of three calibers, with the statistics of one round"></p>
 
 F5 opens the ammo chart over the game: damage and penetration of every round, like on tarkov.dev. F5 again, or Esc, closes it.
+
+Type to search a round or a caliber ("m995", "7.62x39 bp"). Every caliber is searched: the rounds found are listed and named, the others go faint on the chart. Esc empties the search.
 
 - Pick up to three calibers in the list, or click a point. They are remembered for the next time.
 - Point at a round, on the chart or in the table, to see all its statistics. Click a column to sort by it.
@@ -197,7 +206,7 @@ Rublens is installed for your Windows account, in `%LOCALAPPDATA%\Programs\Ruble
 
 Version 0.2.0 and earlier were a single file. Their update opens the installer. Your settings are kept, and you can then delete the old `rublens.exe`.
 
-Requirements: Windows 10 (version 2004 or later) or Windows 11, 64-bit. Text recognition uses the Windows OCR of the game's language, installed with that language in Windows.
+Requirements: Windows 10 (version 2004 or later) or Windows 11, 64-bit. Quest names and names partly hidden are read by the Windows OCR of the game's language, installed with that language in Windows.
 
 ## Usage
 
@@ -210,6 +219,8 @@ Requirements: Windows 10 (version 2004 or later) or Windows 11, 64-bit. Text rec
 | Switch PvP / PvE / PvP Seasonal | Ctrl+Alt+P |
 | Open or close the ammo chart | F5 |
 | Show or hide the prices on the items | F6 |
+| Show or hide what to keep and what to sell | Shift+F6 |
+| Show or hide the map of each key | Ctrl+F6 |
 | Show or hide the raid map | F8 |
 | Copy a price just below the pointed one | Ctrl+C |
 | Open the wiki page of the item or the quest | F7 |

@@ -45,8 +45,9 @@ impl Default for UiTheme {
             // Sampled on 1440p captures: from (73, 81, 84) to (85, 92, 90), and
             // up to (109, 113, 114) on the first row of the stash, whose top line
             // is drawn twice. The grids are see-through: a light background makes
-            // them brighter still.
-            grid_border: ColorRange { r: (64, 132), g: (72, 138), b: (74, 140) },
+            // them brighter still. A blue reflection covers the first rows of the
+            // stash: up to (105, 125, 144), gone five rows below.
+            grid_border: ColorRange { r: (64, 132), g: (72, 138), b: (74, 150) },
             tolerance: 4,
         }
     }
@@ -73,15 +74,34 @@ impl UiTheme {
         self.near(px, self.title_bar)
     }
 
-    /// Blue-grey of the borders: green above red, green and blue close.
+    /// Blue-grey of the borders: green above red, green and blue close, or more
+    /// blue under the reflection.
     #[inline]
     pub(crate) fn is_grid_border(&self, px: [u8; 3]) -> bool {
-        self.grid_border.contains(px) && px[1] >= px[0].saturating_add(3) && px[1].abs_diff(px[2]) <= 9
+        self.grid_border.contains(px)
+            && px[1] >= px[0].saturating_add(3)
+            && px[1] <= px[2].saturating_add(9)
+            && px[2] <= px[1].saturating_add(22)
     }
 
     #[inline]
     pub(crate) fn is_close_red(&self, px: [u8; 3]) -> bool {
         // Clear red: R well above G and B.
         self.close_button.contains(px) && px[0] >= px[1].saturating_mul(3) && px[0] >= px[2].saturating_mul(3)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn borders_are_seen_under_the_reflection_of_the_first_rows() {
+        let t = UiTheme::default();
+        // From the first row to the sixth.
+        for px in [[105, 125, 144], [84, 100, 114], [79, 91, 101], [76, 86, 92], [73, 81, 84]] {
+            assert!(t.is_grid_border(px), "{px:?}");
+        }
+        assert!(!t.is_grid_border([70, 90, 140]) && !t.is_grid_border([100, 100, 100]));
     }
 }

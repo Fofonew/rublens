@@ -13,7 +13,7 @@ use ts_core::progress::MAX_TRADER_LEVEL;
 use ts_core::{FeeContext, FleaReference, GameMode, Locale, Manual, NeedMode, Progress, SellRules};
 
 /// Configuration schema version, for future migrations.
-pub const SCHEMA_VERSION: u32 = 5;
+pub const SCHEMA_VERSION: u32 = 6;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -410,6 +410,8 @@ pub struct MapSettings {
     pub auto_open: bool,
     /// Keep the map over the other windows, the game included.
     pub on_top: bool,
+    /// Map shown last: the next raid, for the keys of the stash. Empty: none.
+    pub shown: String,
     /// Center the map on the player at each screenshot.
     pub follow: bool,
     /// Zoom in on the player when the map is centered at a screenshot.
@@ -441,6 +443,7 @@ impl Default for MapSettings {
             toggle: Some(Hotkey::must("F8")),
             auto_open: true,
             on_top: true,
+            shown: String::new(),
             follow: true,
             zoom: true,
             place_names: true,
@@ -492,15 +495,36 @@ pub struct StashSettings {
     /// Shows and hides the prices.
     #[serde(with = "optional_hotkey")]
     pub toggle: Option<Hotkey>,
+    /// Shows and hides what to keep and what to sell.
+    #[serde(with = "optional_hotkey")]
+    pub sort: Option<Hotkey>,
+    /// Shows and hides the map of each key.
+    #[serde(with = "optional_hotkey")]
+    pub keys: Option<Hotkey>,
+    /// Weapon parts are to sell too, not only the loot.
+    pub sell_mods: bool,
+    /// Remembers what the stash holds, out of raid, to count what is missing.
+    pub remember: bool,
     /// Size of the labels (0.7 to 1.6; 1 fits a one-slot item).
     pub size: f32,
     /// Time between two looks at the screen while the prices are shown.
     pub refresh_ms: u64,
+    /// Time between two looks at the stash to remember it.
+    pub remember_ms: u64,
 }
 
 impl Default for StashSettings {
     fn default() -> Self {
-        StashSettings { toggle: Some(Hotkey::must("F6")), size: 1.0, refresh_ms: 300 }
+        StashSettings {
+            toggle: Some(Hotkey::must("F6")),
+            sort: Some(Hotkey::must("Shift+F6")),
+            keys: Some(Hotkey::must("Ctrl+F6")),
+            sell_mods: false,
+            remember: true,
+            size: 1.0,
+            refresh_ms: 300,
+            remember_ms: 500,
+        }
     }
 }
 
@@ -544,11 +568,18 @@ pub struct NeedSettings {
     pub labels: bool,
     /// Tell on the card whether the items must be found in raid.
     pub found_in_raid: bool,
+    /// "Keep" band, and one line per quest or level, for the items the tracker
+    /// says are still needed.
+    pub band: bool,
+    /// Most lines of quests and levels under that band.
+    pub lines: u8,
 }
+
+pub const NEED_LINES: std::ops::RangeInclusive<u8> = 1..=8;
 
 impl Default for NeedSettings {
     fn default() -> Self {
-        NeedSettings { hideout: None, quests: None, labels: true, found_in_raid: true }
+        NeedSettings { hideout: None, quests: None, labels: true, found_in_raid: true, band: true, lines: 4 }
     }
 }
 
@@ -907,7 +938,9 @@ impl Default for OverlaySettings {
     }
 }
 
-pub const DEFAULT_FONT: &str = "Segoe UI";
+pub const DEFAULT_FONT: &str = "Bahnschrift";
+/// Default font before schema 6.
+const OLD_FONT: &str = "Segoe UI";
 
 /// Captured area, relative to the cursor, in pixels of a 1080p interface
 /// (scaled automatically to the game resolution).
@@ -1001,6 +1034,26 @@ impl Settings {
 
         if self.schema_version > SCHEMA_VERSION {
             warnings.push(format!("configuration written by a newer version (schema {}), unknown fields ignored", self.schema_version));
+        }
+        let lines = self.needs.lines.clamp(*NEED_LINES.start(), *NEED_LINES.end());
+        if lines != self.needs.lines {
+            warnings.push(format!("needs.lines = {} out of range, {lines} used", self.needs.lines));
+            self.needs.lines = lines;
+        }
+        // The default font is always written: the old one was not a choice.
+        if self.schema_version < 6 && self.overlay.font_family == OLD_FONT {
+            self.overlay.font_family = DEFAULT_FONT.into();
+        }
+        // The views of the stash came with schema 6: their keys do not take
+        // over a shortcut the player chose before.
+        if self.schema_version < 6 {
+            for (name, theirs) in [("stash.sort", |s: &mut Settings| &mut s.stash.sort), ("stash.keys", |s| &mut s.stash.keys)]
+                as [(&str, fn(&mut Settings) -> &mut Option<Hotkey>); 2]
+            {
+                if self.duplicate_hotkeys().iter().any(|(a, b, _)| *a == name || *b == name) {
+                    *theirs(self) = None;
+                }
+            }
         }
         // Schema 1 always wrote `intel_center_level = 0`, set or not: 0 now
         // means "not set yet", other levels were chosen by the player.
@@ -1164,6 +1217,7 @@ impl Settings {
 
         clamp_f32(&mut self.stash.size, 0.7, 1.6, "stash.size", &mut warnings);
         clamp_u64(&mut self.stash.refresh_ms, 100, 5000, "stash.refresh_ms", &mut warnings);
+        clamp_u64(&mut self.stash.remember_ms, 200, 10_000, "stash.remember_ms", &mut warnings);
         clamp_u64(&mut self.price_copy.step, 0, 100_000, "price_copy.step", &mut warnings);
 
         let a = &mut self.scan.auto;
@@ -1214,6 +1268,8 @@ impl Settings {
             ("ammo.toggle", self.ammo.toggle),
             ("map.toggle", self.map.toggle),
             ("stash.toggle", self.stash.toggle),
+            ("stash.sort", self.stash.sort),
+            ("stash.keys", self.stash.keys),
             ("price_copy.hotkey", self.price_copy.hotkey),
             ("wiki.hotkey", self.wiki.hotkey),
         ]
@@ -1701,5 +1757,39 @@ mod tests {
         assert_eq!(LanguageSetting::Auto.resolve(Some(Locale::Fr)), Locale::Fr);
         assert_eq!(LanguageSetting::Auto.resolve(None), Locale::En);
         assert_eq!(LanguageSetting::Fixed(Locale::Ru).resolve(Some(Locale::Fr)), Locale::Ru);
+    }
+
+    #[test]
+    fn the_old_default_font_becomes_the_new_one_once() {
+        let font = |schema: u32, font: &str| {
+            let mut s: Settings = toml::from_str(&format!("schema_version = {schema}\n[overlay]\nfont_family = \"{font}\"")).unwrap();
+            s.validate();
+            s.overlay.font_family
+        };
+        assert_eq!(font(5, "Segoe UI"), DEFAULT_FONT);
+        assert_eq!(font(5, "Verdana"), "Verdana");
+        // Chosen since.
+        assert_eq!(font(6, "Segoe UI"), "Segoe UI");
+    }
+
+    #[test]
+    fn new_shortcuts_leave_the_old_ones_alone() {
+        let file = |schema: u32| format!("schema_version = {schema}\n[price_copy]\nhotkey = \"Shift+F6\"");
+        let mut s: Settings = toml::from_str(&file(5)).unwrap();
+        assert!(s.validate().is_empty());
+        assert_eq!((s.stash.sort, s.stash.keys), (None, StashSettings::default().keys));
+        // Chosen since: said, not changed.
+        let mut s: Settings = toml::from_str(&file(6)).unwrap();
+        assert_eq!(s.validate().len(), 1);
+        assert_eq!(s.stash.sort, StashSettings::default().sort);
+    }
+
+    #[test]
+    fn the_lines_of_the_needs_are_bounded() {
+        for (written, kept) in [(0, 1), (3, 3), (200, 8)] {
+            let mut s: Settings = toml::from_str(&format!("[needs]\nlines = {written}")).unwrap();
+            assert_eq!(s.validate().len(), usize::from(written != kept));
+            assert_eq!(s.needs.lines, kept);
+        }
     }
 }

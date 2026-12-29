@@ -1,6 +1,8 @@
 //! Capture → locate → read the name.
 
+use crate::names::ItemNames;
 use crate::region::{RelRect, ScanContext, ScanGeometry};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use ts_capture::{CaptureError, Frame, ScreenCapturer};
 use ts_ocr::{OcrError, OcrLine, Prepare, TextRecognizer, clean_text, prepare};
@@ -57,10 +59,6 @@ pub struct ScannerConfig {
     /// Stretches the grey levels of short names, for hovered (highlighted)
     /// cells.
     pub cell_stretch: bool,
-    /// Second preparation of a short name the engine returned nothing for:
-    /// Windows OCR erratically misses some short thin words ("Alkali") at
-    /// one size and reads them at another.
-    pub cell_retry: Option<Prepare>,
 }
 
 impl Default for ScannerConfig {
@@ -72,7 +70,6 @@ impl Default for ScannerConfig {
             title_prepare: Prepare { upscale: 2, invert: true, padding: 6, min_channel: false },
             cell_prepare: Prepare { upscale: 3, invert: true, padding: 8, min_channel: true },
             cell_stretch: true,
-            cell_retry: Some(Prepare { upscale: 4, invert: true, padding: 8, min_channel: true }),
         }
     }
 }
@@ -107,6 +104,7 @@ pub struct Located {
     pub text_rect: Option<Rect>,
     pub clipped: bool,
     pub cells: Option<(u32, u32)>,
+    pub ui_scale: f32,
 }
 
 impl Located {
@@ -143,11 +141,20 @@ pub enum ScanError {
 pub struct Scanner<R> {
     ocr: R,
     cfg: ScannerConfig,
+    names: Option<ItemNames>,
 }
 
 impl<R: TextRecognizer> Scanner<R> {
     pub fn new(ocr: R, cfg: ScannerConfig) -> Self {
-        Scanner { ocr, cfg }
+        Scanner { ocr, cfg, names: None }
+    }
+
+    /// Names to look for: those of this catalog. Quick when they are already
+    /// the ones.
+    pub fn know(&mut self, catalog: &Arc<ts_core::Catalog>) {
+        if !self.names.as_ref().is_some_and(|n| n.is_of(catalog)) {
+            self.names = Some(ItemNames::new(catalog));
+        }
     }
 
     pub fn engine_name(&self) -> String {
@@ -268,6 +275,7 @@ impl<R: TextRecognizer> Scanner<R> {
                     text_rect: c.name,
                     clipped: false,
                     cells: Some(c.cells),
+                    ui_scale,
                 })
             })
             .collect()
@@ -281,17 +289,21 @@ impl<R: TextRecognizer> Scanner<R> {
     /// Reads the name of a located element.
     pub fn read(&mut self, found: &Located, timings: &mut ScanTimings) -> Result<Reading, ScanError> {
         let text_rect = found.text_rect.ok_or(ScanError::Unreadable)?;
-        let (opts, retry) = match found.target {
-            Target::Tooltip => (self.cfg.tooltip_prepare, None),
-            Target::Inspect => (self.cfg.title_prepare, None),
-            Target::Cell => (self.cfg.cell_prepare, self.cfg.cell_retry),
-        };
-        let (raw, lines) = match (self.recognize(found, text_rect, opts, timings), retry) {
-            (Err(ScanError::Unreadable), Some(retry)) => match self.recognize(found, text_rect, retry, timings) {
-                Err(ScanError::Unreadable) => self.recognize_repeated(found, text_rect, opts, timings)?,
-                second => second?,
-            },
-            (first, _) => first?,
+        // The names of the game first, in its own font. The OCR reads the rest:
+        // what the catalog does not have, or a name partly hidden.
+        let t = Instant::now();
+        let known = self.names.as_ref().and_then(|n| n.read(found));
+        timings.ocr += t.elapsed();
+        let (raw, lines) = match known {
+            Some(name) => (name.clone(), vec![name]),
+            None => {
+                let opts = match found.target {
+                    Target::Tooltip => self.cfg.tooltip_prepare,
+                    Target::Inspect => self.cfg.title_prepare,
+                    Target::Cell => self.cfg.cell_prepare,
+                };
+                self.recognize(found, text_rect, opts, timings)?
+            }
         };
         let text = lines.join(" ");
         Ok(Reading { target: found.target, anchor: found.anchor, text_rect, raw, text, lines, clipped: found.clipped, cells: found.cells })
@@ -328,31 +340,6 @@ impl<R: TextRecognizer> Scanner<R> {
         Ok(self.ocr.recognize(&image)?.lines)
     }
 
-    /// Last try on a very short name: the engine reads it several times on one
-    /// line, and the word it saw at least twice is kept.
-    fn recognize_repeated(
-        &mut self,
-        found: &Located,
-        text_rect: Rect,
-        opts: Prepare,
-        timings: &mut ScanTimings,
-    ) -> Result<(String, Vec<String>), ScanError> {
-        for (upscale, padding, times) in REPEATS {
-            let mut image = prepare(&found.frame, text_rect, Prepare { upscale, padding, ..opts }).ok_or(ScanError::Unreadable)?;
-            if self.cfg.cell_stretch {
-                ts_ocr::stretch_levels(&mut image);
-            }
-            let t = Instant::now();
-            let out = self.ocr.recognize(&ts_ocr::repeat_across(&image, times));
-            timings.ocr += t.elapsed();
-            let raw = out?.text();
-            if let Some(word) = repeated_word(&clean_text(&raw)) {
-                return Ok((raw, vec![word]));
-            }
-        }
-        Err(ScanError::Unreadable)
-    }
-
     /// Looks for `target` in an already captured image and reads its text.
     pub fn read_frame(
         &mut self,
@@ -379,7 +366,7 @@ impl<R: TextRecognizer> Scanner<R> {
         };
         timings.detect += t.elapsed();
         let (anchor, text_rect, clipped, cells) = found?;
-        Some(Located { target, frame: frame.clone(), anchor, text_rect, clipped, cells })
+        Some(Located { target, frame: frame.clone(), anchor, text_rect, clipped, cells, ui_scale: ctx.ui_scale })
     }
 
     /// Captures `region`, unless the previous image already covers it.
@@ -409,19 +396,6 @@ impl<R: TextRecognizer> Scanner<R> {
             Target::Cell => vec![g.cell, g.cell_wide],
         }
     }
-}
-
-/// How a very short name is repeated: upscaling, padding and number of copies.
-/// The copies must be about a space apart, or they are taken for columns. The
-/// engine reads "EC" the first way, and "BP" or "BT" only the second.
-const REPEATS: [(u32, u32, u32); 2] = [(3, 2, 4), (4, 4, 6)];
-
-/// Word of two letters or digits at least, present twice or more.
-fn repeated_word(text: &str) -> Option<String> {
-    let words: Vec<&str> = text.split_whitespace().collect();
-    let count = |w: &str| words.iter().filter(|o| **o == w).count();
-    let best = words.iter().filter(|w| w.chars().filter(|c| c.is_alphanumeric()).count() >= 2).max_by_key(|w| count(w))?;
-    (count(best) >= 2).then(|| (*best).to_owned())
 }
 
 fn covers(outer: Rect, inner: Rect) -> bool {
@@ -520,16 +494,6 @@ mod tests {
             close_button: Some(Rect::new(right - 25, top + 3, right - 4, top + 24)),
             title_text: Rect::new(left + 35, top, right - 30, top + 27),
         }
-    }
-
-    #[test]
-    fn a_word_read_several_times_is_kept_once() {
-        assert_eq!(repeated_word("EC EC EC EC").as_deref(), Some("EC"));
-        assert_eq!(repeated_word("EC . .EC EC").as_deref(), Some("EC"));
-        // Seen once, or a stray mark: not a name.
-        assert_eq!(repeated_word("EC"), None);
-        assert_eq!(repeated_word(". . . ."), None);
-        assert_eq!(repeated_word(""), None);
     }
 
     #[test]

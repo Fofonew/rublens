@@ -67,6 +67,10 @@ struct Cli {
     /// the game into OUT.png, without showing anything.
     #[arg(long, num_args = 2, value_names = ["IN", "OUT"], hide = true)]
     stash_preview: Option<Vec<std::path::PathBuf>>,
+    /// Internal use: remembers the stash from the captures of FOLDER, one after
+    /// the other, and prints what it holds. LANGUAGE: that of the game (en, fr…).
+    #[arg(long, num_args = 2, value_names = ["LANGUAGE", "FOLDER"], hide = true)]
+    inventory_preview: Option<Vec<String>>,
     /// Internal use: draws the card shown for the cursor at X Y on a full-screen
     /// capture IN.png of the game into OUT.png, without showing anything.
     #[arg(long, num_args = 4, value_names = ["IN", "X", "Y", "OUT"], hide = true)]
@@ -126,6 +130,15 @@ fn main() -> ExitCode {
 
     if let Some(files) = &cli.stash_preview {
         return match app::stash_preview(&paths, &files[0], &files[1]) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("{e:#}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+    if let Some([language, folder]) = cli.inventory_preview.as_deref() {
+        return match app::inventory_preview(&paths, language, std::path::Path::new(folder)) {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
                 eprintln!("{e:#}");

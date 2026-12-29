@@ -17,7 +17,7 @@ mod win;
 pub use card::{Accent, Card, Icon, Mark, Row, Tone};
 pub use place::{Side, panel_fractions, panel_position, place};
 pub use style::{Color, Density, Palette, Style};
-pub use tag::{Tag, TagKind, tags_area};
+pub use tag::{Outline, Tag, TagKind, tags_area};
 #[cfg(windows)]
 pub use win::{Overlay, app_icon, notify_running, render_preview, render_tags, running_pid};
 

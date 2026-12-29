@@ -6,16 +6,19 @@
 //! - [`mesh`]: an SVG map turned into colored triangles, once, so that moving
 //!   and zooming only change a matrix on the graphics card;
 //! - [`extracts`]: what each extract asks for;
+//! - [`keys`]: the maps a key is for;
 //! - [`markers`]: extracts, spawns, locked doors... sorted into layers.
 
 pub mod extracts;
 pub mod geo;
+pub mod keys;
 pub mod markers;
 pub mod mesh;
 pub mod meta;
 
 pub use extracts::Rule;
 pub use geo::{Projection, Vec3};
+pub use keys::KeyMaps;
 pub use markers::{Layer, MapData, Marker, Shape};
 
 pub use mesh::{Mesh, Vertex};

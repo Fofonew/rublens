@@ -1,10 +1,12 @@
 //! Full chain on crops of real captures (1440p, English).
 
 use std::path::PathBuf;
+use std::sync::Arc;
 use ts_capture::{CaptureError, Frame, ScreenCapturer};
+use ts_core::{Catalog, DataOrigin, FleaMarket, GameMode, Item, ItemFlags, Locale};
 use ts_ocr::{OcrError, OcrLine, OcrOutput, TextRecognizer};
 use ts_platform::{Point, Rect};
-use ts_scan::{Located, ScanContext, ScanError, ScanKind, ScanTimings, Scanner, ScannerConfig, Target};
+use ts_scan::{ScanContext, ScanError, ScanKind, ScanTimings, Scanner, ScannerConfig, Target};
 
 const SCALE: f32 = 4.0 / 3.0;
 
@@ -42,21 +44,36 @@ impl TextRecognizer for FakeOcr {
     }
 }
 
-/// Fake OCR that returns its texts in turn, then nothing.
-struct SequenceOcr {
-    texts: Vec<&'static str>,
-    seen: Vec<(u32, u32)>,
-}
-
-impl TextRecognizer for SequenceOcr {
-    fn name(&self) -> String {
-        "sequence".into()
-    }
-    fn recognize(&mut self, image: &Frame) -> Result<OcrOutput, OcrError> {
-        self.seen.push((image.width, image.height));
-        let text = if self.texts.is_empty() { "" } else { self.texts.remove(0) };
-        Ok(OcrOutput { lines: vec![OcrLine { text: text.into(), left: 0.0, top: 0.0, width: 1.0, height: 1.0 }] })
-    }
+/// Catalog with these full names and short names.
+fn catalog(items: &[(&str, &str)]) -> Arc<Catalog> {
+    let item = |&(name, short): &(&str, &str)| Item {
+        id: name.into(),
+        name: name.into(),
+        short_name: short.into(),
+        normalized_name: name.into(),
+        width: 1,
+        height: 1,
+        base_price: 0,
+        flags: ItemFlags::empty(),
+        last_low_price: None,
+        avg24h_price: None,
+        low24h_price: None,
+        high24h_price: None,
+        change_last48h_percent: None,
+        last_offer_count: None,
+        updated: None,
+        min_level_for_flea: None,
+        sell_to_trader: vec![],
+        grid_image_link: None,
+        icon_link: None,
+        background_color: None,
+        wiki_page: None,
+        ammo: None,
+        pack_of: None,
+        default_preset: None,
+    };
+    let items = items.iter().map(item).collect();
+    Arc::new(Catalog::new(GameMode::Regular, Locale::En, DataOrigin::Network, 0, items, vec![], FleaMarket::default()))
 }
 
 fn ctx(frame: &Frame, cursor: Point) -> ScanContext {
@@ -148,35 +165,6 @@ fn nothing_on_screen() {
     assert!(matches!(err, ScanError::NothingFound), "{err}");
 }
 
-#[test]
-fn an_empty_short_name_read_is_tried_again_at_another_size() {
-    // Windows OCR returns nothing for some thin short names ("Alkali") at one
-    // size and reads them at another.
-    let frame = fixture("tooltip_salewa.png");
-    let cell = Located {
-        target: Target::Cell,
-        frame,
-        anchor: Rect::new(113, 52, 324, 105),
-        text_rect: Some(Rect::new(120, 58, 200, 72)),
-        clipped: false,
-        cells: Some((1, 2)),
-    };
-    let mut scanner = Scanner::new(SequenceOcr { texts: vec!["", "Alkali"], seen: vec![] }, ScannerConfig::default());
-    let r = scanner.read(&cell, &mut ScanTimings::default()).unwrap();
-    assert_eq!(r.text, "Alkali");
-
-    // Without the second size, the name stays unreadable.
-    let config = ScannerConfig { cell_retry: None, ..ScannerConfig::default() };
-    let mut scanner = Scanner::new(SequenceOcr { texts: vec!["", "Alkali"], seen: vec![] }, config);
-    let err = scanner.read(&cell, &mut ScanTimings::default()).unwrap_err();
-    assert!(matches!(err, ScanError::Unreadable), "{err}");
-
-    // Tooltips are read once.
-    let tooltip = Located { target: Target::Tooltip, ..cell };
-    let mut scanner = Scanner::new(SequenceOcr { texts: vec!["", "Salewa"], seen: vec![] }, ScannerConfig::default());
-    assert!(scanner.read(&tooltip, &mut ScanTimings::default()).is_err());
-}
-
 /// With the real Windows engine (skipped if no OCR pack is installed).
 #[cfg(windows)]
 #[test]
@@ -191,4 +179,28 @@ fn real_ocr_reads_the_tooltip() {
     let mut scanner = Scanner::new(choice.engine, ScannerConfig::default());
     let r = scanner.scan(&mut screen, &c, ScanKind::Hover, &mut ScanTimings::default()).unwrap();
     assert!(r.text.to_lowercase().contains("salewa"), "read: {}", r.text);
+}
+/// The names of the game are read in its font: no OCR, whatever it would say.
+#[test]
+fn known_names_do_not_need_the_ocr() {
+    let known = catalog(&[
+        (".45 ACP AP", "AP"),
+        (".45 ACP FMJ", "FMJ"),
+        ("9x19mm AP 6.3", "AP 6.3"),
+        ("Salewa first aid kit", "Salewa"),
+        ("IFAK individual first aid kit", "IFAK"),
+    ]);
+    let read = |file: &str, cursor: Point, known: Option<&Arc<Catalog>>| {
+        let frame = fixture(file);
+        let mut scanner = Scanner::new(FakeOcr { text: "misread", seen: vec![] }, ScannerConfig::default());
+        known.into_iter().for_each(|c| scanner.know(c));
+        scanner.read_frame(&frame, &ctx(&frame, cursor), Target::Tooltip, &mut ScanTimings::default()).unwrap().text
+    };
+    // Windows returns nothing for this one.
+    assert_eq!(read("tooltip_short.png", Point::new(12, 83), Some(&known)), ".45 ACP AP");
+    assert_eq!(read("tooltip_salewa.png", Point::new(100, 117), Some(&known)), "Salewa first aid kit");
+    // A name the list does not have is left to the OCR, never replaced by the
+    // closest one.
+    assert_eq!(read("tooltip_long.png", Point::new(100, 117), Some(&known)), "misread");
+    assert_eq!(read("tooltip_salewa.png", Point::new(100, 117), None), "misread");
 }

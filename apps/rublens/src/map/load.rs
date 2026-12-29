@@ -173,6 +173,19 @@ fn readable<T, E>(files: &FileCache, name: &str, read: Result<T, E>) -> Result<T
     read
 }
 
+/// Map of each key, from the file of the raid map.
+pub fn key_maps(base_url: &str, cache_dir: PathBuf, timeout: Duration, mode: GameMode, locale: Locale) -> Result<ts_map::KeyMaps> {
+    let files = FileCache::new(cache_dir.join("maps"), timeout, &ts_data::default_user_agent(), FRESH);
+    let mode = mode.api_path();
+    let get = |name: &str| files.get(&format!("{base_url}/{mode}/{name}"), &format!("{mode}_{name}.json"));
+    let names = [locale, Locale::En].into_iter().find_map(|l| {
+        let name = format!("maps_{}", l.code());
+        readable(&files, &format!("{mode}_{name}.json"), markers::read_names(&get(&name).ok()?)).ok()
+    });
+    let maps = get("maps")?;
+    Ok(readable(&files, &format!("{mode}_maps.json"), ts_map::KeyMaps::read(&maps, &names.unwrap_or_default()))?)
+}
+
 /// Ground covered by a tiled map.
 fn ground(meta: &MapMeta, projection: &Projection) -> [f32; 4] {
     let [a, b] = meta.bounds.map(|c| projection.to_map(ts_map::Vec3::new(c[0], 0.0, c[1])));

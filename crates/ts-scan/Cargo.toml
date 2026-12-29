@@ -14,3 +14,7 @@ ts-vision.workspace = true
 ts-ocr.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
+serde.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

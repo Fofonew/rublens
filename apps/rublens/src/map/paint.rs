@@ -3,17 +3,15 @@
 use super::view::View;
 use super::{CLOSEST, MapApp, map_area};
 use crate::map::load::{Loaded, Picture};
-use crate::ui_kit::GOLD;
+pub use crate::ui_kit::{BORDER, MUTED, TEXT};
+use crate::ui_kit::{GOLD, SELECTED};
 use eframe::egui::{self, Align2, Color32, FontId, Mesh, Painter, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, TextureId, Vec2};
 use std::ops::Range;
 use std::sync::Arc;
 use ts_map::{Layer, Marker, Vec3};
 
-pub const TEXT: Color32 = Color32::from_rgb(0xDA, 0xD7, 0xCF);
-pub const MUTED: Color32 = Color32::from_rgb(0x8E, 0x93, 0x91);
-pub const BORDER: Color32 = Color32::from_rgb(0x52, 0x5A, 0x5A);
-const GROUND: Color32 = Color32::from_rgb(0x12, 0x15, 0x17);
-const SHADE: Color32 = Color32::from_rgba_premultiplied(8, 10, 11, 215);
+const GROUND: Color32 = crate::ui_kit::FIELD;
+const SHADE: Color32 = Color32::from_rgba_premultiplied(13, 21, 26, 222);
 /// Light left on the main floor under another one.
 const UNDER: f32 = 0.35;
 /// Opacity of the markers of the other floors.
@@ -580,7 +578,7 @@ impl MapApp {
             ui.spacing_mut().item_spacing.y = 2.0;
             egui::ScrollArea::vertical().auto_shrink(false).show(&mut ui, |ui| {
                 let row = |ui: &mut egui::Ui, on: bool, text: &str| {
-                    let fill = if on { Color32::from_rgb(0x4A, 0x40, 0x24) } else { SHADE };
+                    let fill = if on { SELECTED } else { SHADE };
                     let text = egui::RichText::new(text).size(12.0).color(if on { GOLD } else { TEXT });
                     ui.add(egui::Button::new(text).fill(fill).min_size(Vec2::new(0.0, ROW - 2.0))).clicked()
                 };

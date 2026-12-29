@@ -14,10 +14,11 @@ mod view;
 mod worker;
 
 use crate::i18n::Texts;
-use crate::ui_kit::{fonts, visuals, window_icon};
+use crate::ui_kit::{self, GROUND, window_icon};
 use anyhow::{Result, anyhow};
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use eframe::egui::{self, Rect, Vec2};
+pub use load::key_maps;
 use load::{Loaded, Picture, Source, TileImage};
 use std::collections::{BTreeSet, HashSet};
 use std::time::{Duration, Instant, SystemTime};
@@ -113,8 +114,7 @@ pub fn run(paths: AppPaths) -> Result<()> {
         title,
         options,
         Box::new(move |cc| {
-            cc.egui_ctx.set_visuals(visuals());
-            cc.egui_ctx.set_fonts(fonts());
+            ui_kit::apply(&cc.egui_ctx);
             let window = QuietWindow::find(title);
             match window {
                 Some(w) => {
@@ -419,6 +419,9 @@ impl MapApp {
             return;
         }
         self.wanted = key.to_owned();
+        if self.settings.shown != key {
+            self.save(|m| m.shown = key.to_owned());
+        }
         self.load_wanted();
     }
 
@@ -927,8 +930,7 @@ fn demo(paths: &AppPaths, locale: Locale, panel: Panel, file: &std::path::Path) 
 
 fn offscreen(settings: &Settings, paths: &AppPaths, locale: Locale, key: &str) -> Result<MapApp> {
     let ctx = egui::Context::default();
-    ctx.set_visuals(visuals());
-    ctx.set_fonts(fonts());
+    ui_kit::apply(&ctx);
     let mut app = MapApp::new(settings, paths, locale, ctx);
     app.wanted = key.to_owned();
     app.take_map(app.source.load(key)?);
@@ -937,7 +939,7 @@ fn offscreen(settings: &Settings, paths: &AppPaths, locale: Locale, key: &str) -
 
 fn shoot(mut app: MapApp, size: (u32, u32), file: &std::path::Path) -> Result<()> {
     const SCALE: f32 = 2.0;
-    let canvas = crate::snapshot::Snapshot::new(app.ctx.clone()).render(size, SCALE, visuals().panel_fill, |ui| {
+    let canvas = crate::snapshot::Snapshot::new(app.ctx.clone()).render(size, SCALE, GROUND, |ui| {
         app.draw(ui);
         // Movements are finished at once.
         while app.view.as_mut().is_some_and(|v| v.animate(0.1)) {}
@@ -1315,7 +1317,7 @@ mod tests {
         }
         assert_eq!(app.roster.members().len(), 4);
         let ctx = app.ctx.clone();
-        crate::snapshot::Snapshot::new(ctx).render((600, 600), 1.0, visuals().panel_fill, |ui| {
+        crate::snapshot::Snapshot::new(ctx).render((600, 600), 1.0, GROUND, |ui| {
             app.draw(ui);
         });
         assert_eq!(app.map_name("streets-of-tarkov"), "Streets of Tarkov");

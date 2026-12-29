@@ -8,12 +8,12 @@
 use crate::cards::{self, Failure, PriceInput, ReadyInput, Wanted};
 use crate::labels::{self, Labels};
 use crate::map;
-use crate::stash::{Engine, Job, Outcome, StashItem, StashReader, compare_icons};
+use crate::stash::{Engine, Job, Outcome, StashItem, StashReader, Task, compare_icons};
 use crate::update::{self, UpdateWorker};
 use anyhow::{Context, Result};
 use crossbeam_channel::{Receiver, never, select, tick};
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Child;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
@@ -31,9 +31,9 @@ use ts_platform::game_logs::{GameWatcher, LogsFolder};
 use ts_platform::game_settings::LanguageWatcher;
 use ts_platform::{GameWindow, Point, Rect};
 use ts_scan::{
-    AutoTiming, Confidence, Dwell, IconPolicy, IconSample, Identification, InspectLooks, Located, MatchPolicy, OcrMismatch, QuestRead,
-    Reading, ScanContext, ScanError, ScanKind, ScanTimings, Scanner, ScannerConfig, Step, Target, card_gone, cursor_locked,
-    icon_candidates, identify, identify_lines, identify_short, resolve_with_icons, same_slot,
+    AutoTiming, Confidence, Dwell, IconPolicy, IconSample, Identification, InspectLooks, Inventory, Located, MatchPolicy, OcrMismatch,
+    Owned, QuestRead, Reading, ScanContext, ScanError, ScanKind, ScanTimings, Scanner, ScannerConfig, Step, Target, card_gone,
+    cursor_locked, icon_candidates, identify, identify_lines, identify_short, resolve_with_icons, same_slot,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -43,9 +43,19 @@ enum Action {
     ToggleAuto,
     ToggleAmmo,
     ToggleMap,
-    ToggleStash,
+    ToggleStash(StashKind),
     CopyPrice,
     OpenWiki,
+}
+
+/// What is shown on the items of the stash.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StashKind {
+    Prices,
+    /// What to keep, what to sell.
+    Sort,
+    /// The map of each key.
+    Keys,
 }
 
 /// Tray icon menu identifiers.
@@ -86,6 +96,9 @@ const AUTO_CACHE: usize = 512;
 const INSPECT_CHECK: Duration = Duration::from_millis(500);
 
 struct App {
+    /// Reads the stash in the menus.
+    memory: Option<StashMemory>,
+    remembered: Remembered,
     paths: AppPaths,
     store: Arc<ConfigStore>,
     /// Settings in use: the saved ones, completed by the tracker.
@@ -111,6 +124,9 @@ struct App {
     panel: PanelView,
     /// Prices on every item on screen, while they are shown.
     stash: Option<StashView>,
+    /// Maps of the keys, once read, and what they were read from.
+    key_maps: Option<(KeySource, Option<ts_map::KeyMaps>)>,
+    key_answer: (crossbeam_channel::Sender<KeyAnswer>, Receiver<KeyAnswer>),
     /// Ammo chart opened by the application.
     ammo: Option<Child>,
     /// Raid map opened by the application.
@@ -255,8 +271,67 @@ struct PanelView {
 /// Without any item for this long, the item prices are turned off.
 const STASH_CLOSED: Duration = Duration::from_secs(1);
 
+/// Address, game mode and language the maps of the keys were read with.
+type KeySource = (String, GameMode, Locale);
+type KeyAnswer = (KeySource, Option<ts_map::KeyMaps>);
+
+/// The stash is written to disk at most this often.
+const STASH_SAVE: Duration = Duration::from_secs(5);
+
+/// What the stash of a game mode holds, from what was seen of it.
+struct Remembered {
+    mode: GameMode,
+    inventory: Inventory,
+    owned: HashMap<String, Owned>,
+    /// Not on disk yet, since then.
+    unsaved: Option<Instant>,
+}
+
+impl Remembered {
+    fn file(cache: &Path, mode: GameMode) -> PathBuf {
+        cache.join(format!("stash-{mode}.json").to_lowercase().replace(' ', "-"))
+    }
+
+    /// Turned off: nothing is kept.
+    fn forget(cache: &Path) {
+        for mode in GameMode::ALL {
+            let _ = std::fs::remove_file(Self::file(cache, mode));
+        }
+    }
+
+    /// Empty without the file, or when it is not readable.
+    fn load(cache: &Path, mode: GameMode) -> Remembered {
+        let inventory: Inventory =
+            std::fs::read(Self::file(cache, mode)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        Remembered { mode, owned: inventory.owned(), inventory, unsaved: None }
+    }
+
+    fn save(&mut self, cache: &Path) {
+        if self.unsaved.take().is_none() {
+            return;
+        }
+        let file = Self::file(cache, self.mode);
+        let written = serde_json::to_vec(&self.inventory).map_err(std::io::Error::other).and_then(|b| {
+            // Whole or not at all, even if the computer stops here.
+            let new = file.with_extension("new");
+            std::fs::write(&new, b)?;
+            std::fs::rename(&new, &file)
+        });
+        if let Err(e) = written {
+            tracing::warn!("stash not saved: {e}");
+        }
+    }
+}
+
+/// Reader of the stash, while the game is out of raid.
+struct StashMemory {
+    reader: StashReader,
+    ticker: Receiver<Instant>,
+}
+
 /// Prices shown on the items (stash, containers).
 struct StashView {
+    kind: StashKind,
     reader: StashReader,
     ticker: Receiver<Instant>,
     /// Some prices were shown since the key was pressed.
@@ -274,6 +349,9 @@ pub fn run(paths: AppPaths, just_updated: bool) -> Result<()> {
     let progress = tracked_progress(&store.get(), &paths);
     let settings = Arc::new(store.get().with_progress(progress.as_ref()));
 
+    if !settings.stash.remember {
+        Remembered::forget(&paths.cache_dir);
+    }
     let update_dir = paths.cache_dir.join("update");
     if !just_updated && updates_itself(&settings) && update::install_staged(&update_dir) {
         return Ok(());
@@ -303,6 +381,10 @@ pub fn run(paths: AppPaths, just_updated: bool) -> Result<()> {
         auto: settings.scan.auto.enabled.then(|| AutoScan::new(&settings)),
         panel: PanelView::default(),
         stash: None,
+        memory: None,
+        remembered: Remembered::load(&paths.cache_dir, settings.general.game_mode),
+        key_maps: None,
+        key_answer: crossbeam_channel::unbounded(),
         ammo: None,
         map: None,
         map_auto: map::AutoOpen::default(),
@@ -354,8 +436,11 @@ pub fn run(paths: AppPaths, just_updated: bool) -> Result<()> {
     app.on_tick();
     loop {
         let hotkey_events = app.hotkeys.receiver();
+        let key_answers = app.key_answer.1.clone();
         let stash_ticks = app.stash.as_ref().map_or_else(never, |v| v.ticker.clone());
         let stash_outcomes = app.stash.as_ref().map_or_else(never, |v| v.reader.outcomes().clone());
+        let memory_ticks = app.memory.as_ref().map_or_else(never, |m| m.ticker.clone());
+        let memory_outcomes = app.memory.as_ref().map_or_else(never, |m| m.reader.outcomes().clone());
         let auto_ticks = app.auto.as_ref().map_or_else(never, |a| a.ticker.clone());
         select! {
             recv(hotkey_events) -> ev => match ev {
@@ -364,11 +449,14 @@ pub fn run(paths: AppPaths, just_updated: bool) -> Result<()> {
                 Err(_) => app.hotkeys.reset(),
             },
             recv(auto_ticks) -> _ => app.on_auto_tick(),
+            recv(key_answers) -> maps => if let Ok(maps) = maps { app.on_key_maps(maps) },
             recv(stash_ticks) -> _ => app.on_stash_tick(),
             recv(stash_outcomes) -> outcome => match outcome {
                 Ok(outcome) => app.on_stash_read(outcome),
                 Err(_) => app.hide_stash(),
             },
+            recv(memory_ticks) -> _ => app.on_memory_tick(),
+            recv(memory_outcomes) -> outcome => app.on_memory(outcome.unwrap_or_else(|e| Outcome::Failed(e.to_string()))),
             recv(overlay_events) -> ev => match ev {
                 Ok(OverlayEvent::Menu(menu::QUIT)) | Err(_) => break,
                 Ok(ev) => app.on_overlay(ev),
@@ -384,6 +472,7 @@ pub fn run(paths: AppPaths, just_updated: bool) -> Result<()> {
         }
     }
     tracing::info!("shutdown requested");
+    app.remembered.save(&app.paths.cache_dir);
     app.close_map();
     if let Some(pid) = app.ammo_process() {
         ts_platform::system::close_windows_of(pid);
@@ -406,6 +495,7 @@ impl App {
         let in_game = self.game_foreground();
         self.hotkeys.set_active(in_game || !self.settings.scan.hotkeys_only_in_game);
         self.update_panel(now, in_game);
+        self.follow_stash(in_game);
         if now.duration_since(self.config_checked) >= CONFIG_POLL {
             self.config_checked = now;
             self.poll_config_file();
@@ -589,7 +679,7 @@ impl App {
             Action::ToggleAuto => self.update_settings(|s| s.scan.auto.enabled = !s.scan.auto.enabled),
             Action::ToggleAmmo => self.toggle_ammo(),
             Action::ToggleMap => self.toggle_map(),
-            Action::ToggleStash => self.toggle_stash(),
+            Action::ToggleStash(kind) => self.toggle_stash(kind),
             Action::CopyPrice => self.copy_price(),
             Action::OpenWiki => self.open_wiki(),
         }
@@ -706,6 +796,7 @@ impl App {
         };
 
         let mut t = ScanTimings::default();
+        self.scanner.know(&self.catalogs.catalog());
         let reading = match self.scanner.scan(&mut self.capturer, &ctx, kind, &mut t) {
             Ok(r) => r,
             Err(e) => {
@@ -1033,6 +1124,9 @@ impl App {
             return (None, false);
         };
         let catalog = self.catalogs.catalog();
+        if ts_scan::only_the_number_tells(&catalog, ident) {
+            return (None, false);
+        }
         let (scores, pending) = compare_icons(store, &catalog, sample, &doubt.candidates);
         let settled = resolve_with_icons(ident, &scores, &self.icon_policy());
         if let Some(s) = &settled {
@@ -1094,6 +1188,7 @@ impl App {
     }
 
     fn read_and_identify(&mut self, found: &Located, t: &mut ScanTimings) -> Option<Identification> {
+        self.scanner.know(&self.catalogs.catalog());
         let reading = self.scanner.read(found, t).ok()?;
         let ident = self.identify(&reading);
         tracing::info!(
@@ -1134,7 +1229,10 @@ impl App {
             ammo: verdict(item, &catalog, buyer.as_ref()),
             ammo_sure: sure_verdict(ident, &catalog, buyer.as_ref(), &self.policy),
             ammo_card: &self.settings.overlay.ammo,
-            wanted: &wanted(&item.id, &catalog, &self.settings, self.progress.as_ref()),
+            wanted: &Wanted {
+                have: self.remembered.owned.get(&item.id).copied(),
+                ..wanted(&item.id, &catalog, &self.settings, self.progress.as_ref())
+            },
             labels: self.labels,
             now: ts_core::time::now_unix(),
         });
@@ -1441,13 +1539,18 @@ impl App {
     }
 
     /// Shows or hides the prices on the items.
-    fn toggle_stash(&mut self) {
-        if self.stash.is_some() {
-            return self.hide_stash();
+    fn toggle_stash(&mut self, kind: StashKind) {
+        // Another view takes the place of the one shown.
+        let shown = self.stash.as_ref().map(|v| v.kind);
+        self.hide_stash();
+        if shown == Some(kind) {
+            return;
         }
         let l = self.labels;
         // Without that level the flea fee is unknown, and so is the best sale.
-        if !self.settings.advice_available() {
+        if kind == StashKind::Keys {
+            self.read_key_maps();
+        } else if !self.settings.advice_available() {
             let card = Card::message(l.stash_needs_level, Some(l.stash_needs_level_hint.to_owned()), ts_overlay::Tone::Error);
             return self.toast(card, Duration::from_secs(5));
         }
@@ -1455,6 +1558,7 @@ impl App {
             Ok(reader) => {
                 let ticker = tick(Duration::from_millis(self.settings.stash.refresh_ms));
                 self.stash = Some(StashView {
+                    kind,
                     reader,
                     ticker,
                     found: false,
@@ -1468,22 +1572,113 @@ impl App {
         }
     }
 
+    /// Reads which map each key is for, on a thread of its own: the file is
+    /// large, and only this table is kept.
+    fn read_key_maps(&mut self) {
+        let locale = self.settings.general.ui_language.resolve(ts_platform::system::user_locale());
+        let source = (self.settings.data.base_url.clone(), self.settings.general.game_mode, locale);
+        if self.key_maps.as_ref().is_some_and(|(of, maps)| *of == source && maps.is_some()) {
+            return;
+        }
+        self.key_maps = Some((source.clone(), None));
+        let cache = self.paths.cache_dir.clone();
+        let timeout = Duration::from_secs(self.settings.data.request_timeout_secs);
+        let done = self.key_answer.0.clone();
+        let spawned = std::thread::Builder::new().name("ts-keys".into()).spawn(move || {
+            let maps = crate::map::key_maps(&source.0, cache, timeout, source.1, source.2);
+            let maps = maps.inspect_err(|e| tracing::warn!("maps of the keys: {e:#}")).ok();
+            let _ = done.send((source, maps));
+        });
+        if let Err(e) = spawned {
+            tracing::warn!("maps of the keys: {e}");
+        }
+    }
+
+    fn on_key_maps(&mut self, (source, maps): KeyAnswer) {
+        if self.key_maps.as_ref().is_none_or(|(of, _)| *of != source) {
+            return;
+        }
+        let missing = maps.is_none();
+        self.key_maps = Some((source, maps));
+        if !missing {
+            self.draw_stash();
+        } else if self.stash.as_ref().is_some_and(|v| v.kind == StashKind::Keys) {
+            self.hide_stash();
+            self.toast(Card::message(self.labels.keys_unavailable, None, ts_overlay::Tone::Error), Duration::from_secs(3));
+        }
+    }
+
     fn hide_stash(&mut self) {
         if self.stash.take().is_some() {
             self.overlay.tags(Vec::new(), 1.0);
         }
     }
 
-    /// Asks for a new read. The prices go away with the game or its inventory.
-    fn on_stash_tick(&mut self) {
-        self.refresh_game(Instant::now(), false);
-        let cursor = ts_platform::system::cursor_pos();
-        let game = self.game.as_ref().filter(|g| !g.minimized && ts_platform::game::is_foreground(g.hwnd));
-        let (Some(game), Some(cursor)) = (game, cursor) else { return self.hide_stash() };
-        if cursor_locked(game.client_rect, cursor) {
-            return self.hide_stash();
+    /// Reads the stash in the menus, not in a raid.
+    fn follow_stash(&mut self, in_game: bool) {
+        let wanted = self.settings.stash.remember;
+        if !wanted || self.game.is_none() || self.game_watcher.raid().is_some() {
+            self.memory = None;
+        } else if in_game && self.memory.is_none() {
+            match StashReader::start(self.locale) {
+                Ok(reader) => {
+                    let ticker = tick(Duration::from_millis(self.settings.stash.remember_ms));
+                    self.memory = Some(StashMemory { reader, ticker });
+                }
+                Err(e) => tracing::warn!("stash not remembered: {e}"),
+            }
         }
-        let job = Job {
+        if self.remembered.unsaved.is_some_and(|t| t.elapsed() > STASH_SAVE) {
+            self.remembered.save(&self.paths.cache_dir);
+        }
+    }
+
+    fn on_memory_tick(&mut self) {
+        let Some(mut job) = self.stash_job() else { return };
+        // The items are those of the new mode once its data is loaded.
+        if job.catalog.mode() != self.remembered.mode {
+            return;
+        }
+        // Prices of another mode, picked by hand: this stash is not theirs.
+        if self.game_watcher.mode().is_some_and(|m| m != self.remembered.mode) {
+            return;
+        }
+        job.task = Task::Remember;
+        job.bounds = ts_vision::stash_area(job.bounds, job.ui_scale);
+        if let Some(memory) = &self.memory {
+            memory.reader.ask(job);
+        }
+    }
+
+    fn on_memory(&mut self, outcome: Outcome) {
+        match outcome {
+            Outcome::Stash(look) => {
+                let before = self.remembered.inventory.len();
+                if self.remembered.inventory.merge(&look) {
+                    self.remembered.owned = self.remembered.inventory.owned();
+                    self.remembered.unsaved.get_or_insert_with(Instant::now);
+                    tracing::debug!("stash: {} items known, {before} before", self.remembered.inventory.len());
+                    self.draw_stash();
+                }
+            }
+            Outcome::Failed(e) => {
+                tracing::warn!("stash not remembered: {e}");
+                self.memory = None;
+            }
+            Outcome::Items { .. } | Outcome::Unchanged => {}
+        }
+    }
+
+    /// Job for the whole game window; `None` when its interface is not there.
+    fn stash_job(&mut self) -> Option<Job> {
+        self.refresh_game(Instant::now(), false);
+        let cursor = ts_platform::system::cursor_pos()?;
+        let game = self.game.as_ref().filter(|g| !g.minimized && ts_platform::game::is_foreground(g.hwnd))?;
+        if cursor_locked(game.client_rect, cursor) {
+            return None;
+        }
+        Some(Job {
+            task: Task::Labels,
             bounds: game.client_rect,
             ui_scale: game.ui_scale(),
             cursor,
@@ -1491,7 +1686,12 @@ impl App {
             icons: self.icons.clone(),
             policy: self.policy,
             icon_policy: self.icon_policy(),
-        };
+        })
+    }
+
+    /// Asks for a new read. The prices go away with the game or its inventory.
+    fn on_stash_tick(&mut self) {
+        let Some(job) = self.stash_job() else { return self.hide_stash() };
         if let Some(view) = &self.stash {
             view.reader.ask(job);
         }
@@ -1500,7 +1700,7 @@ impl App {
     fn on_stash_read(&mut self, outcome: Outcome) {
         let Some(view) = self.stash.as_mut() else { return };
         let (items, catalog) = match outcome {
-            Outcome::Unchanged => return,
+            Outcome::Unchanged | Outcome::Stash(_) => return,
             Outcome::Items { items, catalog } => (items, catalog),
             Outcome::Failed(e) => {
                 tracing::warn!("item prices: {e}");
@@ -1533,7 +1733,15 @@ impl App {
     fn draw_stash(&self) {
         let Some(view) = self.stash.as_ref().filter(|v| !v.items.is_empty()) else { return };
         let buyer = buyer(&self.settings, &view.catalog, self.progress.as_ref());
-        let tags = stash_tags(&view.items, &view.catalog, &self.settings, buyer.as_ref(), self.progress.as_ref(), self.labels);
+        let (s, progress) = (&self.settings, self.progress.as_ref());
+        let tags = match view.kind {
+            StashKind::Prices => stash_tags(&view.items, &view.catalog, s, buyer.as_ref(), progress, self.labels),
+            StashKind::Sort => sort_tags(&view.items, &view.catalog, s, buyer.as_ref(), progress, &self.remembered.owned, self.labels),
+            StashKind::Keys => {
+                let Some((_, Some(maps))) = &self.key_maps else { return };
+                key_tags(&view.items, &view.catalog, s, progress, maps)
+            }
+        };
         let scale = self.game.as_ref().map_or(1.0, |g| g.ui_scale()) * self.settings.stash.size;
         self.overlay.tags(tags, scale);
     }
@@ -1673,9 +1881,9 @@ impl App {
         }
         self.data.set_target(self.settings.general.game_mode, language);
         self.read_in(language);
-        if self.stash.is_some() {
+        if let Some(kind) = self.stash.as_ref().map(|v| v.kind) {
             self.hide_stash();
-            self.toggle_stash();
+            self.toggle_stash(kind);
         }
     }
 
@@ -1693,6 +1901,8 @@ impl App {
             Err(e) => tracing::warn!("OCR unchanged: {e}"),
         }
         self.locale = locale;
+        // Started again on the next tick, in this language.
+        self.memory = None;
     }
 
     /// Applies new settings without restarting.
@@ -1708,6 +1918,18 @@ impl App {
             self.data.set_target(new.general.game_mode, locale);
         }
         self.read_in(locale);
+        if mode_changed {
+            self.remembered.save(&self.paths.cache_dir);
+            self.remembered = Remembered::load(&self.paths.cache_dir, new.general.game_mode);
+        }
+        if mode_changed || new.stash != old.stash {
+            // Started again on the next tick, without the look in progress.
+            self.memory = None;
+        }
+        if old.stash.remember && !new.stash.remember {
+            Remembered::forget(&self.paths.cache_dir);
+            self.remembered = Remembered::load(&self.paths.cache_dir, new.general.game_mode);
+        }
         if new.general.ui_language != old.general.ui_language {
             self.labels = labels::for_locale(new.general.ui_language.resolve(ts_platform::system::user_locale()));
         }
@@ -1725,9 +1947,10 @@ impl App {
 
         // Prices on the items: started again with the new settings.
         let sale = |s: &Settings| (s.stash, s.fees, s.sell, s.general.ui_language, s.general.game_mode);
-        if self.stash.is_some() && (locale_changed || sale(&new) != sale(&old) || new.scan.icons != old.scan.icons) {
+        let again = locale_changed || sale(&new) != sale(&old) || new.scan.icons != old.scan.icons;
+        if let Some(kind) = self.stash.as_ref().map(|v| v.kind).filter(|_| again) {
             self.hide_stash();
-            self.toggle_stash();
+            self.toggle_stash(kind);
         } else {
             // The marks may have changed.
             self.draw_stash();
@@ -1926,9 +2149,8 @@ fn bindings(s: &Settings) -> Vec<(Action, Hotkey)> {
     if let Some(h) = s.map.toggle {
         b.push((Action::ToggleMap, h));
     }
-    if let Some(h) = s.stash.toggle {
-        b.push((Action::ToggleStash, h));
-    }
+    let stash = [(StashKind::Prices, s.stash.toggle), (StashKind::Sort, s.stash.sort), (StashKind::Keys, s.stash.keys)];
+    b.extend(stash.into_iter().filter_map(|(kind, h)| Some((Action::ToggleStash(kind), h?))));
     if let Some(h) = s.price_copy.hotkey {
         b.push((Action::CopyPrice, h));
     }
@@ -2049,6 +2271,13 @@ pub fn wanted(item: &str, catalog: &Catalog, s: &Settings, progress: Option<&Pro
         hideout: catalog.needs().for_hideout(item, s.character().needs.hideout, progress),
         quests: catalog.needs().for_quests(item, s.character().needs.quests, progress, manual),
         fir: s.needs.found_in_raid,
+        known: {
+            let follows = |mode| progress.is_some() && mode == ts_core::NeedMode::Tracker;
+            (follows(s.character().needs.hideout), follows(s.character().needs.quests))
+        },
+        lines: usize::from(s.needs.lines),
+        band: s.needs.band,
+        have: None,
     }
 }
 
@@ -2176,25 +2405,80 @@ fn stash_tags(
         .collect()
 }
 
+/// "What to sell" view: a frame on every item, and the price of what goes.
+fn sort_tags(
+    items: &[StashItem],
+    catalog: &Catalog,
+    s: &Settings,
+    buyer: Option<&Buyer>,
+    progress: Option<&Progress>,
+    owned: &HashMap<String, Owned>,
+    labels: &Labels,
+) -> Vec<ts_overlay::Tag> {
+    let sorted = |i: usize| {
+        let item = catalog.item(i)?;
+        let w = Wanted { have: owned.get(&item.id).copied(), ..wanted(&item.id, catalog, s, progress) };
+        let round = verdict(item, catalog, buyer).map(|v| v.verdict);
+        Some((cards::sort(item, &w, round, s.stash.sell_mods), w.progress()))
+    };
+    let prices = stash_tags(items, catalog, s, buyer, progress, labels);
+    // The labels leave out the items without data: matched by their place.
+    let price = |cell| prices.iter().find(|t: &&ts_overlay::Tag| t.cell == cell).cloned();
+    items
+        .iter()
+        .filter_map(|i| {
+            let (outline, left) = sorted(i.item)?;
+            // It may be another item: nothing is said unless they agree.
+            let sure = i.twins.iter().all(|&t| sorted(t).is_some_and(|(o, _)| o == outline));
+            sure.then(|| Some(cards::sort_tag(price(i.cell)?, outline, left)))?
+        })
+        .collect()
+}
+
+/// Keys view: the map of each key, those of the map shown last standing out.
+fn key_tags(
+    items: &[StashItem],
+    catalog: &Catalog,
+    s: &Settings,
+    progress: Option<&Progress>,
+    maps: &ts_map::KeyMaps,
+) -> Vec<ts_overlay::Tag> {
+    let next = ts_map::meta::by_key(&s.map.shown).map(|m| m.key.as_str());
+    items
+        .iter()
+        .filter_map(|i| {
+            let item = catalog.item(i.item).filter(|it| it.flags.contains(ts_core::ItemFlags::KEYS))?;
+            // Two keys with the same short name: which one is not known.
+            let of = if i.twins.is_empty() { maps.maps(&item.id) } else { &[] };
+            let names: Vec<&str> = of.iter().map(|m| maps.name(m)).collect();
+            let here = next.map(|n| of.iter().any(|m| m == n));
+            let quest = i.twins.is_empty() && !wanted(&item.id, catalog, s, progress).quests.is_empty();
+            Some(cards::key_tag(i.cell, &names, here, quest))
+        })
+        .collect()
+}
+
+/// A capture already taken.
+struct Still(ts_capture::Frame);
+impl ts_capture::ScreenCapturer for Still {
+    fn name(&self) -> &'static str {
+        "image"
+    }
+    fn capture(&mut self, region: Rect) -> Result<ts_capture::Frame, ts_capture::CaptureError> {
+        self.0.crop(region).ok_or(ts_capture::CaptureError::OutsideScreen(region))
+    }
+}
+
 /// Off-screen preview of the prices on a full-screen capture of the game, with
 /// the local data.
 pub fn stash_preview(paths: &AppPaths, png: &Path, out: &Path) -> Result<()> {
-    struct Still(ts_capture::Frame);
-    impl ts_capture::ScreenCapturer for Still {
-        fn name(&self) -> &'static str {
-            "image"
-        }
-        fn capture(&mut self, region: Rect) -> Result<ts_capture::Frame, ts_capture::CaptureError> {
-            self.0.crop(region).ok_or(ts_capture::CaptureError::OutsideScreen(region))
-        }
-    }
-
     let settings = documentation_settings(paths)?;
     let labels = labels::for_locale(Locale::En);
-    let catalog = fresh_catalog(&settings, paths);
-    let mut frame = ts_capture::Frame::load_png(png, Point::new(0, 0))?;
+    let catalog = fresh_catalog(&settings, paths, Locale::En);
+    let frame = ts_capture::Frame::load_png(png, Point::new(0, 0))?;
     let ui_scale = ui_scale_for(frame.width, frame.height);
     let job = Job {
+        task: Task::Labels,
         bounds: frame.rect(),
         ui_scale,
         cursor: Point::new(-1000, -1000),
@@ -2236,12 +2520,83 @@ pub fn stash_preview(paths: &AppPaths, png: &Path, out: &Path) -> Result<()> {
             if !i.twins.is_empty() { " ?" } else { "" }
         );
     }
-    let tags = stash_tags(&items, &job.catalog, &settings, buyer(&settings, &job.catalog, None).as_ref(), None, labels);
-    let (w, h, bgra) = ts_overlay::render_tags(&tags, &style(&settings), ui_scale * settings.stash.size)?;
-    if let Some(area) = ts_overlay::tags_area(&tags) {
-        draw_over(&mut frame, Point::new(area.left, area.top), (w, h), &bgra);
+    // The three views: OUT.png, OUT-sort.png, OUT-keys.png.
+    let buyer = buyer(&settings, &job.catalog, None);
+    let timeout = Duration::from_secs(settings.data.request_timeout_secs);
+    let maps = crate::map::key_maps(&settings.data.base_url, paths.cache_dir.clone(), timeout, settings.general.game_mode, Locale::En)?;
+    let mut chosen = settings.clone();
+    chosen.map.shown = "customs".into();
+    let views = [
+        ("", stash_tags(&items, &job.catalog, &settings, buyer.as_ref(), None, labels)),
+        ("-sort", sort_tags(&items, &job.catalog, &settings, buyer.as_ref(), None, &HashMap::new(), labels)),
+        ("-keys", key_tags(&items, &job.catalog, &chosen, None, &maps)),
+    ];
+    let name = out.file_stem().unwrap_or_default().to_string_lossy();
+    for (view, tags) in views {
+        let mut image = frame.clone();
+        if let Some(area) = ts_overlay::tags_area(&tags) {
+            let (w, h, bgra) = ts_overlay::render_tags(&tags, &style(&settings), ui_scale * settings.stash.size)?;
+            draw_over(&mut image, Point::new(area.left, area.top), (w, h), &bgra);
+        }
+        image.save_png(&out.with_file_name(format!("{name}{view}.png")))?;
     }
-    frame.save_png(out)?;
+    Ok(())
+}
+
+/// Remembers the stash from full-screen captures, as when scrolling.
+pub fn inventory_preview(paths: &AppPaths, language: &str, folder: &Path) -> Result<()> {
+    let locale: Locale = language.parse().map_err(|_| anyhow::anyhow!("unknown language: {language}"))?;
+    let settings = documentation_settings(paths)?;
+    let catalog = fresh_catalog(&settings, paths, locale);
+    anyhow::ensure!(catalog.locale() == locale, "no item names in {language}");
+    let icons = icon_store(&settings, paths);
+    let mut files: Vec<PathBuf> =
+        std::fs::read_dir(folder)?.filter_map(|f| Some(f.ok()?.path())).filter(|p| p.extension().is_some_and(|e| e == "png")).collect();
+    files.sort();
+    let mut inventory = Inventory::default();
+    for file in files {
+        let frame = ts_capture::Frame::load_png(&file, Point::new(0, 0))?;
+        let ui_scale = ui_scale_for(frame.width, frame.height);
+        let job = Job {
+            task: Task::Remember,
+            bounds: ts_vision::stash_area(frame.rect(), ui_scale),
+            ui_scale,
+            cursor: Point::new(-1000, -1000),
+            catalog: Arc::clone(&catalog),
+            icons: icons.clone(),
+            policy: MatchPolicy::default(),
+            icon_policy: IconPolicy::default(),
+        };
+        let mut engine = Engine::new(Still(frame), ts_scan::open_ocr(locale)?.engine);
+        let started = Instant::now();
+        loop {
+            let read = Instant::now();
+            if let Outcome::Stash(look) = engine.run(&job) {
+                let read_ms = read.elapsed().as_millis();
+                inventory.merge(&look);
+                let known = look.items.iter().filter(|(_, s)| s.item.is_some()).count();
+                println!(
+                    "{}: {known}/{} items read, {} empty cells, {read_ms} ms; {} in all",
+                    file.display(),
+                    look.items.len(),
+                    look.empty.len(),
+                    inventory.len()
+                );
+                for ((row, col), s) in look.items.iter().filter(|(_, s)| s.item.is_none()) {
+                    println!("   not read: row {row}, column {col}, {}x{}", s.cells.0, s.cells.1);
+                }
+            }
+            if !engine.pending() || started.elapsed() > Duration::from_secs(8) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(500));
+        }
+    }
+    let mut owned: Vec<_> = inventory.owned().into_iter().collect();
+    owned.sort_by_key(|(id, _)| catalog.item_by_id(id).map(|i| i.display_name()));
+    for (id, o) in owned {
+        println!("{:>4} ({:>3} FIR)  {}", o.total, o.found_in_raid, catalog.item_by_id(&id).map(|i| i.display_name()).unwrap_or_default());
+    }
     Ok(())
 }
 
@@ -2279,8 +2634,9 @@ pub fn scene_preview(paths: &AppPaths, png: &Path, cursor: Point, out: &Path) ->
         println!("{read} → {copied}");
         (cards::copied_card(read, copied, labels), anchor, settings.overlay.tooltip_side)
     } else {
-        let catalog = fresh_catalog(&settings, paths);
+        let catalog = fresh_catalog(&settings, paths, Locale::En);
         let mut scanner = Scanner::new(ts_scan::open_ocr(Locale::En)?.engine, ScannerConfig::default());
+        scanner.know(&catalog);
         let ctx = ScanContext { cursor, bounds, ui_scale };
         let policy = MatchPolicy::default();
         let (reading, ident) = [Target::Tooltip, Target::Cell, Target::Inspect]
@@ -2363,8 +2719,8 @@ fn documentation_settings(paths: &AppPaths) -> Result<Settings> {
 
 /// Fresh prices for the documentation: waits for the next download (the cache
 /// comes first), or uses the cache after 20 s.
-fn fresh_catalog(settings: &Settings, paths: &AppPaths) -> Arc<Catalog> {
-    let data = DataService::start(data_config(settings, paths, Locale::En));
+fn fresh_catalog(settings: &Settings, paths: &AppPaths, locale: Locale) -> Arc<Catalog> {
+    let data = DataService::start(data_config(settings, paths, locale));
     let updates = data.store().subscribe();
     data.refresh_now();
     let deadline = Instant::now() + Duration::from_secs(20);
@@ -2401,7 +2757,7 @@ fn item_card(ident: &Identification, catalog: &Catalog, settings: &Settings, lab
 /// transparent background) at the scale of a 1440p screen.
 pub fn readme_cards(paths: &AppPaths, dir: &Path, items: &[(&str, &str)]) -> Result<()> {
     let settings = documentation_settings(paths)?;
-    let catalog = fresh_catalog(&settings, paths);
+    let catalog = fresh_catalog(&settings, paths, Locale::En);
     for (query, file) in items {
         let ident = identify(&catalog, query, false, &MatchPolicy::default()).with_context(|| format!("\"{query}\" not found"))?;
         let card = item_card(&ident, &catalog, &settings, labels::for_locale(Locale::En))?;

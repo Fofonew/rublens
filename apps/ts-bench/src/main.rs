@@ -123,9 +123,8 @@ enum Cmd {
         /// the cache folder).
         #[arg(long)]
         icons: bool,
-        /// Short-name preparation to measure: `stretch`, `no-stretch`, `retry=UxP`
-        /// (upscale, padding) or `retry=none`, comma or space separated
-        /// (default: the application's).
+        /// Short-name preparation to measure: `stretch` or `no-stretch` (default: the
+        /// application's).
         #[arg(long)]
         prep: Vec<String>,
     },
@@ -245,7 +244,7 @@ fn main() -> Result<()> {
         Cmd::Detect { dir } => detect(&dir),
         Cmd::Scan { dir, quick } => scan_replay(&ctx, &dir, quick),
         Cmd::Cells { png, points, scale, dump, icons, prep } => cells(&ctx, &png, &points, scale, dump.as_deref(), icons, &prep),
-        Cmd::Hover { png, points, seed, all } => hover::run(&catalog(&ctx)?, &png, points, seed, all),
+        Cmd::Hover { png, points, seed, all } => hover::run(&std::sync::Arc::new(catalog(&ctx)?), &png, points, seed, all),
         Cmd::Amount { png, points, scale } => amount(&png, &points, scale),
         Cmd::Quest { png, points } => quest(&ctx, &png, &points),
         Cmd::Stash { png, scale } => stash(&ctx, &png, scale),
@@ -366,7 +365,7 @@ fn data(ctx: &Ctx, offline: bool) -> Result<()> {
 }
 
 fn search(ctx: &Ctx, query: &str, limit: usize, short: bool) -> Result<()> {
-    let cat = catalog(ctx)?;
+    let cat = std::sync::Arc::new(catalog(ctx)?);
     let opts = SearchOptions { limit, fields: if short { FieldFilter::ShortNameOnly } else { FieldFilter::Any }, ..Default::default() };
     // Warm-up (allocations), then measure.
     let _ = cat.search(query, &opts);
@@ -382,7 +381,7 @@ fn search(ctx: &Ctx, query: &str, limit: usize, short: bool) -> Result<()> {
 }
 
 fn price(ctx: &Ctx, query: &str) -> Result<()> {
-    let cat = catalog(ctx)?;
+    let cat = std::sync::Arc::new(catalog(ctx)?);
     let Some(m) = cat.search(query, &SearchOptions::default()).into_iter().next() else {
         bail!("no item matches \"{query}\"");
     };
@@ -438,7 +437,7 @@ fn print_summary(cat: &Catalog, item: &ts_core::Item, s: &PriceSummary, score: f
 }
 
 fn match_bench(ctx: &Ctx, samples: usize, noise_p: f64, seed: u64) -> Result<()> {
-    let cat = catalog(ctx)?;
+    let cat = std::sync::Arc::new(catalog(ctx)?);
     let named: Vec<usize> = (0..cat.items().len()).filter(|&i| !cat.items()[i].name.is_empty()).collect();
     if named.is_empty() {
         bail!("catalog without names");
@@ -658,7 +657,7 @@ fn ocr_bench(ctx: &Ctx, dir: &std::path::Path, ocr_lang: Option<&str>) -> Result
         }
     };
     println!("engine: {}", engine.name());
-    let cat = catalog(ctx)?;
+    let cat = std::sync::Arc::new(catalog(ctx)?);
     let regions = text_regions(dir)?;
     println!("{} text regions detected\n", regions.len());
 
@@ -740,10 +739,11 @@ fn scan_replay(ctx: &Ctx, dir: &std::path::Path, quick: bool) -> Result<()> {
         }
     }
 
-    let cat = catalog(ctx)?;
+    let cat = std::sync::Arc::new(catalog(ctx)?);
     let ocr = ts_scan::open_ocr(ctx.locale)?;
     println!("engine: {}{}", ocr.engine.language(), ocr.warning.map(|w| format!(" ⚠ {w}")).unwrap_or_default());
     let mut scanner = Scanner::new(ocr.engine, ScannerConfig::default());
+    scanner.know(&cat);
     let policy = MatchPolicy::default();
     let mut metas: Vec<_> =
         std::fs::read_dir(dir)?.filter_map(|e| e.ok().map(|e| e.path())).filter(|p| p.extension().is_some_and(|x| x == "json")).collect();
@@ -816,24 +816,18 @@ fn cells(
     use ts_platform::Point;
     use ts_scan::{Confidence, MatchPolicy, ScanContext, ScanKind, ScanTimings, Scanner, ScannerConfig, Target};
 
-    let cat = catalog(ctx)?;
+    let cat = std::sync::Arc::new(catalog(ctx)?);
     let ocr = ts_scan::open_ocr(ctx.locale)?;
     let mut config = ScannerConfig::default();
     for p in prep {
         match p.as_str() {
             "stretch" => config.cell_stretch = true,
             "no-stretch" => config.cell_stretch = false,
-            "retry=none" => config.cell_retry = None,
-            r => {
-                let (u, pad) = r
-                    .strip_prefix("retry=")
-                    .and_then(|v| v.split_once('x'))
-                    .context("--prep: stretch, no-stretch, retry=none or retry=UxP")?;
-                config.cell_retry = Some(ts_ocr::Prepare { upscale: u.parse()?, padding: pad.parse()?, ..config.cell_prepare });
-            }
+            _ => anyhow::bail!("--prep: stretch or no-stretch"),
         }
     }
     let mut scanner = Scanner::new(ocr.engine, config);
+    scanner.know(&cat);
     let policy = MatchPolicy::default();
     let frame = ts_capture::Frame::load_png(png, Point::new(0, 0))?;
     let scale = scale.unwrap_or_else(|| ts_platform::game::ui_scale_for(frame.width, frame.height));
@@ -974,9 +968,10 @@ fn stash(ctx: &Ctx, png: &std::path::Path, scale: Option<f32>) -> Result<()> {
         cells.iter().filter(|c| c.name.is_some()).count(),
         t.elapsed().as_secs_f64() * 1000.0
     );
-    let cat = catalog(ctx)?;
+    let cat = std::sync::Arc::new(catalog(ctx)?);
     let store = icon_store(ctx);
     let mut scanner = ts_scan::Scanner::new(ts_scan::open_ocr(ctx.locale)?.engine, ts_scan::ScannerConfig::default());
+    scanner.know(&cat);
     for c in scanner.locate_all(&frame, scale) {
         let r = c.anchor;
         let text = scanner.read(&c, &mut ts_scan::ScanTimings::default()).map(|r| r.text).unwrap_or_else(|e| format!("<{e}>"));

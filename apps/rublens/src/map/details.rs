@@ -213,7 +213,7 @@ impl MapApp {
                     continue;
                 }
                 ui.add_space(8.0);
-                ui.label(RichText::new(format!("{} ({})", self.t(title), part.len())).color(GOLD).size(12.5));
+                ui.label(RichText::new(format!("{} ({})", self.t(title), part.len())).color(GOLD).font(crate::ui_kit::display(13.5)));
                 for q in part {
                     ui.add_space(3.0);
                     let chosen = self.quest_chosen.as_deref() == Some(&q.id);

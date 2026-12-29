@@ -12,9 +12,10 @@ use ts_core::Catalog;
 use ts_platform::{Point, Rect};
 use ts_scan::{Confidence, MatchPolicy, ScanContext, ScanTimings, Scanner, ScannerConfig, Target, identify_short};
 
-pub fn run(catalog: &Catalog, files: &[std::path::PathBuf], points: u32, seed: u64, verbose: bool) -> Result<()> {
+pub fn run(catalog: &std::sync::Arc<Catalog>, files: &[std::path::PathBuf], points: u32, seed: u64, verbose: bool) -> Result<()> {
     let ocr = ts_scan::open_ocr(catalog.locale())?;
     let mut scanner = Scanner::new(ocr.engine, ScannerConfig::default());
+    scanner.know(catalog);
     let mut rng = crate::noise::Rng::new(seed);
     for file in files {
         one(catalog, &mut scanner, file, points, &mut rng, verbose)?;

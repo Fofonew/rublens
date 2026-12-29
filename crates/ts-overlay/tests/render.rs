@@ -58,6 +58,7 @@ fn marked_labels_are_filled() {
         price: "1,2k".into(),
         mark,
         icons: Vec::new(),
+        outline: None,
     };
     let tags = [tag(0, None), tag(1, Some(ts_overlay::Mark::Rare)), tag(2, Some(ts_overlay::Mark::BestOnSale))];
     let (w, h, bgra) = ts_overlay::render_tags(&tags, &style, 1.0).unwrap();
@@ -94,6 +95,7 @@ fn what_an_item_is_needed_for_has_a_pictogram() {
         price: "21k".into(),
         mark,
         icons: icons.to_vec(),
+        outline: None,
     };
     let (w, h, bgra) = ts_overlay::render_tags(&[tag(&both, None)], &style, 4.0 / 3.0).unwrap();
     save("needs.png", w, h, &bgra);

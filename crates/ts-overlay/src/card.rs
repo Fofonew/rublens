@@ -99,6 +99,8 @@ pub enum Mark {
     Rare,
     /// Worth keeping: the best one on sale (green).
     BestOnSale,
+    /// Still needed for a quest or the hideout (violet).
+    Needed,
     /// Not worth keeping (gray, quieter than the others).
     Skip,
 }
@@ -108,6 +110,7 @@ impl Mark {
         match self {
             Mark::Rare => p.best,
             Mark::BestOnSale => p.good,
+            Mark::Needed => p.needed,
             Mark::Skip => p.border,
         }
     }
@@ -115,7 +118,7 @@ impl Mark {
     /// Color of a text drawn on [`Mark::color`].
     pub fn text_color(self, p: &crate::Palette) -> crate::Color {
         match self {
-            Mark::Rare | Mark::BestOnSale => p.background,
+            Mark::Rare | Mark::BestOnSale | Mark::Needed => p.background,
             Mark::Skip => p.text,
         }
     }

@@ -64,6 +64,43 @@ pub fn read_amount(frame: &Frame, cursor: Point, scale: f32) -> Option<(u64, Rec
     Some((value, Rect::new(r.left + x, r.top + y, r.right + x, r.bottom + y)))
 }
 
+/// Number that ends the right side of an image: the count of a stack. `None`:
+/// no number, or something else next to it ("40/40").
+pub(crate) fn read_count(corner: &Frame, scale: f32) -> Option<u32> {
+    let light = Light::new(corner)?;
+    for level in LEVELS {
+        let tall = |r: &Rect| (HEIGHT.0 * scale..=HEIGHT.1 * scale).contains(&(r.height() as f32));
+        let mut shapes: Vec<Rect> = light.shapes(level).into_iter().filter(tall).collect();
+        shapes.sort_by_key(|r| std::cmp::Reverse(r.right));
+        let height = shapes.first()?.height() as f32;
+        if (corner.width as i32 - shapes[0].right) as f32 > height {
+            return None;
+        }
+        let (mut value, mut unit, mut left) = (0u32, 1u32, shapes[0].right);
+        let mut touching = false;
+        for r in shapes {
+            if (left - r.right) as f32 > DIGIT_GAP * height {
+                break;
+            }
+            match light.digit(r, true) {
+                Some(d) => value = value.checked_add(unit.checked_mul(d as u32)?)?,
+                // The bar of "0/30". The next level breaks it into small pieces.
+                None if r.width() as f32 <= height => return None,
+                None => {
+                    touching = true;
+                    break;
+                }
+            }
+            unit = unit.checked_mul(10)?;
+            left = r.left;
+        }
+        if !touching {
+            return (value > 0).then_some(value);
+        }
+    }
+    None
+}
+
 /// Shapes of the line under the cursor, from left to right, and the shapes a
 /// bit too far on each side to be part of it.
 fn line_at(shapes: &[Rect], at: Point, scale: f32) -> Option<(Vec<Rect>, Vec<Rect>)> {
@@ -262,7 +299,7 @@ fn template(rows: &[&str; ROWS]) -> [f32; COLS * ROWS] {
 }
 
 /// Likeness of two images, whatever their brightness: 1 for the same shape.
-fn correlation(a: &[f32], b: &[f32]) -> f32 {
+pub(crate) fn correlation(a: &[f32], b: &[f32]) -> f32 {
     let mean = |v: &[f32]| v.iter().sum::<f32>() / v.len() as f32;
     let (ma, mb) = (mean(a), mean(b));
     let (mut ab, mut aa, mut bb) = (0.0, 0.0, 0.0);
@@ -542,5 +579,19 @@ mod tests {
         assert_eq!(read(1300, 527), None);
         assert_eq!(read(1399, 619), None);
         assert_eq!(read(0, 0), None);
+    }
+
+    #[test]
+    fn a_stack_is_counted_but_not_a_wear() {
+        let corner = |text: &str| {
+            let (width, height) = (80, 21);
+            let mut f = Frame { width, height, origin: Point::new(0, 0), bgra: vec![20; (width * height * 4) as usize] };
+            let long = text.chars().count() as i32 * (DIGIT_W + 1);
+            write(&mut f, 78 - long, 4, text);
+            read_count(&f, 4.0 / 3.0)
+        };
+        assert_eq!((corner("57"), corner("8"), corner("120")), (Some(57), Some(8), Some(120)));
+        // "#" stands for the bar of "0/30".
+        assert_eq!((corner("0#30"), corner("5#5"), corner("")), (None, None, None));
     }
 }

@@ -2090,12 +2090,13 @@ dependencies = [
 
 [[package]]
 name = "rublens"
-version = "0.15.2"
+version = "0.16.0"
 dependencies = [
  "anyhow",
  "clap",
  "crossbeam-channel",
  "eframe",
+ "serde_json",
  "toml",
  "tracing",
  "tracing-subscriber",
@@ -2677,7 +2678,7 @@ dependencies = [
 
 [[package]]
 name = "ts-bench"
-version = "0.15.2"
+version = "0.16.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -2699,7 +2700,7 @@ dependencies = [
 
 [[package]]
 name = "ts-capture"
-version = "0.15.2"
+version = "0.16.0"
 dependencies = [
  "png",
  "thiserror 2.0.21",
@@ -2709,7 +2710,7 @@ dependencies = [
 
 [[package]]
 name = "ts-collector"
-version = "0.15.2"
+version = "0.16.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -2728,7 +2729,7 @@ dependencies = [
 
 [[package]]
 name = "ts-config"
-version = "0.15.2"
+version = "0.16.0"
 dependencies = [
  "arc-swap",
  "crossbeam-channel",
@@ -2742,7 +2743,7 @@ dependencies = [
 
 [[package]]
 name = "ts-core"
-version = "0.15.2"
+version = "0.16.0"
 dependencies = [
  "serde",
  "toml",
@@ -2751,7 +2752,7 @@ dependencies = [
 
 [[package]]
 name = "ts-data"
-version = "0.15.2"
+version = "0.16.0"
 dependencies = [
  "arc-swap",
  "crossbeam-channel",
@@ -2766,7 +2767,7 @@ dependencies = [
 
 [[package]]
 name = "ts-group"
-version = "0.15.2"
+version = "0.16.0"
 dependencies = [
  "crossbeam-channel",
  "serde",
@@ -2779,7 +2780,7 @@ dependencies = [
 
 [[package]]
 name = "ts-input"
-version = "0.15.2"
+version = "0.16.0"
 dependencies = [
  "crossbeam-channel",
  "thiserror 2.0.21",
@@ -2790,7 +2791,7 @@ dependencies = [
 
 [[package]]
 name = "ts-map"
-version = "0.15.2"
+version = "0.16.0"
 dependencies = [
  "lyon_tessellation",
  "serde",
@@ -2803,7 +2804,7 @@ dependencies = [
 
 [[package]]
 name = "ts-ocr"
-version = "0.15.2"
+version = "0.16.0"
 dependencies = [
  "thiserror 2.0.21",
  "ts-capture",
@@ -2813,7 +2814,7 @@ dependencies = [
 
 [[package]]
 name = "ts-overlay"
-version = "0.15.2"
+version = "0.16.0"
 dependencies = [
  "crossbeam-channel",
  "thiserror 2.0.21",
@@ -2826,7 +2827,7 @@ dependencies = [
 
 [[package]]
 name = "ts-platform"
-version = "0.15.2"
+version = "0.16.0"
 dependencies = [
  "directories",
  "serde",
@@ -2838,8 +2839,10 @@ dependencies = [
 
 [[package]]
 name = "ts-scan"
-version = "0.15.2"
+version = "0.16.0"
 dependencies = [
+ "serde",
+ "serde_json",
  "thiserror 2.0.21",
  "tracing",
  "ts-capture",
@@ -2851,7 +2854,7 @@ dependencies = [
 
 [[package]]
 name = "ts-update"
-version = "0.15.2"
+version = "0.16.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -2863,7 +2866,7 @@ dependencies = [
 
 [[package]]
 name = "ts-vision"
-version = "0.15.2"
+version = "0.16.0"
 dependencies = [
  "serde",
  "ts-capture",

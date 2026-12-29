@@ -1,7 +1,7 @@
 //! Drawing of the card with Direct2D/DirectWrite into a 32-bit DIB
 //! (premultiplied alpha), ready for `UpdateLayeredWindow`.
 
-use crate::{Accent, Card, Color, Icon, Style, Tag, Tone};
+use crate::{Accent, Card, Color, Icon, Outline, Style, Tag, Tone};
 use ts_platform::Rect;
 use windows::Win32::Foundation::{D2DERR_RECREATE_TARGET, RECT};
 use windows::Win32::Graphics::Direct2D::Common::{
@@ -191,17 +191,36 @@ impl Renderer {
             let icon = (9.5 * k).round();
             for (tag, (place, price)) in tags.iter().zip(&texts) {
                 let (left, bottom) = ((tag.cell.left - area.left) as f32 + 1.0, (tag.cell.bottom - area.top) as f32 - 1.0);
+                if let Some(outline) = tag.outline {
+                    let cell = |inset: f32| {
+                        let (x, y) = ((tag.cell.left - area.left) as f32, (tag.cell.top - area.top) as f32);
+                        rect_f(x + inset, y + inset, x + tag.cell.width() as f32 - inset, y + tag.cell.height() as f32 - inset)
+                    };
+                    if let Some(veil) = outline.veil(p) {
+                        brush.SetColor(&color(veil));
+                        target.FillRectangle(&cell(0.0), &brush);
+                    }
+                    if outline != Outline::Elsewhere {
+                        brush.SetColor(&color(outline.color(p)));
+                        target.DrawRectangle(&cell(stripe / 2.0), &brush, stripe, None);
+                    }
+                }
+                let one_line = tag.price.is_empty();
+                if one_line && tag.place.is_empty() && tag.icons.is_empty() {
+                    continue;
+                }
                 // The two lines are close together: the item stays visible.
                 let price_y = place.height - 1.5 * k;
-                let height = (price_y + price.height).ceil();
+                let height = if one_line { place.height + k } else { price_y + price.height }.ceil();
                 let icons_w = tag.icons.len() as f32 * (icon + 2.0 * k);
                 let width = (stripe + pad * 2.0 + (icons_w + place.width).max(price.width)).min(tag.cell.width() as f32 - 2.0);
                 let frame = rect_f(left, bottom - height, left + width, bottom);
                 target.PushAxisAlignedClip(&frame, D2D1_ANTIALIAS_MODE_ALIASED);
                 let fill = tag.mark.map_or(p.background.with_alpha(0.88), |m| m.color(p));
+                let stripe_color = tag.outline.map_or_else(|| tag.kind.color(p), |o| o.color(p));
                 brush.SetColor(&color(fill));
                 target.FillRectangle(&frame, &brush);
-                brush.SetColor(&color(tag.kind.color(p)));
+                brush.SetColor(&color(stripe_color));
                 target.FillRectangle(&rect_f(left, bottom - height, left + stripe, bottom), &brush);
                 let x = left + stripe + pad;
                 // Before the place: a narrow label cuts the text, not the icons.
@@ -210,7 +229,7 @@ impl Renderer {
                     let (ink, hole) = if tag.mark.is_some() { (p.background, fill) } else { (kind.color(), p.background) };
                     draw_icon(&self.d2d, &target, &brush, kind, at, icon, ink, hole)?;
                 }
-                let text = if tag.mark.is_some() { p.background } else { tag.kind.color(p) };
+                let text = if tag.mark.is_some() { p.background } else { stripe_color };
                 brush.SetColor(&color(text));
                 target.DrawTextLayout(Vector2::new(x + icons_w, bottom - height), &place.layout, &brush, D2D1_DRAW_TEXT_OPTIONS_NONE);
                 brush.SetColor(&color(if tag.mark.is_some() { p.background } else { p.title }));
@@ -337,7 +356,7 @@ impl Renderer {
         let f = self.fonts.as_ref().expect("fonts created before layout");
         let dw = &self.dwrite;
         let max_w = 440.0 * k;
-        let banner = card.banner.as_ref().map(|(_, s)| measure(dw, s, &f.value, max_w, false)).transpose()?;
+        let banner = card.banner.as_ref().map(|(_, s)| measure(dw, s, &f.title, max_w, false)).transpose()?;
         let title = measure(dw, &card.title, &f.title, max_w, true)?;
         let subtitle = card.subtitle.as_deref().map(|s| measure(dw, s, &f.subtitle, max_w, true)).transpose()?;
         let footer = card.footer.as_deref().map(|s| measure(dw, s, &f.footer, max_w, true)).transpose()?;
@@ -446,19 +465,19 @@ impl Renderer {
                 target.DrawTextLayout(Vector2::new(m.content_x, m.banner_pad), &text.layout, &brush, D2D1_DRAW_TEXT_OPTIONS_NONE);
             }
 
-            // Accent stripe on the left: its color tells whether the result is certain.
+            // Accent line at the top, like the panels of the windows: its color
+            // tells whether the result is certain. A band says it already.
             let tone = match card.tone {
                 Tone::Normal => p.best,
                 Tone::Uncertain => p.uncertain,
                 Tone::Error => p.bad,
             };
-            set(tone);
-            let stripe = D2D1_ROUNDED_RECT {
-                rect: rect_f(m.stripe_x, l.banner_h + m.pad, m.stripe_x + m.stripe_w, h - m.pad),
-                radiusX: m.stripe_w / 2.0,
-                radiusY: m.stripe_w / 2.0,
-            };
-            target.FillRoundedRectangle(&stripe, &brush);
+            if l.banner.is_none() || card.tone != Tone::Normal {
+                set(tone);
+                target.PushAxisAlignedClip(&rect_f(0.0, l.banner_h, w, l.banner_h + m.line_w), D2D1_ANTIALIAS_MODE_ALIASED);
+                target.FillRoundedRectangle(&card_rect, &brush);
+                target.PopAxisAlignedClip();
+            }
 
             let x = m.content_x;
             set(p.title);
@@ -574,8 +593,8 @@ unsafe fn draw_icon(
 /// Spacing, proportional to the scale.
 struct Metrics {
     pad: f32,
-    stripe_x: f32,
-    stripe_w: f32,
+    /// Thickness of the accent line.
+    line_w: f32,
     content_x: f32,
     col_gap: f32,
     detail_gap: f32,
@@ -591,20 +610,18 @@ impl Metrics {
     /// `spacing`: factor of the margins and spacing (density).
     fn new(k: f32, spacing: f32) -> Self {
         let s = k * spacing;
-        let stripe_x = (7.0 * s).round().max(3.0);
-        let stripe_w = (3.0 * k).round().max(2.0);
+        let pad = (12.0 * s).round().max(5.0);
         Metrics {
-            pad: (11.0 * s).round().max(4.0),
-            stripe_x,
-            stripe_w,
-            content_x: stripe_x + stripe_w + (10.0 * s).round().max(4.0),
+            pad,
+            line_w: (3.0 * k).round().max(2.0),
+            content_x: pad,
             col_gap: 20.0 * s,
             detail_gap: 9.0 * s,
             line_gap: 1.0 * s,
             section_gap: 7.0 * s,
             row_gap: 3.0 * s,
             min_content: 170.0 * k * spacing.max(0.8),
-            banner_pad: (4.0 * s).round().max(2.0),
+            banner_pad: (6.0 * s).round().max(2.0),
         }
     }
 }

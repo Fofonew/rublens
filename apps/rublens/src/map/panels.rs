@@ -1,8 +1,8 @@
 //! Bar at the top of the map, and its two panels: layers and squad.
 
-use super::paint::{BORDER, MATES, MUTED, TEXT, sign};
+use super::paint::{MATES, MUTED, TEXT, sign};
 use super::{MapApp, Panel, has_keyboard};
-use crate::ui_kit::GOLD;
+use crate::ui_kit::{self, BAR, GOLD, GREEN, WARNING};
 use eframe::egui::{self, Color32, Pos2, Rect, RichText, Sense, Stroke, Vec2};
 use std::time::{Duration, Instant};
 use ts_group::{InviteCode, Status};
@@ -10,7 +10,6 @@ use ts_map::{Layer, meta};
 
 pub const HEADER: f32 = 32.0;
 const PANEL_WIDTH: f32 = 252.0;
-const WARNING: Color32 = Color32::from_rgb(0xF0, 0xA0, 0x50);
 /// Thickness of the edges that resize the window.
 const EDGE: f32 = 5.0;
 
@@ -59,7 +58,7 @@ impl MapApp {
 
     /// Bar that moves the window; `true` when its cross is clicked.
     pub(super) fn header(&mut self, ui: &mut egui::Ui, rect: Rect) -> bool {
-        ui.painter().rect_filled(rect, 0.0, ui.visuals().panel_fill);
+        ui.painter().rect_filled(rect, 0.0, BAR);
         let drag = ui.interact(rect, ui.scope_id().with("move"), Sense::click_and_drag());
         self.grab(&drag, (false, false, false));
 
@@ -102,7 +101,7 @@ impl MapApp {
         let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(inner).layout(egui::Layout::left_to_right(egui::Align::Center)));
         let mut chosen = None;
         let title = self.map.as_ref().map_or_else(|| self.map_name(&self.wanted), |m| m.name.clone());
-        ui.menu_button(RichText::new(format!("{title} ⏷")).strong().color(GOLD), |ui| {
+        ui.menu_button(RichText::new(format!("{title} ⏷")).font(ui_kit::display(15.0)).color(GOLD), |ui| {
             for m in meta::all() {
                 if ui.selectable_label(self.wanted == m.key, self.map_name(&m.key)).clicked() {
                     chosen = Some(m.key.clone());
@@ -116,17 +115,18 @@ impl MapApp {
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let mates = self.roster.members().len();
             let squad = if self.code.is_some() { format!("{} ({})", self.t("squad"), mates + 1) } else { self.t("squad").to_owned() };
+            ui.spacing_mut().item_spacing.x = 2.0;
             for (panel, key) in super::details::PANELS.into_iter().rev() {
                 let text = if panel == Panel::Squad { squad.clone() } else { self.t(key).to_owned() };
                 let open = self.panel == Some(panel);
-                if ui.selectable_label(open, text).clicked() {
+                if ui_kit::tab(ui, open, &text, 13.5, HEADER).clicked() {
                     self.panel = (!open).then_some(panel);
                 }
             }
             if self.code.is_some() {
                 let color = match self.status {
                     _ if self.raid_missed => WARNING,
-                    Status::Connected => Color32::from_rgb(0x5A, 0xCB, 0x7C),
+                    Status::Connected => GREEN,
                     Status::Connecting => MUTED,
                     Status::Offline | Status::Limited => WARNING,
                 };
@@ -171,13 +171,12 @@ impl MapApp {
         // The panel takes the mouse: the map behind neither zooms nor moves.
         let builder = egui::UiBuilder::new().max_rect(rect).id_salt("panel").sense(Sense::click_and_drag());
         let mut ui = ui.new_child(builder);
-        egui::Frame::new().fill(ui.visuals().panel_fill).stroke(Stroke::new(1.0, BORDER)).corner_radius(5.0).inner_margin(10.0).show(
-            &mut ui,
-            |ui| {
-                let max_height = rect.height() - 20.0;
-                egui::ScrollArea::vertical().max_height(max_height).auto_shrink([false, true]).show(ui, content);
-            },
-        );
+        let back = ui.painter().add(egui::Shape::Noop);
+        let shown = egui::Frame::new().inner_margin(12.0).show(&mut ui, |ui| {
+            let max_height = rect.height() - 24.0;
+            egui::ScrollArea::vertical().max_height(max_height).auto_shrink([false, true]).show(ui, content);
+        });
+        ui.painter().set(back, ui_kit::panel_shape(shown.response.rect, GOLD));
     }
 
     pub(super) fn layers_panel(&mut self, ui: &mut egui::Ui, body: Rect) {
@@ -194,7 +193,7 @@ impl MapApp {
                     let (icon, _) = ui.allocate_exact_size(Vec2::splat(15.0), Sense::hover());
                     sign(ui.painter(), layer, icon.center(), 5.5, if count > 0 { 1.0 } else { 0.35 });
                     let color = if count > 0 { TEXT } else { MUTED };
-                    if ui.checkbox(&mut on, RichText::new(self.layer_name(layer)).color(color)).changed() {
+                    if ui_kit::switch(ui, &mut on, RichText::new(self.layer_name(layer)).color(color)).changed() {
                         toggled = Some((layer, on));
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -206,11 +205,11 @@ impl MapApp {
                 ui.label(RichText::new(self.t("quests_need_token")).color(MUTED).size(11.5));
             }
             ui.separator();
-            ui.checkbox(&mut names, self.t("place_names"));
-            ui.checkbox(&mut path, self.t("path"));
-            ui.checkbox(&mut follow, self.t("follow"));
+            ui_kit::switch(ui, &mut names, self.t("place_names"));
+            ui_kit::switch(ui, &mut path, self.t("path"));
+            ui_kit::switch(ui, &mut follow, self.t("follow"));
             // The zoom comes with the centering.
-            ui.add_enabled(follow, egui::Checkbox::new(&mut zoom, self.t("zoom")));
+            ui.add_enabled(follow, ui_kit::Switch::new(&mut zoom, self.t("zoom")));
         });
         if let Some((layer, on)) = toggled {
             self.save(|m| {

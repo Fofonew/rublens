@@ -3,11 +3,12 @@
 //! Damage and penetration of every round, like the tarkov.dev chart, drawn
 //! from the item data the application already keeps on disk: no request, no
 //! browser. Separate process, like the settings: nothing stays in memory once
-//! it is closed. The same shortcut or Esc closes it.
+//! it is closed. The same shortcut or Esc closes it; Esc first empties the
+//! search.
 
 use crate::i18n::Texts;
 use crate::labels;
-use crate::ui_kit::{GOLD, event_hotkey, fonts, visuals};
+use crate::ui_kit::{self, BAR, BORDER, FIELD, GOLD, GROUND, MUTED, PANEL, TEXT, event_hotkey};
 use anyhow::{Context, Result, anyhow};
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Vec2};
 use std::sync::Arc;
@@ -15,17 +16,16 @@ use std::time::Duration;
 use ts_config::settings::MAX_AMMO_CALIBERS;
 use ts_config::{AppPaths, ConfigStore, Hotkey};
 use ts_core::ammo::{self, AmmoStats, MAX_ARMOR_CLASS, PENETRATION_PER_CLASS};
-use ts_core::{Catalog, Locale};
+use ts_core::{Catalog, Locale, text::normalize};
 
 /// Size of the layout in points; the window is scaled to the game screen.
 const LAYOUT: Vec2 = Vec2::new(1180.0, 720.0);
+/// Above this many rounds found, their names would cover the chart.
+const MAX_NAMED: usize = 60;
 /// Largest share of the screen width taken by the window.
 const MAX_WIDTH: f32 = 0.96;
 
-const TEXT: Color32 = Color32::from_rgb(0xDA, 0xD7, 0xCF);
-const MUTED: Color32 = Color32::from_rgb(0x8E, 0x93, 0x91);
-const GRID: Color32 = Color32::from_rgb(0x2A, 0x2E, 0x30);
-const BORDER: Color32 = Color32::from_rgb(0x52, 0x5A, 0x5A);
+const GRID: Color32 = Color32::from_rgb(0x2C, 0x3E, 0x49);
 const NEUTRAL: Color32 = Color32::from_rgb(0x9A, 0x9C, 0x96);
 /// One color and one shape per compared caliber. These three pass the
 /// all-pairs color-blindness checks on this background; a fourth would not.
@@ -73,8 +73,7 @@ pub fn run(paths: AppPaths) -> Result<()> {
         title,
         options,
         Box::new(move |cc| {
-            cc.egui_ctx.set_visuals(visuals());
-            cc.egui_ctx.set_fonts(fonts());
+            ui_kit::apply(&cc.egui_ctx);
             // Physical pixels, whatever the scaling of the screen.
             if !ts_platform::system::place_own_window(title, rect, hide_from_captures) {
                 tracing::warn!("ammo chart: window not placed on the game screen");
@@ -144,6 +143,26 @@ struct Round {
     short_name: String,
     caliber: String,
     stats: AmmoStats,
+}
+
+/// Words of a search or of a name, without accents, case or punctuation:
+/// "AP-20" is found by "ap20", and "5.56x45" by "556".
+fn words(text: &str) -> Vec<String> {
+    text.split_whitespace().map(|w| normalize(w).replace(' ', "")).filter(|w| !w.is_empty()).collect()
+}
+
+impl Round {
+    /// Is every word of the search in the name or the caliber?
+    fn matches(&self, search: &[String]) -> bool {
+        let known = [&self.name, &self.short_name, ammo::caliber_label(&self.caliber)].map(words).concat();
+        search.iter().all(|s| known.iter().any(|k| k.contains(s.as_str())))
+    }
+}
+
+/// Does this shortcut also write a character in a text field ("K", "Shift+1")?
+fn writes_text(hotkey: &Hotkey) -> bool {
+    let keys = hotkey.to_string();
+    !keys.contains("Ctrl+") && !keys.contains("Alt+") && keys.rsplit('+').next().is_some_and(|k| k.chars().count() == 1)
 }
 
 struct Caliber {
@@ -235,6 +254,9 @@ struct AmmoApp {
     toggle: Option<Hotkey>,
     /// Round under the cursor (chart or table), found on the previous frame.
     hovered: Option<usize>,
+    search: String,
+    /// Rounds found by the search, by index; `None` without a search.
+    found: Option<Vec<bool>>,
     /// Remembers the calibers (`None` in tests and documentation images).
     store: Option<ConfigStore>,
 }
@@ -268,6 +290,8 @@ impl AmmoApp {
             sort: (Column::Penetration, true),
             toggle,
             hovered: None,
+            search: String::new(),
+            found: None,
             store,
         }
     }
@@ -294,8 +318,22 @@ impl AmmoApp {
         }
     }
 
-    fn is_shown(&self, r: &Round) -> bool {
-        self.selected.0.is_empty() || self.selected.slot(&r.caliber).is_some()
+    /// A search looks in every caliber, whatever the selection.
+    fn set_search(&mut self, search: String) {
+        let wanted = words(&search);
+        self.found = (!wanted.is_empty()).then(|| self.rounds.iter().map(|r| r.matches(&wanted)).collect());
+        self.search = search;
+    }
+
+    fn is_shown(&self, i: usize) -> bool {
+        match &self.found {
+            Some(found) => found[i],
+            None => self.selected.0.is_empty() || self.selected.slot(&self.rounds[i].caliber).is_some(),
+        }
+    }
+
+    fn shown(&self) -> Vec<usize> {
+        (0..self.rounds.len()).filter(|&i| self.is_shown(i)).collect()
     }
 
     /// Place of a caliber in the list on the left.
@@ -305,7 +343,7 @@ impl AmmoApp {
 
     /// Rounds of the table, sorted.
     fn table_order(&self) -> Vec<usize> {
-        let mut v: Vec<usize> = (0..self.rounds.len()).filter(|&i| self.is_shown(&self.rounds[i])).collect();
+        let mut v = self.shown();
         let (column, descending) = self.sort;
         v.sort_by(|&a, &b| {
             let (x, y) = (&self.rounds[a], &self.rounds[b]);
@@ -326,26 +364,42 @@ impl AmmoApp {
 
     /// Draws the window; `true` if it must close.
     fn draw(&mut self, ui: &mut egui::Ui) -> bool {
-        let mut close = ui.input(|i| {
-            i.events.iter().any(|ev| {
-                matches!(ev, egui::Event::Key { key: egui::Key::Escape, pressed: true, .. })
-                    || (self.toggle.is_some() && event_hotkey(ev) == self.toggle)
-            })
+        // A shortcut that is a letter is written in the search, once clicked.
+        let field = ui.scope_id().with("search");
+        let writing = self.toggle.as_ref().is_some_and(writes_text) && ui.memory(|m| m.has_focus(field));
+        let (escape, toggled) = ui.input(|i| {
+            let escape = i.events.iter().any(|ev| matches!(ev, egui::Event::Key { key: egui::Key::Escape, pressed: true, .. }));
+            (escape, self.toggle.is_some() && !writing && i.events.iter().any(|ev| event_hotkey(ev) == self.toggle))
         });
+        let mut close = toggled || (escape && self.search.is_empty());
+        if escape && !close {
+            self.set_search(String::new());
+        }
         let full = ui.max_rect();
         ui.painter().rect_stroke(full, 0.0, Stroke::new(1.0, BORDER), StrokeKind::Inside);
 
         let header = Rect::from_min_size(full.min, Vec2::new(full.width(), 44.0));
         close |= self.header(ui, header);
-        let body = Rect::from_min_max(Pos2::new(full.left() + 14.0, header.bottom()), full.max - Vec2::splat(14.0));
+        if !self.rounds.is_empty() {
+            let left = full.right() - 20.0 - 392.0 - 9.0;
+            self.search_field(
+                ui,
+                field,
+                Rect::from_min_max(Pos2::new(left, header.top() + 8.0), Pos2::new(left + 226.0, header.bottom() - 8.0)),
+            );
+        }
+        let body = Rect::from_min_max(Pos2::new(full.left() + 22.0, header.bottom() + 20.0), full.max - Vec2::splat(20.0));
         if self.rounds.is_empty() {
             ui.painter().text(body.center(), Align2::CENTER_CENTER, self.t("no_data"), FontId::proportional(16.0), MUTED);
             return close;
         }
-        let calibers = Rect::from_min_size(body.min, Vec2::new(142.0, body.height()));
-        let table = Rect::from_min_max(Pos2::new(body.right() - 396.0, body.top()), body.max);
-        let chart = Rect::from_min_max(Pos2::new(calibers.right() + 14.0, body.top()), Pos2::new(table.left() - 14.0, body.bottom()));
+        let calibers = Rect::from_min_size(body.min, Vec2::new(138.0, body.height()));
+        let table = Rect::from_min_max(Pos2::new(body.right() - 392.0, body.top()), body.max);
+        let chart = Rect::from_min_max(Pos2::new(calibers.right() + 26.0, body.top()), Pos2::new(table.left() - 26.0, body.bottom()));
 
+        for (rect, accent) in [(calibers, ui_kit::GOLD), (chart, ui_kit::BLUE), (table, ui_kit::CORAL)] {
+            ui.painter().add(ui_kit::panel_shape(rect.expand(9.0), accent));
+        }
         let hovered = self.hovered.take();
         let mut clicked = None;
         self.caliber_list(ui, calibers, &mut clicked);
@@ -355,6 +409,8 @@ impl AmmoApp {
             ui.ctx().request_repaint();
         }
         if let Some(code) = clicked {
+            // Shows what was clicked rather than what was searched.
+            self.set_search(String::new());
             self.select(code.as_deref());
         }
         close
@@ -367,8 +423,9 @@ impl AmmoApp {
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
         }
         let p = ui.painter();
+        p.rect_filled(rect.shrink(1.0), 0.0, BAR);
         let y = rect.center().y;
-        let t = p.text(Pos2::new(rect.left() + 14.0, y), Align2::LEFT_CENTER, self.t("title"), FontId::proportional(18.0), GOLD);
+        let t = p.text(Pos2::new(rect.left() + 14.0, y), Align2::LEFT_CENTER, self.t("title"), ui_kit::display(18.0), GOLD);
         p.text(Pos2::new(t.right() + 14.0, y + 1.0), Align2::LEFT_CENTER, self.t("hint"), FontId::proportional(13.0), MUTED);
         let button = Rect::from_center_size(Pos2::new(rect.right() - 24.0, y), Vec2::splat(28.0));
         let r = ui.interact(button, ui.scope_id().with("close"), Sense::click());
@@ -384,6 +441,38 @@ impl AmmoApp {
         r.clicked()
     }
 
+    /// Has the keyboard from the start: typing is enough.
+    fn search_field(&mut self, ui: &mut egui::Ui, id: egui::Id, rect: Rect) {
+        let clear = Rect::from_center_size(Pos2::new(rect.right() - 14.0, rect.center().y), Vec2::splat(20.0));
+        let mut search = self.search.clone();
+        let margin = egui::Margin { left: 8, right: 26, top: 0, bottom: 0 };
+        let field = egui::TextEdit::singleline(&mut search)
+            .id(id)
+            .hint_text(self.t("search"))
+            .font(FontId::proportional(14.0))
+            .margin(margin)
+            .align(egui::Align2::LEFT_CENTER)
+            .char_limit(40);
+        let field = ui.put(rect, field);
+        if !self.toggle.as_ref().is_some_and(writes_text) && ui.memory(|m| m.focused().is_none()) {
+            field.request_focus();
+        }
+        if !search.is_empty() {
+            let r = ui.interact(clear, id.with("clear"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+            let stroke = Stroke::new(1.4, if r.hovered() { Color32::WHITE } else { MUTED });
+            let (c, d) = (clear.center(), 4.0);
+            ui.painter().line_segment([c + Vec2::new(-d, -d), c + Vec2::new(d, d)], stroke);
+            ui.painter().line_segment([c + Vec2::new(d, -d), c + Vec2::new(-d, d)], stroke);
+            if r.clicked() {
+                search.clear();
+            }
+        }
+        if search != self.search {
+            self.set_search(search);
+            ui.ctx().request_repaint();
+        }
+    }
+
     fn caliber_list(&self, ui: &mut egui::Ui, rect: Rect, clicked: &mut Option<Option<String>>) {
         let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(rect).id_salt("calibers"));
         ui.spacing_mut().item_spacing.y = 0.0;
@@ -391,12 +480,16 @@ impl AmmoApp {
         let rows = self.calibers.len() + 1;
         let h = (rect.height() / rows as f32).clamp(19.0, 26.0);
         egui::ScrollArea::vertical().id_salt("calibers_scroll").auto_shrink(false).show(&mut ui, |ui| {
-            if caliber_row(ui, h, self.t("all_calibers"), None, None, self.selected.0.is_empty()).clicked() {
+            if caliber_row(ui, h, self.t("all_calibers"), None, None, self.found.is_none() && self.selected.0.is_empty()).clicked() {
                 *clicked = Some(None);
             }
             for c in &self.calibers {
                 let slot = self.selected.slot(&c.code);
-                if caliber_row(ui, h, &c.label, Some(c.rounds), slot, slot.is_some()).clicked() {
+                let rounds = match &self.found {
+                    Some(found) => self.rounds.iter().zip(found).filter(|(r, found)| **found && r.caliber == c.code).count(),
+                    None => c.rounds,
+                };
+                if caliber_row(ui, h, &c.label, Some(rounds), slot, slot.is_some()).clicked() {
                     *clicked = Some(Some(c.code.clone()));
                 }
             }
@@ -405,8 +498,10 @@ impl AmmoApp {
 
     fn chart(&mut self, ui: &mut egui::Ui, rect: Rect, highlighted: Option<usize>, clicked: &mut Option<Option<String>>) {
         let plot = Rect::from_min_max(rect.min + Vec2::new(34.0, 22.0), rect.max - Vec2::new(14.0, 40.0));
-        let shown: Vec<usize> = (0..self.rounds.len()).filter(|&i| self.is_shown(&self.rounds[i])).collect();
-        let axes = Axes::new(plot, shown.iter().map(|&i| &self.rounds[i].stats));
+        let shown = self.shown();
+        // One scale for every search: the points stay in place while typing.
+        let scaled = |i: &usize| self.found.is_some() || self.is_shown(*i);
+        let axes = Axes::new(plot, (0..self.rounds.len()).filter(scaled).map(|i| &self.rounds[i].stats));
         let painter = ui.painter().with_clip_rect(rect);
         let small = FontId::proportional(12.0);
 
@@ -429,18 +524,17 @@ impl AmmoApp {
         painter.text(rect.left_top(), Align2::LEFT_TOP, self.t("penetration"), small.clone(), TEXT);
         painter.text(Pos2::new(plot.right(), rect.bottom()), Align2::RIGHT_BOTTOM, self.t("damage"), small.clone(), TEXT);
 
-        // Other calibers stay as a faint background.
-        if !self.selected.0.is_empty() {
-            let back = painter.with_clip_rect(plot.expand(4.0));
-            for r in self.rounds.iter().filter(|r| !self.is_shown(r)) {
-                back.circle_filled(axes.pos(&r.stats), 2.0, NEUTRAL.gamma_multiply(0.22));
-            }
+        // The other rounds stay as a faint background.
+        let back = painter.with_clip_rect(plot.expand(4.0));
+        for i in (0..self.rounds.len()).filter(|&i| !self.is_shown(i)) {
+            back.circle_filled(axes.pos(&self.rounds[i].stats), 2.0, NEUTRAL.gamma_multiply(0.22));
         }
         let points: Vec<Pos2> = shown.iter().map(|&i| axes.pos(&self.rounds[i].stats)).collect();
         for (&i, &p) in shown.iter().zip(&points) {
             marker(&painter, p, self.selected.slot(&self.rounds[i].caliber));
         }
-        if !self.selected.0.is_empty() {
+        let named = if self.found.is_some() { shown.len() <= MAX_NAMED } else { !self.selected.0.is_empty() };
+        if named {
             let mut placed = Placed::new(rect, &points);
             for (&i, &p) in shown.iter().zip(&points) {
                 let galley = painter.layout_no_wrap(self.rounds[i].short_name.clone(), small.clone(), TEXT);
@@ -500,14 +594,14 @@ impl AmmoApp {
         let x = if at.x + 16.0 + size.x <= bounds.right() { at.x + 16.0 } else { at.x - 16.0 - size.x };
         let y = (at.y - size.y / 2.0).clamp(bounds.top(), (bounds.bottom() - size.y).max(bounds.top()));
         let frame = Rect::from_min_size(Pos2::new(x.max(bounds.left()), y), size);
-        painter.rect(frame, 3.0, Color32::from_rgb(0x0D, 0x0F, 0x10), Stroke::new(1.0, BORDER), StrokeKind::Inside);
+        painter.rect(frame, 3.0, FIELD, Stroke::new(1.0, BORDER), StrokeKind::Inside);
         painter.galley(frame.min + Vec2::new(10.0, 8.0), galley, TEXT);
     }
 
     fn table(&mut self, ui: &mut egui::Ui, rect: Rect, highlighted: Option<usize>) {
         const ROW: f32 = 23.0;
         let header = Rect::from_min_size(rect.min, Vec2::new(rect.width(), ROW));
-        let columns = if self.selected.0.is_empty() { Column::ALL_CALIBERS } else { Column::COMPARED };
+        let columns = if self.found.is_some() || self.selected.0.is_empty() { Column::ALL_CALIBERS } else { Column::COMPARED };
         let mut x = rect.left() + 8.0;
         for (column, key, width) in columns {
             let cell = Rect::from_min_size(Pos2::new(x, header.top()), Vec2::new(width, ROW));
@@ -531,6 +625,15 @@ impl AmmoApp {
 
         let order = self.table_order();
         let body = Rect::from_min_max(Pos2::new(rect.left(), header.bottom() + 2.0), rect.max);
+        if order.is_empty() {
+            ui.painter().text(
+                body.center_top() + Vec2::new(0.0, 24.0),
+                Align2::CENTER_TOP,
+                self.t("not_found"),
+                FontId::proportional(13.5),
+                MUTED,
+            );
+        }
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(body).id_salt("rounds"));
         child.spacing_mut().item_spacing.y = 0.0;
         let mut hovered = None;
@@ -612,9 +715,16 @@ fn caliber_row(ui: &mut egui::Ui, height: f32, label: &str, rounds: Option<usize
     if slot.is_some() {
         marker(p, Pos2::new(row.left() + 11.0, row.center().y), slot);
     }
-    let color = if active { Color32::WHITE } else { TEXT };
+    // Nothing found by the search in this caliber.
+    let color = if rounds == Some(0) {
+        MUTED.gamma_multiply(0.5)
+    } else if active {
+        Color32::WHITE
+    } else {
+        TEXT
+    };
     p.text(Pos2::new(row.left() + 22.0, row.center().y), Align2::LEFT_CENTER, label, FontId::proportional(13.5), color);
-    if let Some(n) = rounds {
+    if let Some(n) = rounds.filter(|n| *n > 0) {
         p.text(Pos2::new(row.right() - 6.0, row.center().y), Align2::RIGHT_CENTER, n.to_string(), FontId::proportional(12.0), MUTED);
     }
     response
@@ -623,7 +733,7 @@ fn caliber_row(ui: &mut egui::Ui, height: f32, label: &str, rounds: Option<usize
 /// Point of a round: color **and** shape of its caliber, neutral when no
 /// caliber is selected. The dark ring separates points that overlap.
 fn marker(painter: &egui::Painter, p: Pos2, slot: Option<usize>) {
-    let ring = Stroke::new(1.5, visuals().panel_fill);
+    let ring = Stroke::new(1.5, PANEL);
     let polygon = |points: &[(f32, f32)], color| {
         let points = points.iter().map(|&(x, y)| p + Vec2::new(x, y)).collect();
         painter.add(Shape::convex_polygon(points, color, ring));
@@ -730,11 +840,10 @@ pub fn readme_shot(paths: &AppPaths, dir: &std::path::Path) -> Result<()> {
 fn shot(app: &mut AmmoApp, file: &std::path::Path) -> Result<()> {
     const SCALE: f32 = 2.0;
     let ctx = egui::Context::default();
-    ctx.set_visuals(visuals());
-    ctx.set_fonts(fonts());
+    ui_kit::apply(&ctx);
     let size = LAYOUT * SCALE;
     let hovered = app.hovered;
-    let canvas = crate::snapshot::Snapshot::new(ctx).render((size.x as u32, size.y as u32), SCALE, visuals().panel_fill, |ui| {
+    let canvas = crate::snapshot::Snapshot::new(ctx).render((size.x as u32, size.y as u32), SCALE, GROUND, |ui| {
         app.hovered = hovered;
         app.draw(ui);
     });
@@ -830,7 +939,7 @@ mod tests {
         let ctx = egui::Context::default();
         frame(&ctx, &mut a, vec![]);
         // First caliber, under "All calibers".
-        let pos = Pos2::new(60.0, 44.0 + 26.0 + 8.0);
+        let pos = Pos2::new(60.0, 44.0 + 20.0 + 26.0 + 8.0);
         let button =
             |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
         frame(&ctx, &mut a, vec![egui::Event::PointerMoved(pos)]);
@@ -859,6 +968,58 @@ mod tests {
         assert_eq!(a.sort, (Column::Penetration, true));
         a.sort = (Column::Damage, false);
         assert!(a.table_order().windows(2).all(|w| a.rounds[w[0]].stats.damage <= a.rounds[w[1]].stats.damage));
+    }
+
+    fn found(a: &mut AmmoApp, search: &str) -> Vec<String> {
+        a.set_search(search.to_owned());
+        a.table_order().iter().map(|&i| format!("{} {}", ammo::caliber_label(&a.rounds[i].caliber), a.rounds[i].short_name)).collect()
+    }
+
+    #[test]
+    fn the_search_looks_in_every_caliber() {
+        let mut a = app(&["Caliber12g"], None);
+        // "7.62x25mm TT M995", shortened to "TT 995", is found by its full name.
+        assert_eq!(found(&mut a, "m995"), ["5.56x45 M995", "7.62x25 TT TT 995"]);
+        assert!(found(&mut a, "ap20").contains(&"12/70 AP-20".to_owned()));
+        // Every word counts, in any order; the dot of a caliber is optional.
+        let both = found(&mut a, "bp 7.62x39");
+        assert!(both.contains(&"7.62x39 BP".to_owned()) && both.iter().all(|r| r.starts_with("7.62x39")), "{both:?}");
+        assert_eq!(found(&mut a, "762x39 bp"), both);
+        assert!(found(&mut a, "zzz").is_empty());
+        // Nothing to look for: the chosen calibers are back.
+        assert!(found(&mut a, " - ").iter().all(|r| r.starts_with("12/70")));
+        assert_eq!(a.selected.codes(), ["Caliber12g"]);
+    }
+
+    #[test]
+    fn typing_searches_and_escape_clears_before_closing() {
+        let ctx = egui::Context::default();
+        let mut a = app(&[], None);
+        frame(&ctx, &mut a, vec![]);
+        frame(&ctx, &mut a, vec![egui::Event::Text("m995".into())]);
+        assert_eq!((a.search.as_str(), a.table_order().len()), ("m995", 2));
+        let escape = || vec![key(egui::Key::Escape, egui::Modifiers::NONE, false)];
+        assert!(!frame(&ctx, &mut a, escape()));
+        assert_eq!((a.search.as_str(), a.table_order().len()), ("", a.rounds.len()));
+        // The keyboard comes back to the search.
+        frame(&ctx, &mut a, vec![]);
+        frame(&ctx, &mut a, vec![egui::Event::Text("bp".into())]);
+        assert_eq!(a.search, "bp");
+        assert!(frame(&ctx, &mut a, vec![key(egui::Key::F5, egui::Modifiers::NONE, false)]), "the shortcut closes during a search");
+        frame(&ctx, &mut a, escape());
+        assert!(frame(&ctx, &mut a, escape()));
+    }
+
+    #[test]
+    fn a_letter_as_shortcut_still_closes() {
+        assert!(writes_text(&Hotkey::must("K")) && writes_text(&Hotkey::must("Shift+K")));
+        assert!(!writes_text(&Hotkey::must("F5")) && !writes_text(&Hotkey::must("Ctrl+K")) && !writes_text(&Hotkey::must("Ctrl+Alt+K")));
+        let ctx = egui::Context::default();
+        let mut a = app(&[], None);
+        a.toggle = Some(Hotkey::must("K"));
+        frame(&ctx, &mut a, vec![]);
+        assert!(frame(&ctx, &mut a, vec![key(egui::Key::K, egui::Modifiers::NONE, false), egui::Event::Text("k".into())]));
+        assert_eq!(a.search, "");
     }
 
     #[test]
@@ -912,6 +1073,11 @@ mod tests {
                 if name != "three" {
                     a.hovered = a.rounds.iter().position(|r| r.short_name == "BT");
                 }
+                shot(&mut a, &dir.join(format!("{code}-ammo-{name}.png"))).unwrap();
+            }
+            for (name, search) in [("search", "bp"), ("search-caliber", "5.45"), ("search-none", "zzz")] {
+                let mut a = AmmoApp::new(&catalog(Locale::En), ui, Some(Hotkey::must("F5")), &["Caliber762x39".to_owned()], None);
+                a.set_search(search.to_owned());
                 shot(&mut a, &dir.join(format!("{code}-ammo-{name}.png"))).unwrap();
             }
         }

@@ -4,29 +4,44 @@
 //! it runs on its own thread, with its own OCR engine: the hover scan and the
 //! shortcuts are never held up. The application asks for a read at regular
 //! intervals while the prices are shown; names already read are not read again.
+//!
+//! A second reader remembers what the stash holds, row by row as the player
+//! scrolls ([`Task::Remember`]). It only looks where the stash is.
 
 use crossbeam_channel::{Receiver, Sender, bounded};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use ts_capture::ScreenCapturer;
+use ts_capture::{Frame, ScreenCapturer};
 use ts_core::{Catalog, Locale};
 use ts_data::{IconLookup, IconStore};
 use ts_ocr::TextRecognizer;
 use ts_platform::{Point, Rect};
 use ts_scan::{
-    Confidence, IconPolicy, IconSample, Identification, MatchPolicy, ScanTimings, Scanner, ScannerConfig, icon_candidates, identify_short,
-    resolve_with_icons, text_signature,
+    Confidence, IconPolicy, IconSample, Identification, Look, MatchPolicy, ScanTimings, Scanner, ScannerConfig, Slot, icon_candidates,
+    identify_short, resolve_with_icons, text_signature,
 };
+use ts_vision::find_stash;
 
 /// The whole screen is searched again at least this often, even when no known
 /// item changed: new ones may have come into empty slots.
 const FULL_READ: Duration = Duration::from_millis(1500);
+/// Same for the memory of the stash: moved items change the names on screen.
+const FULL_LOOK: Duration = Duration::from_secs(4);
 /// Reads kept in memory.
 const CACHE: usize = 4096;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Task {
+    /// Every item on screen, for the labels.
+    Labels,
+    /// The rows of the stash. `bounds` is then [`ts_vision::stash_area`].
+    Remember,
+}
+
 /// What to read, and with what.
 pub struct Job {
+    pub task: Task,
     pub bounds: Rect,
     pub ui_scale: f32,
     pub cursor: Point,
@@ -56,7 +71,9 @@ pub enum Outcome {
         items: Vec<StashItem>,
         catalog: Arc<Catalog>,
     },
-    /// Same items at the same places as last time.
+    /// Visible part of the stash.
+    Stash(Look),
+    /// Same items at the same places as last time, or no stash on screen.
     Unchanged,
     Failed(String),
 }
@@ -138,6 +155,8 @@ pub struct Engine<C, R> {
     catalog: Option<Arc<Catalog>>,
     seen: Vec<Seen>,
     bounds: Option<Rect>,
+    /// First row of the stash at the last look.
+    first_row: Option<i32>,
     full_read: Option<Instant>,
     /// Reference icons are on their way: read again soon.
     pending: bool,
@@ -153,6 +172,7 @@ impl<C: ScreenCapturer, R: TextRecognizer> Engine<C, R> {
             catalog: None,
             seen: Vec::new(),
             bounds: None,
+            first_row: None,
             full_read: None,
             pending: false,
         }
@@ -176,6 +196,9 @@ impl<C: ScreenCapturer, R: TextRecognizer> Engine<C, R> {
             Ok(f) => f,
             Err(e) => return Outcome::Failed(e.to_string()),
         };
+        if job.task == Task::Remember {
+            return self.look(&frame, job).map_or(Outcome::Unchanged, Outcome::Stash);
+        }
         let recent = self.full_read.is_some_and(|t| t.elapsed() < FULL_READ) && self.bounds == Some(job.bounds);
         if recent && !self.pending && !self.seen.is_empty() && self.seen.iter().all(|s| text_signature(&frame, s.name) == s.signature) {
             return Outcome::Unchanged;
@@ -208,6 +231,71 @@ impl<C: ScreenCapturer, R: TextRecognizer> Engine<C, R> {
         Outcome::Items { items, catalog: Arc::clone(&job.catalog) }
     }
 
+    /// Visible rows of the stash; `None` if there is none, or nothing new.
+    fn look(&mut self, frame: &Frame, job: &Job) -> Option<Look> {
+        let Some(grid) = find_stash(frame, job.ui_scale) else {
+            self.first_row = None;
+            return None;
+        };
+        let recent = self.full_read.is_some_and(|t| t.elapsed() < FULL_LOOK) && self.first_row == Some(grid.first_row);
+        if recent
+            && !self.pending
+            && self.seen.iter().all(|s| s.item.cell.contains(job.cursor) || text_signature(frame, s.name) == s.signature)
+        {
+            return None;
+        }
+        self.full_read = Some(Instant::now());
+        self.first_row = Some(grid.first_row);
+        self.pending = false;
+        if self.names.len() + self.settled.len() > CACHE {
+            self.names.clear();
+            self.settled.clear();
+        }
+        let tooltip = self.scanner.tooltip(frame, job.cursor, job.ui_scale);
+        let hidden = |r: Rect| r.contains(job.cursor) || tooltip.is_some_and(|t| t.intersect(&r).is_some());
+        let mut look = Look::default();
+        let mut covered = std::collections::HashSet::new();
+        self.seen.clear();
+        for cell in self.scanner.locate_all(frame, job.ui_scale) {
+            let (Some((row, col)), Some((w, h))) = (grid.place(cell.anchor), cell.cells) else { continue };
+            // An empty cell has borders too.
+            let name = cell.text_rect;
+            if name.is_none() && (w, h) == (1, 1) {
+                continue;
+            }
+            covered.extend((0..h as i32).flat_map(|y| (0..w as i32).map(move |x| (row + y, col + x))));
+            let signature = cell.signature();
+            let found = name.and_then(|_| self.identify(&cell, signature, job)).filter(|(_, twins)| twins.is_empty());
+            if let Some(name) = name {
+                let item = StashItem { cell: cell.anchor, item: found.as_ref().map_or(usize::MAX, |f| f.0), twins: Vec::new() };
+                self.seen.push(Seen { item, name, signature });
+            }
+            // Under the light of the cursor, a name may read as another one.
+            if hidden(cell.anchor) {
+                look.hidden.push(((row, col), (w as u8, h as u8)));
+                continue;
+            }
+            look.items.push((
+                (row, col),
+                Slot {
+                    item: found.and_then(|(i, _)| job.catalog.item(i)).map(|i| i.id.clone()),
+                    cells: (w as u8, h as u8),
+                    count: ts_vision::stash::stack(frame, cell.anchor, job.ui_scale).unwrap_or(1),
+                    found_in_raid: ts_vision::stash::found_in_raid(frame, cell.anchor, job.ui_scale),
+                },
+            ));
+        }
+        for row in grid.first_row..grid.first_row + grid.rows {
+            for col in 0..ts_vision::stash::COLUMNS {
+                let cell = grid.cell(row, col);
+                if !covered.contains(&(row, col)) && !hidden(cell) && ts_vision::stash::is_empty(frame, cell) {
+                    look.empty.push((row, col));
+                }
+            }
+        }
+        Some(look)
+    }
+
     fn items(&self) -> Vec<StashItem> {
         self.seen.iter().map(|s| s.item.clone()).collect()
     }
@@ -217,6 +305,7 @@ impl<C: ScreenCapturer, R: TextRecognizer> Engine<C, R> {
         let ident = match self.names.get(&signature) {
             Some(known) => known.clone(),
             None => {
+                self.scanner.know(&job.catalog);
                 let read = self.scanner.read(cell, &mut ScanTimings::default()).ok();
                 let ident = read.and_then(|r| identify_short(&job.catalog, &r.text, cell.cells, &job.policy));
                 self.names.insert(signature, ident.clone());
@@ -243,6 +332,9 @@ impl<C: ScreenCapturer, R: TextRecognizer> Engine<C, R> {
 /// Settles a doubtful name with the icon; also tells whether reference icons
 /// are still downloading.
 fn settle(cell: &ts_scan::Located, ident: &Identification, job: &Job) -> (Option<Found>, bool) {
+    if ts_scan::only_the_number_tells(&job.catalog, ident) {
+        return (None, false);
+    }
     let candidates = icon_candidates(&job.catalog, ident, cell.cells, &job.icon_policy);
     let sample = cell.cells.and_then(|cells| IconSample::from_frame(&cell.frame, cell.anchor, cells));
     let (scores, pending) = match (job.icons.as_ref(), sample) {

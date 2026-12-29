@@ -251,6 +251,11 @@ impl GameWatcher {
         (self.mode.replace(mode) != Some(mode)).then_some(mode)
     }
 
+    /// Mode of the running game, once it reported one.
+    pub fn mode(&self) -> Option<GameMode> {
+        self.mode
+    }
+
     /// Current raid, as of the last [`poll`](Self::poll). A game that crashed
     /// leaves it as it was: check that the game still runs.
     pub fn raid(&self) -> Option<&Raid> {
