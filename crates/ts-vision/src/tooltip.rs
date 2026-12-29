@@ -72,6 +72,36 @@ pub fn find_tooltip(frame: &Frame, cursor: Point, scale: f32, theme: &UiTheme) -
     best.map(|(_, b)| b)
 }
 
+/// Does a tooltip seem to cover a part of `area`? Quick test on that part alone:
+/// the top or the bottom edge of a tooltip, with its black margin next to it.
+/// `find_tooltip` tells for sure.
+pub fn tooltip_over(frame: &Frame, area: Rect, scale: f32, theme: &UiTheme) -> bool {
+    let Some(area) = frame.to_local(area) else { return false };
+    let min_run = ((8.0 * scale) as i32).max(4);
+    let (width, height) = (area.right - area.left, area.bottom - area.top);
+    let rgb = |x: i32, y: i32| frame.rgb((area.left + x) as u32, (area.top + y) as u32);
+    // Rows of the margin looked at on each side of the edge.
+    const MARGIN: i32 = 3;
+    let black = |x0: i32, x1: i32, y: i32| {
+        (0..height).contains(&y) && (x0..x1).filter(|&x| theme.is_tooltip_fill(rgb(x, y))).count() as i32 * 10 >= (x1 - x0) * 9
+    };
+    (0..height).any(|y| {
+        let mut x = 0;
+        while x < width {
+            let x0 = x;
+            while x < width && theme.is_tooltip_border(rgb(x, y)) {
+                x += 1;
+            }
+            // The corner belongs to the side edge, not to the margin.
+            if x - x0 >= min_run && [-1, 1].iter().any(|side| (1..=MARGIN).all(|d| black(x0 + 1, x - 1, y + side * d))) {
+                return true;
+            }
+            x += 1;
+        }
+        false
+    })
+}
+
 /// Checks that a top border `[x0, x1]` at row `y` does close a black frame;
 /// returns the frame in local coordinates.
 fn check_box(frame: &Frame, theme: &UiTheme, x0: u32, y: u32, x1: u32, min_h: u32, max_h: u32) -> Option<Rect> {

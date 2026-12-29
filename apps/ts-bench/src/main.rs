@@ -99,7 +99,12 @@ enum Cmd {
     Detect { dir: PathBuf },
     /// Replays the application pipeline (scan → identification) on a
     /// capture folder, with the real cursor position.
-    Scan { dir: PathBuf },
+    Scan {
+        dir: PathBuf,
+        /// Item frame first, then the tooltip, like the automatic scan.
+        #[arg(long)]
+        quick: bool,
+    },
     /// Quick read (short name on the icons) on a full-screen capture, at the
     /// given points (`x,y` in image pixels) or, without points, on a grid of
     /// points covering the image.
@@ -215,7 +220,7 @@ fn main() -> Result<()> {
         Cmd::Icon { out } => icon::write(&out),
         Cmd::Log { file, all } => log_review::run(&catalog(&ctx)?, &file, all),
         Cmd::Detect { dir } => detect(&dir),
-        Cmd::Scan { dir } => scan_replay(&ctx, &dir),
+        Cmd::Scan { dir, quick } => scan_replay(&ctx, &dir, quick),
         Cmd::Cells { png, points, scale, dump, icons, prep } => cells(&ctx, &png, &points, scale, dump.as_deref(), icons, &prep),
         Cmd::Amount { png, points, scale } => amount(&png, &points, scale),
         Cmd::Quest { png, points } => quest(&ctx, &png, &points),
@@ -696,7 +701,7 @@ fn ocr_bench(ctx: &Ctx, dir: &std::path::Path, ocr_lang: Option<&str>) -> Result
 }
 
 /// Replays `ts_scan` on captures: each image stands in for the screen.
-fn scan_replay(ctx: &Ctx, dir: &std::path::Path) -> Result<()> {
+fn scan_replay(ctx: &Ctx, dir: &std::path::Path, quick: bool) -> Result<()> {
     use ts_platform::{Point, Rect};
     use ts_scan::{MatchPolicy, ScanContext, ScanKind, ScanTimings, Scanner, ScannerConfig};
 
@@ -720,6 +725,7 @@ fn scan_replay(ctx: &Ctx, dir: &std::path::Path) -> Result<()> {
         std::fs::read_dir(dir)?.filter_map(|e| e.ok().map(|e| e.path())).filter(|p| p.extension().is_some_and(|x| x == "json")).collect();
     metas.sort();
     let (mut found, mut sure, mut total_ms) = (0, 0, Vec::new());
+    let kind = if quick { ScanKind::Quick } else { ScanKind::Hover };
     for m in &metas {
         let meta: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(m)?)?;
         let name = meta["image"].as_str().unwrap_or_default();
@@ -733,10 +739,14 @@ fn scan_replay(ctx: &Ctx, dir: &std::path::Path) -> Result<()> {
         let mut screen = Still(frame);
         let mut t = ScanTimings::default();
         let started = std::time::Instant::now();
-        let line = match scanner.scan(&mut screen, &sctx, ScanKind::Hover, &mut t) {
+        let line = match scanner.scan(&mut screen, &sctx, kind, &mut t) {
             Ok(r) => {
                 found += 1;
-                match ts_scan::identify_lines(&cat, &r.lines, r.clipped, &policy) {
+                let ident = match r.target {
+                    ts_scan::Target::Cell => ts_scan::identify_short(&cat, &r.text, r.cells, &policy),
+                    _ => ts_scan::identify_lines(&cat, &r.lines, r.clipped, &policy),
+                };
+                match ident {
                     Some(id) => {
                         if id.confidence == ts_scan::Confidence::High {
                             sure += 1;

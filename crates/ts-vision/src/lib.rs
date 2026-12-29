@@ -26,7 +26,7 @@ pub use icon::{ICON_CELL_PX, IconSample};
 pub use inspect::{InspectWindow, find_inspect_windows};
 pub use signature::signature;
 pub use theme::{ColorRange, UiTheme};
-pub use tooltip::{TooltipBox, find_tooltip};
+pub use tooltip::{TooltipBox, find_tooltip, tooltip_over};
 
 #[doc(no_inline)]
 pub use ts_capture::Frame;

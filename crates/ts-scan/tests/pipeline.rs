@@ -94,6 +94,27 @@ fn an_item_to_sell_is_found_by_its_tooltip() {
 }
 
 #[test]
+fn a_tooltip_over_the_edge_of_an_item_names_it() {
+    // It hides the top edge of a silencer: the frame found takes in the row
+    // above, and the name read was the one of another item.
+    let frame = fixture("tooltip_over_edge.png");
+    let c = ctx(&frame, Point::new(73, 125));
+    let mut screen = StillScreen(frame);
+    let mut scanner = Scanner::new(FakeOcr { text: "Rotor 43 .366 TKM sound suppressor", seen: vec![] }, ScannerConfig::default());
+    let mut t = ScanTimings::default();
+    let cell = scanner.locate(&mut screen, &c, &[Target::Cell], &mut t).unwrap().unwrap();
+    assert_eq!(cell.cells, Some((2, 2)), "the silencer is 2×1");
+    let found = scanner.locate(&mut screen, &c, &[Target::Cell, Target::Tooltip], &mut t).unwrap().unwrap();
+    assert_eq!((found.target, found.anchor), (Target::Tooltip, Rect::new(84, 59, 456, 112)));
+    assert_eq!(scanner.scan(&mut screen, &c, ScanKind::Quick, &mut t).unwrap().target, Target::Tooltip);
+
+    // Next to it, an item the tooltip does not touch is read by its name.
+    let c = ScanContext { cursor: Point::new(570, 60), ..c };
+    let found = scanner.locate(&mut screen, &c, &[Target::Cell, Target::Tooltip], &mut t).unwrap().unwrap();
+    assert_eq!((found.target, found.cells), (Target::Cell, Some((1, 1))));
+}
+
+#[test]
 fn hover_falls_back_to_the_inspect_title() {
     let frame = fixture("inspect_single.png");
     let c = ctx(&frame, Point::new(500, 80));

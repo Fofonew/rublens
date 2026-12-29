@@ -884,6 +884,11 @@ impl App {
             }
             _ => return,
         };
+        // The card under the cursor came from a sure name: a tooltip that only
+        // hesitates about that same item does not replace it.
+        if auto.shown.is_some_and(|s| only_hesitates(&ident, s.item)) {
+            return;
+        }
         self.show_auto(auto, &ident, &found, signature, &ctx);
         tracing::debug!(
             "auto scan: {:?} → {:.0} % | capture {:.0} ms ×{}, OCR {:.1} ms",
@@ -1817,6 +1822,11 @@ fn auto_read(target: Target, ident: Option<&Identification>, policy: &MatchPolic
     }
 }
 
+/// Is `ident` a doubtful read that has `shown` among its other candidates?
+fn only_hesitates(ident: &Identification, shown: usize) -> bool {
+    ident.confidence == Confidence::Low && ident.alternatives.iter().any(|m| m.item_index == shown)
+}
+
 /// Area the cursor must stay in for the card of the item it points at: the
 /// item's frame, or a square around the cursor when only a tooltip was read.
 /// The automatic card must go as soon as the cursor reaches the next item, so
@@ -2430,6 +2440,16 @@ mod tests {
         assert_eq!(card(2, false).banner.map(|(m, _)| m), Some(ts_overlay::Mark::Rare));
         // PS on sale, LPS not: the verdict depends on the round.
         assert_eq!(card(4, true).banner, None);
+    }
+
+    #[test]
+    fn a_doubtful_tooltip_keeps_the_card_of_its_near_twin() {
+        let twin = ts_core::Match { item_index: 7, field: ts_core::matcher::NameField::Name, score: 0.9 };
+        let doubtful = Identification { item_index: 3, score: 0.92, confidence: Confidence::Low, doubt: None, alternatives: vec![twin] };
+        assert!(only_hesitates(&doubtful, 7));
+        // Another item, or a sure read: the card changes.
+        assert!(!only_hesitates(&doubtful, 5));
+        assert!(!only_hesitates(&Identification { confidence: Confidence::High, ..doubtful }, 7));
     }
 
     #[test]

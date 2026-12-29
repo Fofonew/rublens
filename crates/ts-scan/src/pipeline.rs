@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use ts_capture::{CaptureError, Frame, ScreenCapturer};
 use ts_ocr::{OcrError, OcrLine, Prepare, TextRecognizer, clean_text, prepare};
 use ts_platform::{Point, Rect};
-use ts_vision::{InspectWindow, UiTheme, find_inspect_windows, find_item_cell, find_item_cells, find_tooltip};
+use ts_vision::{InspectWindow, UiTheme, find_inspect_windows, find_item_cell, find_item_cells, find_tooltip, tooltip_over};
 
 /// Interface element that is read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -182,7 +182,8 @@ impl<R: TextRecognizer> Scanner<R> {
                     }
                     continue;
                 };
-                match self.read(&found, timings) {
+                let tooltip = self.tooltip_on(&found, kind.order(), &mut frame, capturer, ctx, timings)?;
+                match self.read(tooltip.as_ref().unwrap_or(&found), timings) {
                     Ok(r) => return Ok(r),
                     Err(e) => error = e,
                 }
@@ -210,6 +211,9 @@ impl<R: TextRecognizer> Scanner<R> {
                 let Some(region) = ctx.region(rel) else { continue };
                 let f = self.frame_for(&mut frame, capturer, region, timings)?;
                 if let Some(found) = self.locate_in(f, ctx, target, timings) {
+                    if let Some(tooltip) = self.tooltip_on(&found, targets, &mut frame, capturer, ctx, timings)? {
+                        return Ok(Some(tooltip));
+                    }
                     if found.text_rect.is_some() {
                         return Ok(Some(found));
                     }
@@ -219,6 +223,36 @@ impl<R: TextRecognizer> Scanner<R> {
             }
         }
         Ok(nameless)
+    }
+
+    /// The tooltip that covers a part of the grid item found, when `targets`
+    /// asks for tooltips too. It may hide an edge of the item: the frame found
+    /// is then a larger one, with the name of a neighbor in its corner. The
+    /// tooltip names the item under the cursor for sure.
+    fn tooltip_on(
+        &self,
+        found: &Located,
+        targets: &[Target],
+        frame: &mut Option<Frame>,
+        capturer: &mut dyn ScreenCapturer,
+        ctx: &ScanContext,
+        timings: &mut ScanTimings,
+    ) -> Result<Option<Located>, ScanError> {
+        if found.target != Target::Cell
+            || !targets.contains(&Target::Tooltip)
+            || !tooltip_over(&found.frame, found.anchor, ctx.ui_scale, &self.cfg.theme)
+        {
+            return Ok(None);
+        }
+        for rel in self.regions(Target::Tooltip) {
+            let Some(region) = ctx.region(rel) else { continue };
+            let f = self.frame_for(frame, capturer, region, timings)?;
+            let tooltip = self.locate_in(f, ctx, Target::Tooltip, timings);
+            if let Some(tooltip) = tooltip.filter(|t| t.anchor.intersect(&found.anchor).is_some()) {
+                return Ok(Some(tooltip));
+            }
+        }
+        Ok(None)
     }
 
     /// Locates every grid item of an already captured image. Each result only
