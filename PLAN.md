@@ -693,7 +693,7 @@ The side borders of an item were looked for on a band of rows centered on the cu
 
 A map opens with the raid. The player's screenshots place them on it, and an invite code shares the positions with their mates. The idea comes from the tarkov.dev remote map (TarkovMonitor) and from Stashlight.
 
-**Where the position comes from.** The game writes the position and the rotation in the name of each screenshot. Only the names are read. The raid comes from the application log: the loaded scene opens the map, the server line gives the exact map and an identifier shared by everyone in the raid, and the character loaded again means the menu. On 69 real logs: 207 raids loaded, 185 started, none left open when the next one began. A game that crashes in a raid leaves its log as it was, so the window of the game is checked too.
+**Where the position comes from.** The game writes the position and the rotation in the name of each screenshot. Only the names are read. The raid comes from the application log: the loaded scene opens the map, the server line gives the exact map and an identifier of the raid (its last character is the one of the player, see 0.20.2), and the character loaded again means the menu. On 69 real logs: 207 raids loaded, 185 started, none left open when the next one began. A game that crashes in a raid leaves its log as it was, so the window of the game is checked too.
 
 **The window.**
 
@@ -787,6 +787,20 @@ Season 2 (2026-12-26) limits other extracts. Without the rules of tarkovtracker.
 **Optional objectives (0.20.1).** 37 objectives with a place are optional, as the apartment of Glory to CPSU on Streets. They looked like the others, and were taken for wrong places. Their marker is smaller, and the card, the list of a number and the Quests panel say so. They are not hidden: many help to find the place of the next objective.
 
 **Numbers and places (0.20.1).** A number was drawn exactly on its first marker, so that a quest seemed to have taken the place of its neighbours, and choosing one of these only lit the number. The number is now in the middle of its markers, and the quest brought out is drawn at its own places, over the numbers, unless its number is already there. Numbers that would touch make one. Checked at the same time: names, texts and places of the season quests are the same in TarkovTracker and tarkov.dev, but for a few (the bunker of Ice Cream Cones is right in TarkovTracker only).
+
+**Mates in the same raid, not drawn (0.20.2).** Seen with two players, from the messages kept by the relay: every position had arrived within a few seconds, with the right map, but the raids were `5TRTH8` and `5TRTHH`, `5TN7L4` and `5TN7LT`, `5TSBB8` and `5TSBBH`. The identifier of the game was thought to be the same for everyone, and never compared between two real players: the test used one log for both. Only its last character differs. It is left out of the comparison, on the receiving side, so that the character of a mate never matters. In 217 raids of real logs, no two had the same first five characters.
+
+**Messages of a day (0.20.2).** Seen the same evening: nothing left one player any more in the middle of the third raid. ntfy.sh takes 250 messages a day per address, and 242 of theirs were still on the relay. Of their 146 positions, 112 were sent while no mate was in the raid. A position is now kept while every mate is surely in another raid, or silent for 3 h. It leaves as soon as one of them can use it. A mate last heard before our raid began still gets the positions: past the limit, they receive but can no longer tell that they changed raid. So does one out of a raid, who may have died and still look. The start and the end of a raid, and the places shown, are always sent. On the messages of that day: 181 instead of 242 (155 with a shorter delay, which would leave out a mate who only looks). The limit is now written in the log.
+
+**Relay of the project (0.20.2).** Fewer messages only put the limit off, so the default relay is now an ntfy server on the homelab of the project, next to the reports service.
+
+| Option | Pros | Cons | Verdict |
+|---|---|---|---|
+| `ntfy.sh` | Nothing to run | 250 messages a day per address | Still possible, in the settings |
+| **ntfy on the homelab** | Same protocol, already tried; 5,000 messages a day; 10 MB of memory | No squad when it is down | ✅ |
+| Relay added to the reports service | One service | A streaming server to write | ❌ |
+
+It only takes the topics that start with `rublens-`. Configuration: `server/relay/`. A squad meets on one relay: with schema 7, the settings that had `ntfy.sh` move to the new one, once. A mate on an older version stays on `ntfy.sh` and is not seen.
 
 **Mouse over a panel (0.15.2).** The background of the panels let the mouse through: the wheel scrolled the list of quests and zoomed the map behind. The panels now take the mouse.
 

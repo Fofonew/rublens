@@ -13,7 +13,7 @@ use ts_core::progress::MAX_TRADER_LEVEL;
 use ts_core::{FeeContext, FleaReference, GameMode, Locale, Manual, NeedMode, Progress, SellRules};
 
 /// Configuration schema version, for future migrations.
-pub const SCHEMA_VERSION: u32 = 6;
+pub const SCHEMA_VERSION: u32 = 7;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -412,8 +412,10 @@ impl Default for AmmoSettings {
     }
 }
 
-/// Default relay of the squads (ntfy).
-pub const DEFAULT_RELAY_URL: &str = "https://ntfy.sh";
+/// Default relay of the squads: the ntfy server of the project.
+pub const DEFAULT_RELAY_URL: &str = "https://rublens-relay.fofow.fr";
+/// The one before schema 7: 250 messages a day per address.
+const OLD_RELAY_URL: &str = "https://ntfy.sh";
 /// Layers shown until the player chooses.
 const DEFAULT_LAYERS: [&str; 4] = ["extract_pmc", "extract_scav", "transit", "quest"];
 
@@ -1098,6 +1100,11 @@ impl Settings {
         // The default font is always written: the old one was not a choice.
         if self.schema_version < 6 && self.overlay.font_family == OLD_FONT {
             self.overlay.font_family = DEFAULT_FONT.into();
+        }
+        // The address of the relay is always written too. A squad meets on one
+        // relay: everyone moves, unless they had chosen their own.
+        if self.schema_version < 7 && self.map.squad.relay_url.trim().trim_end_matches('/') == OLD_RELAY_URL {
+            self.map.squad.relay_url = DEFAULT_RELAY_URL.into();
         }
         // The views of the stash came with schema 6: their keys do not take
         // over a shortcut the player chose before.
@@ -1859,6 +1866,19 @@ mod tests {
         assert_eq!(font(5, "Verdana"), "Verdana");
         // Chosen since.
         assert_eq!(font(6, "Segoe UI"), "Segoe UI");
+    }
+
+    #[test]
+    fn everyone_moves_to_the_new_relay_once() {
+        let relay = |schema: u32, url: &str| {
+            let mut s: Settings = toml::from_str(&format!("schema_version = {schema}\n[map.squad]\nrelay_url = \"{url}\"")).unwrap();
+            assert!(s.validate().is_empty());
+            s.map.squad.relay_url
+        };
+        assert_eq!(relay(6, "https://ntfy.sh"), DEFAULT_RELAY_URL);
+        assert_eq!(relay(6, "https://ntfy.sh/"), DEFAULT_RELAY_URL);
+        assert_eq!(relay(6, "https://ntfy.example.org"), "https://ntfy.example.org", "their own");
+        assert_eq!(relay(7, "https://ntfy.sh"), "https://ntfy.sh", "chosen since");
     }
 
     #[test]

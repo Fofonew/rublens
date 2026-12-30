@@ -1,7 +1,7 @@
 //! Squad: players who share an invite code see each other on the map.
 //!
-//! There is no Rublens server. The messages go through a public relay (ntfy,
-//! open source, replaceable in the settings), which only sees a random-looking
+//! The messages go through a relay (ntfy, open source, replaceable in the
+//! settings), which only sees a random-looking
 //! topic and encrypted bytes: both the topic and the key come from the invite
 //! code, which is never sent.
 //!

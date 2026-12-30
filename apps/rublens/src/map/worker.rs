@@ -5,7 +5,7 @@ use crossbeam_channel::{Receiver, Sender, bounded, never, select, tick, unbounde
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use ts_group::{InviteCode, Link, Mark, Message, Place, RelayConfig};
+use ts_group::{InviteCode, Link, Mark, Message, Place, RelayConfig, Roster};
 use ts_platform::game_logs::{GameWatcher, LogsFolder, Raid};
 use ts_platform::screenshots::{self, FolderWatch, Shot};
 
@@ -72,10 +72,13 @@ impl Worker {
             game_open,
             game: GameWatcher::new(),
             raid: None,
+            raid_from: 0,
             last_shot: Some(SystemTime::now()),
             position: None,
             mark: None,
             squad: None,
+            mates: Roster::default(),
+            held: false,
             updates: update_tx,
             wake: Arc::new(wake),
         };
@@ -106,7 +109,7 @@ impl Worker {
                     },
                     recv(shots) -> _ => state.read_shot(),
                     recv(squad) -> ev => match ev {
-                        Ok(ev) => state.say(Update::Squad(ev)),
+                        Ok(ev) => state.hear(ev),
                         Err(_) => state.squad = None,
                     },
                     recv(ticker) -> _ => state.follow_game(),
@@ -165,12 +168,17 @@ struct State {
     game_open: fn() -> bool,
     game: GameWatcher,
     raid: Option<Raid>,
+    /// Date (Unix, s) it was first seen here.
+    raid_from: i64,
     /// Date of the last screenshot read: only newer ones count.
     last_shot: Option<SystemTime>,
     /// Last position, and the date of its screenshot.
     position: Option<(([f32; 3], f32), SystemTime)>,
     mark: Option<Mark>,
     squad: Option<(Squad, Link)>,
+    mates: Roster,
+    /// The last position was not sent: nobody could use it.
+    held: bool,
     updates: Sender<Update>,
     wake: Arc<dyn Fn() + Send + Sync>,
 }
@@ -199,7 +207,8 @@ impl State {
             self.say(Update::MarkGone);
         }
         if !same {
-            self.position = None;
+            (self.position, self.held) = (None, false);
+            self.raid_from = ts_core::time::now_unix();
             if let Some(raid) = &self.raid {
                 let shots = self.screenshots.as_deref().map(|d| screenshots::taken_since(d, &raid.since)).unwrap_or_default();
                 self.say(Update::Path(shots.into_iter().map(|(at, shot)| (shot, at)).collect()));
@@ -222,11 +231,32 @@ impl State {
         }
         self.position = Some(((shot.position, shot.heading), created));
         self.say(Update::Shot(shot, created));
-        self.announce();
+        self.held = true;
+        self.send_held();
+    }
+
+    /// Sends the position kept, once a mate can use it. In a raid without them,
+    /// the positions would use up the messages of the day.
+    fn send_held(&mut self) {
+        let raid = self.raid.as_ref().and_then(|r| r.id.as_deref());
+        if self.held && self.mates.is_watched(raid, self.raid_from, ts_core::time::now_unix()) {
+            self.announce();
+        }
+    }
+
+    fn hear(&mut self, event: ts_group::Event) {
+        self.mates.forget(ts_core::time::now_unix());
+        if let ts_group::Event::Message(message, at) = &event
+            && self.mates.apply((**message).clone(), *at)
+        {
+            self.send_held();
+        }
+        self.say(Update::Squad(event));
     }
 
     /// Tells the squad where we are.
-    fn announce(&self) {
+    fn announce(&mut self) {
+        self.held = false;
         let Some((squad, link)) = &self.squad else { return };
         link.send(Message::new(&squad.member, &squad.name, now_ms(), self.place()).with_mark(self.mark()));
     }
@@ -249,6 +279,7 @@ impl State {
 
     fn join(&mut self, squad: Squad) {
         self.leave();
+        self.mates = Roster::new(&squad.member);
         let config = RelayConfig { server: squad.relay_url.clone(), user_agent: ts_data::default_user_agent(), code: squad.code.clone() };
         let wake = self.wake.clone();
         match Link::start(config, move || wake()) {
@@ -364,6 +395,90 @@ mod tests {
             std::fs::remove_dir_all(&dir).unwrap();
             while changes.recv_timeout(Duration::from_millis(200)).is_ok() {}
         }
+    }
+
+    #[test]
+    fn a_position_waits_for_a_mate_who_can_use_it() {
+        let root = std::env::temp_dir().join(format!("rublens-held-{}", std::process::id()));
+        let (logs, shots) = (root.join("Logs/log_1"), root.join("Screenshots"));
+        std::fs::create_dir_all(&logs).unwrap();
+        std::fs::create_dir_all(&shots).unwrap();
+        let enter = |id: &str, minute: &str| {
+            use std::io::Write;
+            let lines = format!(
+                "2026-12-29 {minute}:11.000|1.4.0.1.49629|Info|application|scene preset path:maps/woods_preset.bundle rcid:x\n\
+                 2026-12-29 {minute}:12.000|1.4.0.1.49629|Debug|application|TRACE-NetworkGameCreate profileStatus: \
+                 'Profileid: x, Location: Woods, Sid: x, shortId: {id}'\n"
+            );
+            let log = std::fs::OpenOptions::new().create(true).append(true).open(logs.join("1 application_000.log"));
+            log.unwrap().write_all(lines.as_bytes()).unwrap();
+        };
+        let (link, sent) = Link::detached();
+        let squad = Squad { code: InviteCode::random().unwrap(), name: "Me".into(), member: "me".into(), relay_url: String::new() };
+        let mut state = State {
+            game_dir: root.display().to_string(),
+            logs: LogsFolder::default(),
+            screenshots: Some(shots.clone()),
+            game_open: || true,
+            game: GameWatcher::new(),
+            raid: None,
+            raid_from: 0,
+            last_shot: None,
+            position: None,
+            mark: None,
+            squad: Some((squad, link)),
+            mates: Roster::new("me"),
+            held: false,
+            updates: unbounded().0,
+            wake: Arc::new(|| {}),
+        };
+        // Raid and `x` of each message sent.
+        let left = || {
+            let of = |m: Message| m.place.map(|p| (p.raid.unwrap_or_default(), p.at.map(|(at, _)| at[0])));
+            sent.try_iter().map(of).collect::<Vec<_>>()
+        };
+        let said = |id: &str, x: Option<f32>| Some((id.to_owned(), x));
+        let mut count = 0;
+        let mut hear = |state: &mut State, raid: &str, ago: i64| {
+            count += 1;
+            let place = Place { map: "woods".into(), raid: Some(raid.into()), at: None, taken: None };
+            let message = Message::new("mate", "Mate", count, Some(place));
+            state.hear(ts_group::Event::Message(Box::new(message), ts_core::time::now_unix() - ago));
+        };
+        let shoot = |state: &mut State, minute: &str, x: u32| {
+            let name = format!("2026-12-29[{minute}]_{x}.50, 1.20, -60.00_0.00000, 0.70711, 0.00000, 0.70711_1.0 (0).png");
+            std::fs::write(shots.join(name), b"").unwrap();
+            state.last_shot = None;
+            state.read_shot();
+            // Only the newest one is read: the next must be the only one.
+            std::fs::remove_dir_all(&shots).unwrap();
+            std::fs::create_dir_all(&shots).unwrap();
+        };
+
+        enter("5TRTH8", "10:07");
+        state.follow_game();
+        assert_eq!(left(), [said("5TRTH8", None)], "the start of a raid is always sent");
+        shoot(&mut state, "10-20", 1);
+        assert!(left().is_empty(), "alone");
+        hear(&mut state, "5TN7LT", 0);
+        assert!(left().is_empty(), "a mate in another raid");
+        hear(&mut state, "5TRTHH", 0);
+        assert_eq!(left(), [said("5TRTH8", Some(1.5))], "a mate comes in the raid: they get the last position");
+        hear(&mut state, "5TRTHH", 0);
+        assert!(left().is_empty(), "sent once");
+        shoot(&mut state, "10-21", 2);
+        assert_eq!(left(), [said("5TRTH8", Some(2.5))], "at once from now on");
+
+        // The next raid. The mate cannot send any more: last heard in the
+        // raid before.
+        state.mates = Roster::new("me");
+        hear(&mut state, "5TRTHH", 60);
+        enter("5TN7L4", "10:40");
+        state.follow_game();
+        assert_eq!(left(), [said("5TN7L4", None)]);
+        shoot(&mut state, "10-45", 3);
+        assert_eq!(left(), [said("5TN7L4", Some(3.5))], "they still get the positions");
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

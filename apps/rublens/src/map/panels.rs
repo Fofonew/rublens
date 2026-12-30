@@ -271,6 +271,21 @@ impl MapApp {
         })
     }
 
+    /// Where a mate is, in words. `drawn`: they are on the map shown.
+    pub(super) fn where_is(&self, m: &ts_group::Member, drawn: bool) -> String {
+        let now = ts_core::time::now_unix();
+        let Some(place) = m.place_at(now) else { return self.t("not_in_raid").to_owned() };
+        let raid = self.raid.as_ref().and_then(|r| r.id.as_deref());
+        let more = if !drawn && m.is_elsewhere(raid) {
+            self.t("other_raid").to_owned()
+        } else if place.at.is_some() {
+            self.age(now - m.seen)
+        } else {
+            self.t("no_screenshot").to_owned()
+        };
+        format!("{} · {more}", self.map_name(&place.map))
+    }
+
     pub(super) fn squad_panel(&mut self, ui: &mut egui::Ui, body: Rect) {
         let mut join = None;
         let mut leave = false;
@@ -340,12 +355,7 @@ impl MapApp {
             }
             for m in self.roster.members() {
                 let here = self.map.as_ref().and_then(|map| self.position_here(m, map));
-                let place = match m.place_at(ts_core::time::now_unix()) {
-                    None => self.t("not_in_raid").to_owned(),
-                    Some(p) if here.is_some() => format!("{} · {}", self.map_name(&p.map), self.age(ts_core::time::now_unix() - m.seen)),
-                    Some(p) if p.at.is_some() => format!("{} · {}", self.map_name(&p.map), self.t("other_raid")),
-                    Some(p) => format!("{} · {}", self.map_name(&p.map), self.t("no_screenshot")),
-                };
+                let place = self.where_is(m, here.is_some());
                 let text = RichText::new(&m.name).color(MATES[m.slot % MATES.len()]).strong();
                 let row = ui.add_enabled(here.is_some(), egui::Button::new(text).frame(false));
                 if row.on_hover_text(self.t("show_mate")).clicked() {

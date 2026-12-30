@@ -1,0 +1,25 @@
+# Relay of the Rublens squads. The messages are encrypted by the players.
+base-url: "https://rublens-relay.fofow.fr"
+listen-http: ":2586"
+behind-proxy: true
+
+# What a mate who joins late gets.
+cache-file: "/var/cache/ntfy/cache.db"
+cache-duration: "12h"
+
+# No accounts, and nothing but the topics of Rublens:
+#   ntfy access everyone "rublens-*" read-write
+auth-file: "/var/lib/ntfy/user.db"
+auth-default-access: "deny-all"
+web-root: "disable"
+enable-signup: false
+enable-login: false
+upstream-base-url: ""
+
+global-topic-limit: 2000
+visitor-subscription-limit: 30
+visitor-request-limit-burst: 60
+visitor-request-limit-replenish: "2s"
+visitor-message-daily-limit: 5000
+
+log-level: warn

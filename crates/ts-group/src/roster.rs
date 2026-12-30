@@ -41,6 +41,21 @@ impl Member {
         place.at.filter(|_| same_raid(raid, place.raid.as_deref()))
     }
 
+    /// Are they in another raid than `raid`? `false` when one is not known.
+    pub fn is_elsewhere(&self, raid: Option<&str>) -> bool {
+        self.place.as_ref().is_some_and(|p| !same_raid(raid, p.raid.as_deref()))
+    }
+
+    /// Can they make use of a position in `raid`, that began at `since`? Only
+    /// someone surely in another raid cannot. What was heard before this raid
+    /// says nothing: past the limit of the relay, a mate receives but can no
+    /// longer tell that they changed raid. Out of a raid, they may look too.
+    fn may_look_at(&self, raid: Option<&str>, since: i64, now: i64) -> bool {
+        let silence = now - self.heard;
+        let surely_elsewhere = self.is_elsewhere(raid) && self.heard >= since && silence < RAID_SECS;
+        silence < FORGET_SECS && !surely_elsewhere
+    }
+
     /// Place they show to someone in `raid`, and its date. One set before the
     /// raid counts too.
     pub fn mark_in(&self, raid: Option<&str>) -> Option<(&Mark, i64)> {
@@ -49,9 +64,12 @@ impl Member {
     }
 }
 
-/// `false` when both raids are known and differ.
+/// `false` when both raids are known and differ. The game gives each player
+/// their own identifier, where only the last character is not the one of the
+/// raid: `5TRTH8` and `5TRTHH` are together.
 fn same_raid(a: Option<&str>, b: Option<&str>) -> bool {
-    a.zip(b).is_none_or(|(a, b)| a == b)
+    let raid = |id: &str| id.char_indices().next_back().map(|(last, _)| id[..last].to_owned());
+    a.zip(b).is_none_or(|(a, b)| raid(a) == raid(b))
 }
 
 #[derive(Debug, Default)]
@@ -69,6 +87,12 @@ impl Roster {
 
     pub fn members(&self) -> &[Member] {
         &self.members
+    }
+
+    /// Is there anyone to send a position in `raid` to? The raid began at
+    /// `since` (Unix, s). The relay limits the messages of a day.
+    pub fn is_watched(&self, raid: Option<&str>, since: i64, now: i64) -> bool {
+        self.members.iter().any(|m| m.may_look_at(raid, since, now))
     }
 
     /// Takes a message received at `at` (Unix, s); `true` if something changed.
@@ -119,6 +143,11 @@ impl Roster {
 mod tests {
     use super::*;
 
+    /// Seen for real: two players in the same raid, then in the next one.
+    const MINE: &str = "5TRTH8";
+    const THEIRS: &str = "5TRTHH";
+    const OTHER: &str = "5TN7L4";
+
     fn msg(member: &str, sent: i64, place: Option<(&str, &str, f32)>) -> Message {
         let place =
             place.map(|(map, raid, x)| Place { map: map.into(), raid: Some(raid.into()), at: Some(([x, 0.0, 0.0], 0.0)), taken: None });
@@ -128,14 +157,14 @@ mod tests {
     #[test]
     fn the_last_position_of_each_mate_is_kept() {
         let mut r = Roster::new("me");
-        assert!(!r.apply(msg("me", 1, Some(("customs", "R1", 1.0))), 100), "our own message");
-        assert!(r.apply(msg("a", 1, Some(("customs", "R1", 1.0))), 100));
-        assert!(r.apply(msg("b", 1, Some(("customs", "R1", 5.0))), 101));
-        assert!(r.apply(msg("a", 3, Some(("customs", "R1", 3.0))), 110));
-        assert!(!r.apply(msg("a", 2, Some(("customs", "R1", 2.0))), 111), "older message, delivered late");
-        assert!(!r.apply(msg("a", 3, Some(("customs", "R1", 9.0))), 112), "replayed message");
+        assert!(!r.apply(msg("me", 1, Some(("customs", THEIRS, 1.0))), 100), "our own message");
+        assert!(r.apply(msg("a", 1, Some(("customs", THEIRS, 1.0))), 100));
+        assert!(r.apply(msg("b", 1, Some(("customs", THEIRS, 5.0))), 101));
+        assert!(r.apply(msg("a", 3, Some(("customs", THEIRS, 3.0))), 110));
+        assert!(!r.apply(msg("a", 2, Some(("customs", THEIRS, 2.0))), 111), "older message, delivered late");
+        assert!(!r.apply(msg("a", 3, Some(("customs", THEIRS, 9.0))), 112), "replayed message");
         let a = &r.members()[0];
-        assert_eq!(a.position_on("customs", Some("R1"), 120).unwrap().0[0], 3.0);
+        assert_eq!(a.position_on("customs", Some(MINE), 120).unwrap().0[0], 3.0);
         assert_eq!((a.seen, a.slot, r.members()[1].slot), (110, 0, 1));
     }
 
@@ -143,7 +172,7 @@ mod tests {
     fn an_old_position_sent_again_stays_old() {
         let mut r = Roster::new("me");
         // Clock of the sender 1 h late: only the difference counts.
-        let mut m = msg("a", 10_000_000, Some(("customs", "R1", 1.0)));
+        let mut m = msg("a", 10_000_000, Some(("customs", THEIRS, 1.0)));
         m.place.as_mut().unwrap().taken = Some(10_000_000 - 1_200_000);
         r.apply(m.clone(), 13_600);
         assert_eq!((r.members()[0].seen, r.members()[0].heard), (12_400, 13_600));
@@ -157,36 +186,68 @@ mod tests {
         let mut r = Roster::new("me");
         let mark = |raid: Option<&str>| Some(Mark { map: "customs".into(), raid: raid.map(Into::into), at: [1.0, 2.0], set: 10_000 });
         r.apply(msg("a", 70_000, None).with_mark(mark(None)), 500);
-        assert_eq!(r.members()[0].mark_in(Some("R1")).unwrap().1, 440, "set a minute before");
-        r.apply(msg("a", 80_000, None).with_mark(mark(Some("R1"))), 510);
-        assert!(r.members()[0].mark_in(Some("R1")).is_some());
-        assert!(r.members()[0].mark_in(Some("R2")).is_none(), "another raid");
+        assert_eq!(r.members()[0].mark_in(Some(MINE)).unwrap().1, 440, "set a minute before");
+        r.apply(msg("a", 80_000, None).with_mark(mark(Some(THEIRS))), 510);
+        assert!(r.members()[0].mark_in(Some(MINE)).is_some());
+        assert!(r.members()[0].mark_in(Some(OTHER)).is_none(), "another raid");
         r.apply(msg("a", 90_000, None), 520);
         assert!(r.members()[0].mark_in(None).is_none(), "taken back");
     }
 
     #[test]
+    fn each_player_has_their_own_identifier_of_the_raid() {
+        for (a, b) in [(MINE, THEIRS), (OTHER, "5TN7LT"), ("5TSBB8", "5TSBBH"), (MINE, MINE)] {
+            assert!(same_raid(Some(a), Some(b)), "{a} and {b}");
+        }
+        for (a, b) in [(MINE, OTHER), (THEIRS, "5TN7LT"), ("5TRTH8", "5TRTJ8"), (MINE, "5TRTH"), (MINE, "")] {
+            assert!(!same_raid(Some(a), Some(b)), "{a} and {b}");
+        }
+        assert!(same_raid(None, Some(MINE)) && same_raid(Some("é"), Some("è")), "unknown, or not cut inside a character");
+    }
+
+    #[test]
+    fn a_position_is_for_the_mates_who_can_use_it() {
+        let mut r = Roster::new("me");
+        // Our raid began at 100.
+        let watched = |r: &Roster, now: i64| r.is_watched(Some(MINE), 100, now);
+        assert!(!watched(&r, 100), "alone");
+        r.apply(msg("me", 1, Some(("customs", MINE, 1.0))), 100);
+        assert!(!watched(&r, 100), "our own message");
+        r.apply(msg("a", 1, Some(("customs", OTHER, 1.0))), 90);
+        assert!(watched(&r, 110), "in the raid before, they may not be able to tell that they are here");
+        r.apply(msg("a", 2, Some(("customs", OTHER, 1.0))), 120);
+        assert!(!watched(&r, 130), "in another raid at the same time");
+        assert!(r.is_watched(None, 100, 130), "raid not known yet");
+        assert!(watched(&r, 120 + RAID_SECS), "that raid is over");
+        r.apply(msg("a", 3, Some(("customs", THEIRS, 1.0))), 200);
+        assert!(watched(&r, 200), "together");
+        r.apply(msg("a", 4, None), 300);
+        assert!(watched(&r, 300 + 2 * RAID_SECS), "out of a raid, they may look");
+        assert!(!watched(&r, 300 + FORGET_SECS), "gone");
+    }
+
+    #[test]
     fn a_mate_elsewhere_is_not_drawn() {
         let mut r = Roster::new("me");
-        r.apply(msg("a", 1, Some(("customs", "R1", 1.0))), 100);
+        r.apply(msg("a", 1, Some(("customs", THEIRS, 1.0))), 100);
         let a = &r.members()[0];
-        assert!(a.position_on("woods", Some("R1"), 120).is_none());
-        assert!(a.position_on("customs", Some("R2"), 120).is_none(), "another raid of the same map");
+        assert!(a.position_on("woods", Some(MINE), 120).is_none());
+        assert!(a.position_on("customs", Some(OTHER), 120).is_none(), "another raid of the same map");
         assert!(a.position_on("customs", None, 120).is_some(), "raid not known yet");
         r.apply(msg("a", 2, None), 101);
-        assert!(r.members()[0].position_on("customs", Some("R1"), 120).is_none(), "back in the menu");
+        assert!(r.members()[0].position_on("customs", Some(MINE), 120).is_none(), "back in the menu");
     }
 
     #[test]
     fn a_raid_nobody_ended_is_over() {
         let mut r = Roster::new("me");
-        r.apply(msg("a", 1, Some(("customs", "R1", 1.0))), 100);
+        r.apply(msg("a", 1, Some(("customs", THEIRS, 1.0))), 100);
         let a = &r.members()[0];
         assert!(a.place_at(100 + 50 * 60).is_some(), "a whole raid without a screenshot");
         assert!(a.place_at(100 + RAID_SECS).is_none(), "their program was stopped");
-        assert!(a.position_on("customs", Some("R1"), 100 + RAID_SECS).is_none());
+        assert!(a.position_on("customs", Some(MINE), 100 + RAID_SECS).is_none());
         // Seen for real: a raid of three weeks ago, read in an unused install.
-        let mut old = msg("a", 1_700_000_000, Some(("customs", "R1", 1.0)));
+        let mut old = msg("a", 1_700_000_000, Some(("customs", THEIRS, 1.0)));
         old.place.as_mut().unwrap().taken = Some(0);
         r.apply(old, 200);
         assert!(r.members()[0].place_at(200).is_none());

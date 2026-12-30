@@ -160,7 +160,7 @@ A map opens when a raid loads, and closes when you are back in the menu. If you 
 
 **Squad.** Create a squad on the map and send the invite code to your mates. From then on, each screenshot shows your position on their maps, and theirs on yours, with its age. A mate in another raid is listed, not drawn. A right click on the map shows a place to the squad, with your color; a right click on it takes it back. Each player shows one place at a time. It stays at the edge of the map when it is out of sight, and goes at the end of the raid. You stay in the squad from one raid to the next, until you leave it. While the map is closed, nothing is sent.
 
-Positions are encrypted on your computer with the invite code, then go through [ntfy.sh](https://ntfy.sh), a public relay. The relay sees neither the code, the names nor the positions. It sees your IP address, like any site, and accepts 250 messages a day per address. Your squad can use its own ntfy server: the address is in the settings.
+Positions are encrypted on your computer with the invite code, then go through the relay of the project, an [ntfy](https://ntfy.sh) server. The relay sees neither the code, the names nor the positions. It keeps the encrypted messages for 12 hours. It sees your IP address, like any site, and accepts 5,000 messages a day per address. Your squad can use another ntfy server: the address is in the settings, and everyone in the squad needs the same one.
 
 The map images come from [tarkov.dev](https://tarkov.dev) and are downloaded the first time.
 

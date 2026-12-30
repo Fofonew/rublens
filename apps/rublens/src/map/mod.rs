@@ -1477,6 +1477,36 @@ mod tests {
     }
 
     #[test]
+    fn a_mate_of_the_same_raid_is_on_the_map() {
+        let mut app = app();
+        app.take_map(loaded("woods"));
+        let raid = |id: &str| Some(ts_platform::game_logs::Raid { map: "Woods".into(), id: Some(id.into()), ..Default::default() });
+        let now = ts_core::time::now_unix();
+        let place = ts_group::Place {
+            map: "woods".into(),
+            raid: Some("5TRTHH".into()),
+            at: Some(([-347.13, 17.22, -396.03], 2.5)),
+            taken: Some(now * 1000),
+        };
+        app.roster.apply(ts_group::Message::new("mate", "Mate", now * 1000, Some(place)), now);
+        let drawn = |app: &MapApp| app.position_here(&app.roster.members()[0], app.map.as_ref().unwrap()).is_some();
+        app.raid = raid("5TRTH8");
+        assert!(app.on_raid_map() && drawn(&app), "the game gives each player their own identifier");
+        app.raid = raid("5TN7L4");
+        assert!(!drawn(&app), "the next raid, on the same map");
+
+        let said = |app: &MapApp| app.where_is(&app.roster.members()[0], drawn(app));
+        assert!(said(&app).ends_with(app.t("other_raid")), "{}", said(&app));
+        app.raid = raid("5TRTH8");
+        app.take_map(loaded("customs"));
+        assert!(!drawn(&app) && !said(&app).ends_with(app.t("other_raid")), "same raid, another map on the screen");
+        // They changed raid, and keep their positions until someone is there.
+        let place = ts_group::Place { map: "woods".into(), raid: Some("5TN7LT".into()), at: None, taken: None };
+        app.roster.apply(ts_group::Message::new("mate", "Mate", now * 1000 + 1, Some(place)), now);
+        assert!(said(&app).ends_with(app.t("other_raid")), "{}", said(&app));
+    }
+
+    #[test]
     fn a_quest_counted_in_a_number_keeps_its_place() {
         let mut app = with_icons(&[(Layer::Quest, Some("a"), 0.0), (Layer::Quest, Some("b"), meters(20.0))]);
         let (a, b) = (place_of(&app, 0), place_of(&app, 1));

@@ -1,9 +1,9 @@
-//! Relay: an ntfy server (`https://ntfy.sh`, or the player's own).
+//! Relay: an ntfy server (the one of the project, or the player's own).
 //!
 //! Two threads: one keeps a connection open and receives, the other sends. A
 //! message is only sent when something happens (a screenshot, the start or the
-//! end of a raid), never at regular intervals: the public server allows 250
-//! messages a day.
+//! end of a raid), never at regular intervals: the relays limit the messages
+//! of a day.
 
 use crate::message::Message;
 use crate::roster::FORGET_SECS;
@@ -45,7 +45,7 @@ pub enum Event {
 
 #[derive(Clone)]
 pub struct RelayConfig {
-    /// `https://ntfy.sh`.
+    /// `https://ntfy.example.org`.
     pub server: String,
     pub user_agent: String,
     pub code: InviteCode,
@@ -93,6 +93,14 @@ impl Link {
             relay.send_all(&to_send, &*emit);
         })?;
         Ok(Link { outbox: Some(outbox), events, stop, sent })
+    }
+
+    /// A link to nowhere, for the tests: what is sent comes out here.
+    #[doc(hidden)]
+    pub fn detached() -> (Link, Receiver<Message>) {
+        let (outbox, sent_messages) = unbounded();
+        let link = Link { outbox: Some(outbox), events: crossbeam_channel::never(), stop: Arc::default(), sent: bounded(0).1 };
+        (link, sent_messages)
     }
 
     pub fn events(&self) -> &Receiver<Event> {
@@ -248,6 +256,9 @@ impl Relay {
                     continue;
                 }
                 Err(SendError::Limited) => {
+                    if !limited {
+                        tracing::warn!("squad: limit of the relay reached, positions are not sent for now");
+                    }
                     limited = true;
                     emit(Event::Status(Status::Limited));
                     MAX_BACKOFF
@@ -304,7 +315,7 @@ mod tests {
     #[ignore = "network"]
     fn real_relay() {
         let code = InviteCode::random().unwrap();
-        let config = RelayConfig { server: "https://ntfy.sh".into(), user_agent: "Rublens-test".into(), code };
+        let config = RelayConfig { server: "https://rublens-relay.fofow.fr".into(), user_agent: "Rublens-test".into(), code };
         let place = |x| Some(Place { map: "customs".into(), raid: None, at: Some(([x, 0.0, 0.0], 0.0)), taken: None });
         let wait = |link: &Link, member: &str, x: f32| {
             let end = Instant::now() + Duration::from_secs(20);

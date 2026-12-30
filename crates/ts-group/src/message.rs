@@ -13,8 +13,8 @@ const MAX_COORDINATE: f32 = 20_000.0;
 pub struct Place {
     /// Map, as tarkov.dev names it.
     pub map: String,
-    /// Short identifier of the raid; two members in the same raid have the
-    /// same one.
+    /// Short identifier of the raid, as the game gives it to this member. The
+    /// one of a mate in the same raid ends with another character.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub raid: Option<String>,
     /// Position and heading of the last screenshot; `None` before the first.

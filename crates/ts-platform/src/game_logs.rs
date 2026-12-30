@@ -169,8 +169,9 @@ pub struct Raid {
     /// Map, as the game names it (`bigmap`, or `customs_preset` until the
     /// server is known).
     pub map: String,
-    /// Short identifier of the raid, the same for everyone in it. Unknown
-    /// until the server is found, and in offline raids.
+    /// Short identifier of the raid. Its last character is the one of the
+    /// player, the rest is the same for everyone in the raid. Unknown until
+    /// the server is found, and in offline raids.
     pub id: Option<String>,
     /// Local time the loading began (`2026-12-29 10:07`).
     pub since: String,

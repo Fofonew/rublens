@@ -20,7 +20,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.20.1"
+version = "0.20.2"
 repository = "https://github.com/Fofonew/rublens"
 edition = "2024"
 license = "MIT"
