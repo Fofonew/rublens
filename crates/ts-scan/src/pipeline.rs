@@ -335,8 +335,12 @@ impl<R: TextRecognizer> Scanner<R> {
 
     /// Lines of a region, in pixels from its corner of the prepared
     /// image (`opts` without padding).
-    pub(crate) fn recognize_area(&mut self, frame: &Frame, rect: Rect, opts: Prepare) -> Result<Vec<OcrLine>, ScanError> {
-        let image = prepare(frame, rect, opts).ok_or(ScanError::OutOfBounds)?;
+    /// `stretch`: see [`ts_ocr::stretch_levels`], for dark text on a light background.
+    pub(crate) fn recognize_area(&mut self, frame: &Frame, rect: Rect, opts: Prepare, stretch: bool) -> Result<Vec<OcrLine>, ScanError> {
+        let mut image = prepare(frame, rect, opts).ok_or(ScanError::OutOfBounds)?;
+        if stretch {
+            ts_ocr::stretch_levels(&mut image);
+        }
         Ok(self.ocr.recognize(&image)?.lines)
     }
 

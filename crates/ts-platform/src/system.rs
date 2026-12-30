@@ -290,6 +290,20 @@ impl QuietWindow {
         windows::Win32::Foundation::HWND(self.0 as *mut core::ffi::c_void)
     }
 
+    /// Lets a click give the keyboard to the window, like any other. The focus
+    /// stays where it is until then.
+    pub fn allow_focus(self) {
+        #[cfg(windows)]
+        unsafe {
+            use windows::Win32::UI::WindowsAndMessaging::{GWL_EXSTYLE, GetWindowLongPtrW, SetWindowLongPtrW, WS_EX_NOACTIVATE};
+            let flag = WS_EX_NOACTIVATE.0 as isize;
+            let style = GetWindowLongPtrW(self.hwnd(), GWL_EXSTYLE);
+            if style & flag != 0 {
+                SetWindowLongPtrW(self.hwnd(), GWL_EXSTYLE, style & !flag);
+            }
+        }
+    }
+
     /// Gives the keyboard to the window, or back to `before`, the window that
     /// had it. Cheap when nothing changes: the window library resets the
     /// styles, so this is called again and again.
@@ -340,6 +354,15 @@ impl QuietWindow {
         unsafe {
             use windows::Win32::UI::WindowsAndMessaging::{IsIconic, IsWindowVisible};
             IsWindowVisible(self.hwnd()).as_bool() && !IsIconic(self.hwnd()).as_bool()
+        }
+        #[cfg(not(windows))]
+        false
+    }
+
+    pub fn is_maximized(self) -> bool {
+        #[cfg(windows)]
+        unsafe {
+            windows::Win32::UI::WindowsAndMessaging::IsZoomed(self.hwnd()).as_bool()
         }
         #[cfg(not(windows))]
         false

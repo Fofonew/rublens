@@ -56,11 +56,15 @@ impl MapApp {
         })
     }
 
-    /// Bar that moves the window; `true` when its cross is clicked.
+    /// Bar that moves the window; `true` when its cross is clicked. A standard
+    /// window has the bar of Windows for that: only the pin is left here.
     pub(super) fn header(&mut self, ui: &mut egui::Ui, rect: Rect) -> bool {
         ui.painter().rect_filled(rect, 0.0, BAR);
-        let drag = ui.interact(rect, ui.scope_id().with("move"), Sense::click_and_drag());
-        self.grab(&drag, (false, false, false));
+        let standard = self.standard_now;
+        if !standard {
+            let drag = ui.interact(rect, ui.scope_id().with("move"), Sense::click_and_drag());
+            self.grab(&drag, (false, false, false));
+        }
 
         // From the right: close, minimize, always on top.
         let button = |ui: &mut egui::Ui, place: f32, name: &str, hint: &str| {
@@ -73,17 +77,21 @@ impl MapApp {
                 ui.painter().line_segment(line.map(|(x, y)| r.rect.center() + Vec2::new(x, y)), Stroke::new(1.5, color));
             }
         };
-        let close = button(ui, 0.0, "close", self.t("close_hint"));
-        lines(ui, &close, MUTED, &[[(-4.5, -4.5), (4.5, 4.5)], [(4.5, -4.5), (-4.5, 4.5)]]);
-        let minimize = button(ui, 1.0, "minimize", self.t("minimize_hint"));
-        lines(ui, &minimize, MUTED, &[[(-4.5, 4.0), (4.5, 4.0)]]);
-        if minimize.clicked()
-            && let Some(w) = self.window
-        {
-            w.minimize();
+        let mut closed = false;
+        if !standard {
+            let close = button(ui, 0.0, "close", self.t("close_hint"));
+            lines(ui, &close, MUTED, &[[(-4.5, -4.5), (4.5, 4.5)], [(4.5, -4.5), (-4.5, 4.5)]]);
+            closed = close.clicked();
+            let minimize = button(ui, 1.0, "minimize", self.t("minimize_hint"));
+            lines(ui, &minimize, MUTED, &[[(-4.5, 4.0), (4.5, 4.0)]]);
+            if minimize.clicked()
+                && let Some(w) = self.window
+            {
+                w.minimize();
+            }
         }
         let on_top = self.settings.on_top;
-        let pin = button(ui, 2.0, "on_top", self.t(if on_top { "on_top_hint" } else { "not_on_top_hint" }));
+        let pin = button(ui, if standard { 0.0 } else { 2.0 }, "on_top", self.t(if on_top { "on_top_hint" } else { "not_on_top_hint" }));
         // A drawing pin: head, body, collar, needle.
         let drawing = [
             [(-3.0, -5.5), (3.0, -5.5)],
@@ -135,7 +143,7 @@ impl MapApp {
                 r.on_hover_text(if self.raid_missed { self.t("raid_missed") } else { self.status_text() });
             }
         });
-        close.clicked()
+        closed
     }
 
     /// Left, right and bottom edges, and the lower corners.

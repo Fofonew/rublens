@@ -636,6 +636,8 @@ Wanted: know at a glance whether an item is still needed, before selling it.
 
 **Settings reviewed as a whole** (0.14.0). A neutral review of every tab found the player split over three tabs, two tabs out of reach in a small window, and a reset that erased the tokens. Now the Character tab holds what describes the player in each mode, Display and Look are one Card tab, and every shortcut is in one tab. The tabs and the mode bar span the window. Only values set by hand stand out; an automatic value is gray and tells what it is worth. A reset keeps the tokens, levels and quests. A test draws every tab at the smallest window size, in both languages, and fails if a text is cut.
 
+**Place of the windows** (0.17.1). Only the map opened again where it was left. The settings window now keeps its place, its size and whether it is maximized; the ammo chart keeps its place, as its size is a setting. Each has its own file in the cache folder (`window-settings.json`, `window-ammo.json`), since each window is a separate process. When no screen shows the saved place any more, the window opens as before. Checked on a hidden desktop: moved, closed and opened again, on two screens.
+
 **Tokens and quests** (0.13.1). One field takes the tokens of every mode; the prefix (`PVP_`, `PVE_`, `SZN_`) tells where each one goes. The three modes are listed with the state of their token, and removing one takes a second click. Like TarkovMonitor, a new token is checked at once, whatever its mode. Then only the active mode is read again, to spare the daily quota. In the Ammo tab, a "?" names the quest that unlocks a round and links to its wiki page.
 
 **One active mode** (0.13.0). The mode was chosen in three tabs, and some settings of the character were shared by the modes. It is now a bar above every tab, the only place of the window to change it. The needs shown and the Hideout management skill join the token, the levels and the quests in `progress.<mode>` (schema 5, the shared values are copied to each mode). A save from the window no longer undoes a mode change that came from the game meanwhile.
@@ -664,6 +666,8 @@ F7 also opens the page of the quest under the cursor, in the Tasks tab of the ch
 **Which quest.** At most 15% of the name may be misread, and no other quest may be as close: "Part 1" and "Part 2" differ by one character. The names of the 1.4 operational tasks are not in the data. They open a search on the wiki. So does a name shared by several pages. Such a name only counts at the exact place where the names start.
 
 **A name cut at its dash** (0.11.1). In game, F7 on "Gunsmith - AKS-74U" opened the page "Gunsmith": Windows OCR gave the line in two parts, and only the first was kept. The parts of a line are now joined. What follows the dash allows 20% of errors, so none for "AKM": it is all that tells two quests of a series apart. The start of a series alone opens nothing. Checked on 84 reads of eight Gunsmith names drawn on the captures with three fonts, at 1440p and 1080p: all are right.
+
+**New quests, whole names** (0.17.1). F7 on "[UNTAR Control] Rerouting..." answered that no item was under the cursor, and "Decapitate the Hydra" searched the wiki for "Decapitate the". In a whole list, Windows OCR dropped the word after the group on the light row under the cursor, at every size. A name on two lines was read as two names. The two lines are now joined. A name that is not in the data is read again alone, with the polarity of its row and stretched levels, up to three times. A group in brackets without a name is never searched. Checked on one real capture at 1440p, and scaled to 1080p: both names are whole at every point tried, in 41 to 73 ms.
 
 **Measured** on five captures (3440×1440, English): every quest pointed at is right, in 10 to 113 ms. An empty spot of the list takes 214 ms, as it is read at two sizes. The same captures scaled to 1080p or cropped to 16:9 give the same quests. A capture of the stash gives none. Still to be tried: other languages, real captures at other sizes.
 
@@ -749,6 +753,8 @@ Season 2 (2026-12-26) limits other extracts, but no open source lists them one b
 - a screenshot with a position while no raid is known shows a warning in the squad panel.
 
 **Always on top, minimize (0.15.2).** Both are buttons next to the cross; the first is also a setting, on by default. The map now has a button in the taskbar: without it, a minimized or covered map could only be found again with the key. The key and the start of a raid also bring back a minimized map. A click on the map does not activate it, so it does not come to the front by itself either: it is raised by hand when it is not kept on top.
+
+**Standard window (0.17.1).** Asked by the user: a map that behaves like any other window. `map.standard_window` gives it the frame of Windows: title bar, resizing, snapping, maximize, Alt+Tab. It then takes the keyboard on a click, so it is off by default, for those who play with the map over the game. Opening and showing it never take the focus, in both cases. The switch applies to the open map.
 
 **Mouse over a panel (0.15.2).** The background of the panels let the mouse through: the wheel scrolled the list of quests and zoomed the map behind. The panels now take the mouse.
 

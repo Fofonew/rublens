@@ -9,6 +9,7 @@
 use crate::i18n::Texts;
 use crate::labels;
 use crate::ui_kit::{self, BAR, BORDER, FIELD, GOLD, GROUND, MUTED, PANEL, TEXT, event_hotkey};
+use crate::window_place::PlaceKeeper;
 use anyhow::{Context, Result, anyhow};
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Vec2};
 use std::sync::Arc;
@@ -51,7 +52,12 @@ pub fn run(paths: AppPaths) -> Result<()> {
     let title = title(ui_locale);
     let catalog = local_catalog(&settings, &paths)?;
 
-    let rect = window_rect(LAYOUT, screen(), settings.ammo.size);
+    // Its size is a setting: only the place is taken back.
+    let mut place = PlaceKeeper::load(&paths.cache_dir, "ammo");
+    let mut rect = window_rect(LAYOUT, screen(), settings.ammo.size);
+    if let Some(p) = place.place() {
+        rect = ts_platform::Rect::from_xywh(p.left, p.top, rect.width(), rect.height());
+    }
     let scale = rect.height() as f32 / LAYOUT.y;
     let hide_from_captures = settings.overlay.hide_from_captures;
     let app = AmmoApp::new(&catalog, ui_locale, settings.ammo.toggle, &settings.ammo.calibers, Some(store));
@@ -78,7 +84,8 @@ pub fn run(paths: AppPaths) -> Result<()> {
             if !ts_platform::system::place_own_window(title, rect, hide_from_captures) {
                 tracing::warn!("ammo chart: window not placed on the game screen");
             }
-            Ok(Box::new(Window { app, scale }))
+            place.follow(title);
+            Ok(Box::new(Window { app, scale, place }))
         }),
     )
     .map_err(|e| anyhow!("ammo chart: {e}"))
@@ -124,6 +131,7 @@ struct Window {
     app: AmmoApp,
     /// Physical pixels per layout point.
     scale: f32,
+    place: PlaceKeeper,
 }
 
 impl eframe::App for Window {
@@ -135,6 +143,11 @@ impl eframe::App for Window {
         if self.app.draw(ui) {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
+        self.place.update(&ctx);
+    }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.place.save();
     }
 }
 

@@ -42,6 +42,11 @@ const SEPARATORS: [f32; 3] = [764.5, 914.5, 1065.5];
 const LIGHT: u8 = 100;
 /// Between the middles of two parts of one line. Lines of text are 18 apart.
 const SAME_LINE: f32 = 7.0;
+/// Between the two lines of a long name, 21 as measured. Names of two rows are
+/// 48 apart at least.
+const NEXT_LINE: f32 = 30.0;
+/// Reads of a name alone, until one is whole: half height and upscaling.
+const ALONE: [(f32, u32); 3] = [(22.0, 2), (33.0, 2), (22.0, 3)];
 /// Share of a name that may be misread.
 const MAX_WRONG: f32 = 0.15;
 /// Same for what follows the dash, which tells the quests of a series apart:
@@ -125,29 +130,31 @@ impl<R: TextRecognizer> Scanner<R> {
                 return Ok(None);
             }
             // The engine misses or misreads some words at one size.
-            let mut unknown = None;
+            let mut unknown: Option<Line> = None;
             for &upscale in upscales {
                 let lines = self.lines(frame, &screen, area, upscale)?;
-                let line = if title { lines.first() } else { nearest(&lines, y, TRADER_HALF_ROW) };
+                let line = if title { lines.into_iter().next() } else { nearest(&whole_names(lines), y, TRADER_HALF_ROW).cloned() };
                 let Some(l) = line else { continue };
-                match named(quests, &l.text) {
-                    QuestRead::Unknown(_) if (l.left - left).abs() > 9.0 => {}
-                    QuestRead::Unknown(name) if is_cut(quests, &name) => {}
-                    QuestRead::Unknown(name) => unknown = unknown.or(Some(QuestRead::Unknown(name))),
-                    known => return Ok(Some(known)),
+                match identify_quest(quests, &l.text) {
+                    Some(i) => return Ok(Some(QuestRead::Known(i))),
+                    None if (l.left - left).abs() > 9.0 => {}
+                    None => unknown = unknown.or(Some(l)),
                 }
             }
-            return Ok(unknown);
+            return match unknown {
+                Some(l) => self.name_alone(frame, &screen, (area.0, area.2), &l, quests),
+                None => Ok(None),
+            };
         }
         if !(0.0..TABLE_RIGHT).contains(&x) || y < NAMES.1 {
             return Ok(None);
         }
         let is_row = |y: f32| screen.is_row(frame, y);
-        let mut unknown = None;
+        let mut unknown: Option<Line> = None;
         let mut area = NAMES;
         for upscale in [1, 2] {
             let lines = self.lines(frame, &screen, area, upscale)?;
-            let names: Vec<Line> = lines.into_iter().filter(|l| (l.left - NAMES_LEFT).abs() <= 5.0 && is_row(l.middle)).collect();
+            let names = whole_names(lines.into_iter().filter(|l| (l.left - NAMES_LEFT).abs() <= 5.0 && is_row(l.middle)).collect());
             let line = match nearest(&names, y, HALF_ROW) {
                 Some(l) => Some(l),
                 // A row whose name was not read.
@@ -163,28 +170,58 @@ impl<R: TextRecognizer> Scanner<R> {
             };
             area = (NAMES.0, (middle - half).max(NAMES.1), NAMES.2, (middle + half).min(NAMES.3));
             // Without the tab to prove it, other text could be taken for a new quest.
-            match line.map(|l| named(quests, &l.text)) {
-                Some(QuestRead::Known(i)) => return Ok(Some(QuestRead::Known(i))),
-                Some(QuestRead::Unknown(name)) if light(CHARACTER_TAB) && !is_cut(quests, &name) => {
-                    unknown = unknown.or(Some(QuestRead::Unknown(name)));
-                }
-                _ if !light(CHARACTER_TAB) => break,
-                _ => {}
+            if let Some(i) = line.and_then(|l| identify_quest(quests, &l.text)) {
+                return Ok(Some(QuestRead::Known(i)));
+            }
+            if !light(CHARACTER_TAB) {
+                break;
+            }
+            unknown = unknown.or(line.cloned());
+        }
+        match unknown {
+            Some(l) => self.name_alone(frame, &screen, (NAMES.0, NAMES.2), &l, quests),
+            None => Ok(None),
+        }
+    }
+
+    /// Reads again, alone, a name that no quest has. In a whole list the engine
+    /// drops words, above all on the light row under the cursor.
+    fn name_alone(
+        &mut self,
+        frame: &Frame,
+        screen: &Screen,
+        (left, right): (f32, f32),
+        first: &Line,
+        quests: &[Quest],
+    ) -> Result<Option<QuestRead>, ScanError> {
+        for (half, upscale) in ALONE {
+            let area = (left, first.middle - half, right, first.middle + half);
+            let invert = median(frame, screen.rect(area)).is_none_or(|l| l < LIGHT);
+            let opts = Prepare { upscale, invert, padding: 6, min_channel: false };
+            let mut lines = self.lines_as(frame, screen, area, opts, true)?;
+            lines.retain(|l| (l.middle - first.middle).abs() <= half && (l.left - first.left).abs() <= 9.0);
+            let Some(l) = nearest(&whole_names(lines), first.middle, half).cloned() else { continue };
+            match named(quests, &l.text) {
+                QuestRead::Unknown(name) if is_cut(quests, &name) => {}
+                read => return Ok(Some(read)),
             }
         }
-        Ok(unknown)
+        Ok((!is_cut(quests, &first.text)).then(|| QuestRead::Unknown(first.text.clone())))
     }
 
     /// Lines of text of an area, from top to bottom.
     fn lines(&mut self, frame: &Frame, screen: &Screen, area: Area, upscale: u32) -> Result<Vec<Line>, ScanError> {
+        self.lines_as(frame, screen, area, Prepare { upscale, invert: true, padding: 0, min_channel: false }, false)
+    }
+
+    fn lines_as(&mut self, frame: &Frame, screen: &Screen, area: Area, opts: Prepare, stretch: bool) -> Result<Vec<Line>, ScanError> {
         let Some(rect) = screen.rect(area).intersect(&frame.rect()) else { return Ok(Vec::new()) };
-        let opts = Prepare { upscale, invert: true, padding: 0, min_channel: false };
         let parts: Vec<Line> = self
-            .recognize_area(frame, rect, opts)?
+            .recognize_area(frame, rect, opts, stretch)?
             .into_iter()
             .map(|l| {
-                let k = upscale as f32;
-                let (left, middle) = screen.to_ui(rect.left as f32 + l.left / k, rect.top as f32 + (l.top + l.height / 2.0) / k);
+                let at = |v: f32| v / opts.upscale as f32 - opts.padding as f32;
+                let (left, middle) = screen.to_ui(rect.left as f32 + at(l.left), rect.top as f32 + at(l.top + l.height / 2.0));
                 Line { text: ts_ocr::clean_text(&l.text), left, middle }
             })
             .collect();
@@ -213,9 +250,32 @@ fn joined(mut parts: Vec<Line>) -> Vec<Line> {
     lines
 }
 
-/// Is it only the beginning of quest names, as "Gunsmith" or "Textile"? The
-/// rest was not read, and a search would open the page of another quest.
+/// Names from top to bottom, those written on two lines made whole. Their
+/// middle is the one of the row.
+fn whole_names(lines: Vec<Line>) -> Vec<Line> {
+    let mut names: Vec<Line> = Vec::new();
+    let mut last = f32::MIN;
+    for l in lines {
+        let middle = l.middle;
+        match names.last_mut() {
+            Some(n) if middle - last <= NEXT_LINE && (n.left - l.left).abs() <= 5.0 => {
+                n.text = format!("{} {}", n.text, l.text);
+                n.middle = f32::midpoint(n.middle, middle);
+            }
+            _ => names.push(l),
+        }
+        last = middle;
+    }
+    names
+}
+
+/// Is it only the beginning of quest names, as "Gunsmith" or "Textile", or the
+/// group in front of one, as "[UNTAR Control]"? The rest was not read, and a
+/// search would open the page of another quest.
 fn is_cut(quests: &[Quest], text: &str) -> bool {
+    if text.starts_with('[') && !text.split_once(']').is_some_and(|(_, name)| name.contains(char::is_alphanumeric)) {
+        return true;
+    }
     let read = folded_name(text);
     quests.iter().any(|q| q.name.split_once(" - ").is_some_and(|(start, _)| folded_name(start) == read))
 }
@@ -324,6 +384,27 @@ mod tests {
         assert_eq!(nearest(&lines, 260.0, 51.0), None);
     }
 
+    #[test]
+    fn a_name_on_two_lines_is_one_name() {
+        let line = |text: &str, middle| Line { text: text.into(), left: 59.0, middle };
+        let names = whole_names(vec![
+            line("[UNTAR Control] Rerouting...", 509.0),
+            line("Who's in Charge Here [WINTER", 568.0),
+            line("DROPS 2027]", 588.0),
+            line("Shortage", 647.0),
+        ]);
+        assert_eq!(
+            names,
+            [line("[UNTAR Control] Rerouting...", 509.0), line("Who's in Charge Here [WINTER DROPS 2027]", 578.0), line("Shortage", 647.0)]
+        );
+    }
+
+    #[test]
+    fn a_group_without_a_name_is_not_a_quest() {
+        assert!(is_cut(&[], "[UNTAR Control]") && is_cut(&[], "[UNTAR Controll") && is_cut(&[], "[UNTAR Control] ..."));
+        assert!(!is_cut(&[], "[UNTAR Control] Rerouting...") && !is_cut(&[], "Shortage [WINTER DROPS 2027]"));
+    }
+
     /// Gives the same lines whatever the image: text, left and middle in it.
     struct Lines(Vec<(&'static str, f32, f32)>);
 
@@ -419,6 +500,10 @@ mod tests {
         let new = Some(QuestRead::Unknown("Lay the Cable".into()));
         assert_eq!(read(&f, &[("Lay the Cable", 9.0, 24.0)], 1200, 700), new);
         assert_eq!(read(&f, &[("Lay the Cable", 90.0, 24.0)], 1200, 700), None);
+        // A name on two lines, pointed at on the first one.
+        assert_eq!(read(&f, &[("Dan", 9.0, 37.0), ("dies", 9.0, 58.0)], 300, 380), Some(QuestRead::Known(1)));
+        // The group of a name, whose rest was not read.
+        assert_eq!(read(&f, &[("[UNTAR Control]", 5.0, 47.0)], 300, 392), None);
         // Above the quests: the traders.
         assert_eq!(read(&f, &list, 300, 100), None);
         // The "Gear" tab of the character is light at the same place, and higher.

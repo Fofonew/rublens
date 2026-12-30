@@ -10,6 +10,7 @@ use crate::app::{style, to_side};
 use crate::cards;
 use crate::labels;
 use crate::ui_kit::{self, BAR, BORDER, FIELD, GOLD, GROUND, MUTED as HINT, TEXT, WARNING, event_hotkey, section};
+use crate::window_place::PlaceKeeper;
 use anyhow::{Result, anyhow};
 use eframe::egui::{self, Color32, RichText, Sense, Stroke, StrokeKind, Vec2};
 use std::time::{Duration, Instant, SystemTime};
@@ -55,6 +56,7 @@ pub fn run(paths: AppPaths) -> Result<()> {
     };
     let (store, _) = ConfigStore::open(&paths.config_file)?;
     let locale = store.get().general.ui_language.resolve(ts_platform::system::user_locale());
+    let mut place = PlaceKeeper::load(&paths.cache_dir, "settings");
     let options = eframe::NativeOptions {
         renderer: eframe::Renderer::Glow,
         viewport: egui::ViewportBuilder::default()
@@ -69,7 +71,8 @@ pub fn run(paths: AppPaths) -> Result<()> {
         options,
         Box::new(move |cc| {
             ui_kit::apply(&cc.egui_ctx);
-            Ok(Box::new(SettingsApp::new(store, paths, true)))
+            place.restore(title(locale), &cc.egui_ctx);
+            Ok(Box::new(Window { app: SettingsApp::new(store, paths, true), place }))
         }),
     )
     .map_err(|e| anyhow!("settings window: {e}"))
@@ -836,6 +839,8 @@ impl SettingsApp {
         ] {
             ui_kit::switch(ui, on, text);
         }
+        ui_kit::switch(ui, &mut self.edit.map.standard_window, texts.get("settings.map_standard_window"));
+        hint(ui, self.t("map_standard_window_hint"));
         ui_kit::switch(ui, &mut self.edit.map.purge_screenshots, texts.get("settings.map_purge"));
         hint(ui, self.t("map_purge_hint"));
         ui.add_space(4.0);
@@ -1479,9 +1484,20 @@ impl SettingsApp {
     }
 }
 
-impl eframe::App for SettingsApp {
+/// The window: draws the settings, and keeps its place.
+struct Window {
+    app: SettingsApp,
+    place: PlaceKeeper,
+}
+
+impl eframe::App for Window {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        self.draw(ui);
+        self.app.draw(ui);
+        self.place.update(ui.ctx());
+    }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.place.save();
     }
 }
 

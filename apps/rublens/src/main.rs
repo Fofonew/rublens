@@ -23,6 +23,7 @@ mod snapshot;
 mod stash;
 mod ui_kit;
 mod update;
+mod window_place;
 
 use clap::Parser;
 use std::process::ExitCode;

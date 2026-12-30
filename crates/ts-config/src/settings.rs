@@ -416,6 +416,9 @@ pub struct MapSettings {
     pub auto_open: bool,
     /// Keep the map over the other windows, the game included.
     pub on_top: bool,
+    /// Frame, title bar and focus of any other window. Off: the map never takes
+    /// the keyboard from the game.
+    pub standard_window: bool,
     /// Map shown last: the next raid, for the keys of the stash. Empty: none.
     pub shown: String,
     /// Center the map on the player at each screenshot.
@@ -449,6 +452,7 @@ impl Default for MapSettings {
             toggle: Some(Hotkey::must("F8")),
             auto_open: true,
             on_top: true,
+            standard_window: false,
             shown: String::new(),
             follow: true,
             zoom: true,

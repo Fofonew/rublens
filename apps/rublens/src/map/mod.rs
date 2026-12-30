@@ -98,6 +98,7 @@ pub fn run(paths: AppPaths) -> Result<()> {
     let title = title(locale);
     let place = window_place(settings.map.window);
     let hide_from_captures = settings.overlay.hide_from_captures;
+    let standard = settings.map.standard_window;
     let options = eframe::NativeOptions {
         renderer: eframe::Renderer::Glow,
         // The map is made of plain triangles: their edges are smoothed here.
@@ -106,8 +107,9 @@ pub fn run(paths: AppPaths) -> Result<()> {
             .with_title(title)
             .with_icon(window_icon())
             .with_inner_size([place.width() as f32, place.height() as f32])
-            .with_decorations(false)
-            .with_resizable(false)
+            .with_min_inner_size([MIN_WINDOW.0 as f32, MIN_WINDOW.1 as f32])
+            .with_decorations(standard)
+            .with_resizable(standard)
             .with_active(false)
             .with_window_level(level(settings.map.on_top)),
         ..Default::default()
@@ -120,7 +122,9 @@ pub fn run(paths: AppPaths) -> Result<()> {
             let window = QuietWindow::find(title);
             match window {
                 Some(w) => {
-                    w.set_typing(false, &mut None);
+                    if !standard {
+                        w.set_typing(false, &mut None);
+                    }
                     w.place(place);
                     if hide_from_captures {
                         w.hide_from_captures();
@@ -161,9 +165,8 @@ fn choose_place(
 ) -> ts_platform::Rect {
     if let Some(p) = saved {
         let rect = ts_platform::Rect::from_xywh(p.x, p.y, p.width.max(MIN_WINDOW.0), p.height.max(MIN_WINDOW.1));
-        // The bar at the top must be reachable.
-        let bar = ts_platform::Rect::from_xywh(p.x, p.y, p.width, 30);
-        if monitors.iter().filter_map(|(m, ..)| m.intersect(&bar)).any(|r| r.width() >= 120 && r.height() >= 15) {
+        let screens: Vec<_> = monitors.iter().map(|(m, ..)| *m).collect();
+        if crate::window_place::is_reachable(&p, &screens) {
             return rect;
         }
     }
@@ -195,6 +198,7 @@ impl eframe::App for Window {
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.0.views.save(true);
+        self.0.save_place(true);
         if let Some(w) = &self.0.worker {
             w.quit();
         }
@@ -279,6 +283,10 @@ struct MapApp {
     game_dir: String,
     /// Is the window on top? The setting reaches it once it is shown.
     on_top_now: bool,
+    /// Same for its frame.
+    standard_now: bool,
+    /// Last place seen of a standard window, and since when if not saved yet.
+    place: Option<(ts_platform::Rect, Option<Instant>)>,
     copied: Option<Instant>,
     /// Marker whose card stays open.
     pinned: Option<usize>,
@@ -338,6 +346,8 @@ impl MapApp {
             raid_missed: false,
             game_dir: settings.general.game_dir.clone(),
             on_top_now: settings.map.on_top,
+            standard_now: settings.map.standard_window,
+            place: None,
             copied: None,
             pinned: None,
             quest_chosen: None,
@@ -703,7 +713,15 @@ impl MapApp {
             self.on_top_now = self.settings.on_top;
             self.ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(level(self.on_top_now)));
         }
-        if let Some(w) = self.window.filter(|_| !self.settings.on_top && ui.input(|i| i.pointer.any_pressed())) {
+        if self.standard_now != self.settings.standard_window && self.window.is_none_or(QuietWindow::is_shown) {
+            self.standard_now = self.settings.standard_window;
+            if !self.standard_now {
+                self.ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(false));
+            }
+            self.ctx.send_viewport_cmd(egui::ViewportCommand::Decorations(self.standard_now));
+            self.ctx.send_viewport_cmd(egui::ViewportCommand::Resizable(self.standard_now));
+        }
+        if let Some(w) = self.window.filter(|_| !self.standard_now && !self.settings.on_top && ui.input(|i| i.pointer.any_pressed())) {
             w.raise();
         }
         let header = Rect::from_min_size(full.min, Vec2::new(full.width(), panels::HEADER));
@@ -721,11 +739,19 @@ impl MapApp {
             Some(Panel::Squad) => self.squad_panel(ui, body),
             None => {}
         }
-        self.edges(ui, full);
+        if self.standard_now {
+            self.save_place(false);
+        } else {
+            self.edges(ui, full);
+        }
         ui.painter().rect_stroke(full, 0.0, egui::Stroke::new(1.0, paint::BORDER), egui::StrokeKind::Inside);
 
         if let Some(w) = self.window {
-            w.set_typing(self.typing, &mut self.keyboard_of);
+            if self.standard_now {
+                w.allow_focus();
+            } else {
+                w.set_typing(self.typing, &mut self.keyboard_of);
+            }
         }
         ui.ctx().request_repaint_after(REFRESH);
         close
@@ -743,6 +769,28 @@ impl MapApp {
                     m.surrender_focus(field);
                 }
             });
+        }
+    }
+
+    /// Windows moves and resizes a standard window: its place is saved once it
+    /// rests, or when it closes.
+    fn save_place(&mut self, closing: bool) {
+        const REST: Duration = Duration::from_millis(500);
+        let Some(w) = self.window.filter(|w| self.standard_now && w.is_shown() && !w.is_maximized()) else { return };
+        let Some(now) = w.rect() else { return };
+        let since = match self.place {
+            // Where it opened: nothing was chosen yet.
+            None => None,
+            Some((seen, since)) if seen == now => since,
+            Some(_) => Some(Instant::now()),
+        };
+        self.place = Some((now, since));
+        let Some(since) = since else { return };
+        if closing || since.elapsed() >= REST {
+            self.place = Some((now, None));
+            self.save(|m| m.window = Some(WindowPlace { x: now.left, y: now.top, width: now.width(), height: now.height() }));
+        } else {
+            self.ctx.request_repaint_after(REST);
         }
     }
 
@@ -1164,6 +1212,17 @@ mod tests {
         assert!(!app.settings.on_top);
         click(&mut app, pin);
         assert!(app.settings.on_top);
+    }
+
+    #[test]
+    fn a_standard_window_leaves_its_buttons_to_windows() {
+        let mut app = app();
+        app.standard_now = true;
+        app.settings.standard_window = true;
+        app.take_map(loaded("customs"));
+        // The pin is where the cross was.
+        click(&mut app, egui::pos2(700.0 - 18.0, 16.0));
+        assert!(!app.settings.on_top);
     }
 
     #[test]
