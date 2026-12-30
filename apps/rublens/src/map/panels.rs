@@ -275,8 +275,8 @@ impl MapApp {
     pub(super) fn where_is(&self, m: &ts_group::Member, drawn: bool) -> String {
         let now = ts_core::time::now_unix();
         let Some(place) = m.place_at(now) else { return self.t("not_in_raid").to_owned() };
-        let raid = self.raid.as_ref().and_then(|r| r.id.as_deref());
-        let more = if !drawn && m.is_elsewhere(raid) {
+        let raid = super::worker::raid_id(self.raid.as_ref());
+        let more = if !drawn && m.is_elsewhere(&raid) {
             self.t("other_raid").to_owned()
         } else if place.at.is_some() {
             self.age(now - m.seen)

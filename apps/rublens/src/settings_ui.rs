@@ -841,6 +841,8 @@ impl SettingsApp {
         }
         ui_kit::switch(ui, &mut self.edit.map.standard_window, texts.get("settings.map_standard_window"));
         hint(ui, self.t("map_standard_window_hint"));
+        ui_kit::switch(ui, &mut self.edit.map.alt_tab, texts.get("settings.map_alt_tab"));
+        hint(ui, self.t("map_alt_tab_hint"));
         ui_kit::switch(ui, &mut self.edit.map.purge_screenshots, texts.get("settings.map_purge"));
         hint(ui, self.t("map_purge_hint"));
         ui.add_space(4.0);

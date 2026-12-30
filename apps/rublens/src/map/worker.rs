@@ -5,7 +5,7 @@ use crossbeam_channel::{Receiver, Sender, bounded, never, select, tick, unbounde
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use ts_group::{InviteCode, Link, Mark, Message, Place, RelayConfig, Roster};
+use ts_group::{InviteCode, Link, Mark, Message, Place, RaidId, RelayConfig, Roster};
 use ts_platform::game_logs::{GameWatcher, LogsFolder, Raid};
 use ts_platform::screenshots::{self, FolderWatch, Shot};
 
@@ -238,8 +238,7 @@ impl State {
     /// Sends the position kept, once a mate can use it. In a raid without them,
     /// the positions would use up the messages of the day.
     fn send_held(&mut self) {
-        let raid = self.raid.as_ref().and_then(|r| r.id.as_deref());
-        if self.held && self.mates.is_watched(raid, self.raid_from, ts_core::time::now_unix()) {
+        if self.held && self.mates.is_watched(&raid_id(self.raid.as_ref()), self.raid_from, ts_core::time::now_unix()) {
             self.announce();
         }
     }
@@ -262,7 +261,7 @@ impl State {
     }
 
     fn mark(&self) -> Option<Mark> {
-        let raid = self.raid.as_ref().and_then(|r| r.id.clone());
+        let raid = raid_id(self.raid.as_ref());
         self.mark.clone().map(|m| Mark { raid, ..m })
     }
 
@@ -271,7 +270,7 @@ impl State {
         let map = ts_map::meta::key_of_game_name(&raid.map)?;
         Some(Place {
             map: map.to_owned(),
-            raid: raid.id.clone(),
+            raid: raid_id(Some(raid)),
             at: self.position.map(|(at, _)| at),
             taken: self.position.map(|(_, date)| unix_ms(date)),
         })
@@ -297,6 +296,11 @@ impl State {
             link.close(GOODBYE);
         }
     }
+}
+
+/// What the mates need to know that they are in this raid too.
+pub fn raid_id(raid: Option<&Raid>) -> RaidId {
+    raid.map(|r| RaidId { session: r.session.clone(), short: r.id.clone() }).unwrap_or_default()
 }
 
 /// A screenshot of an earlier raid says nothing about this one.
@@ -354,7 +358,7 @@ mod tests {
             panic!("nothing from the player");
         };
         let seen = place(&|p| p.is_some()).unwrap();
-        assert_eq!((seen.map.as_str(), seen.raid.as_deref(), seen.at), ("customs", Some("ABC123"), None));
+        assert_eq!((seen.map.as_str(), seen.raid.short.as_deref(), seen.at), ("customs", Some("ABC123"), None));
 
         let taken = std::time::Instant::now();
         std::fs::write(shots.join("2026-12-29[10-20]_120.50, 1.20, -60.00_0.00000, 0.70711, 0.00000, 0.70711_1.0 (0).png"), b"").unwrap();
@@ -362,7 +366,7 @@ mod tests {
         println!("screenshot to mate: {:?}", taken.elapsed());
         assert_eq!(seen.at.unwrap().0, [120.5, 1.2, -60.0]);
 
-        let mark = Mark { map: "customs".into(), raid: None, at: [10.0, -20.0], set: now_ms() };
+        let mark = Mark { map: "customs".into(), raid: RaidId::default(), at: [10.0, -20.0], set: now_ms() };
         player.order(Order::Mark(Some(mark.clone())));
         let end = std::time::Instant::now() + Duration::from_secs(20);
         let seen = loop {
@@ -371,7 +375,7 @@ mod tests {
                 _ => {}
             }
         };
-        assert_eq!(seen, Mark { raid: Some("ABC123".into()), ..mark });
+        assert_eq!(seen, Mark { raid: RaidId { session: Some("x".into()), short: Some("ABC123".into()) }, ..mark });
 
         player.quit();
         place(&|p| p.is_none());
@@ -408,7 +412,7 @@ mod tests {
             let lines = format!(
                 "2026-12-29 {minute}:11.000|1.4.0.1.49629|Info|application|scene preset path:maps/woods_preset.bundle rcid:x\n\
                  2026-12-29 {minute}:12.000|1.4.0.1.49629|Debug|application|TRACE-NetworkGameCreate profileStatus: \
-                 'Profileid: x, Location: Woods, Sid: x, shortId: {id}'\n"
+                 'Profileid: x, Location: Woods, Sid: s-{id}, shortId: {id}'\n"
             );
             let log = std::fs::OpenOptions::new().create(true).append(true).open(logs.join("1 application_000.log"));
             log.unwrap().write_all(lines.as_bytes()).unwrap();
@@ -434,14 +438,20 @@ mod tests {
         };
         // Raid and `x` of each message sent.
         let left = || {
-            let of = |m: Message| m.place.map(|p| (p.raid.unwrap_or_default(), p.at.map(|(at, _)| at[0])));
+            let of = |m: Message| {
+                m.place.map(|p| {
+                    let short = p.raid.short.unwrap_or_default();
+                    assert_eq!(p.raid.session, Some(format!("s-{short}")), "the session goes with it");
+                    (short, p.at.map(|(at, _)| at[0]))
+                })
+            };
             sent.try_iter().map(of).collect::<Vec<_>>()
         };
         let said = |id: &str, x: Option<f32>| Some((id.to_owned(), x));
         let mut count = 0;
         let mut hear = |state: &mut State, raid: &str, ago: i64| {
             count += 1;
-            let place = Place { map: "woods".into(), raid: Some(raid.into()), at: None, taken: None };
+            let place = Place { map: "woods".into(), raid: RaidId { session: None, short: Some(raid.into()) }, at: None, taken: None };
             let message = Message::new("mate", "Mate", count, Some(place));
             state.hear(ts_group::Event::Message(Box::new(message), ts_core::time::now_unix() - ago));
         };

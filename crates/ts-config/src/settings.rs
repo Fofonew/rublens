@@ -433,7 +433,11 @@ pub struct MapSettings {
     /// Frame, title bar and focus of any other window. Off: the map never takes
     /// the keyboard from the game.
     pub standard_window: bool,
-    /// Map shown last: the next raid, for the keys of the stash. Empty: none.
+    /// Alt+Tab goes from the game to the map once the shortcut has shown it.
+    /// The game loses the focus for an instant.
+    pub alt_tab: bool,
+    /// Map shown last: the window opens on it, and the keys of the stash stand
+    /// out for it. Empty: none.
     pub shown: String,
     /// Center the map on the player at each screenshot.
     pub follow: bool,
@@ -468,6 +472,7 @@ impl Default for MapSettings {
             auto_open: true,
             on_top: true,
             standard_window: false,
+            alt_tab: false,
             shown: String::new(),
             follow: true,
             zoom: true,

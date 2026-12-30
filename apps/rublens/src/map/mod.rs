@@ -41,7 +41,7 @@ use worker::{Order, Squad, Update, Worker};
 /// A picture that did not come is asked for again after this.
 const PICTURE_RETRY: Duration = Duration::from_secs(60);
 const LOCK: &str = "RublensMap";
-/// Map shown when there is no raid to choose one.
+/// Shown when no map was before.
 const FIRST_MAP: &str = "customs";
 /// Ages on screen and settings are looked at this often: the rest of the time,
 /// nothing is drawn unless something moves.
@@ -153,7 +153,7 @@ pub fn run(paths: AppPaths) -> Result<()> {
             app.window = window;
             app.anchor = Some(Anchor::new(place));
             app.join_saved();
-            app.show_map(FIRST_MAP);
+            app.show_map(first_map(&settings.map));
             Ok(Box::new(Window(app)))
         }),
     )
@@ -190,6 +190,12 @@ fn choose_place(
     let side = (screen.height() * 38 / 100).max(MIN_WINDOW.0);
     let margin = (screen.height() / 60) as i32;
     ts_platform::Rect::from_xywh(screen.right - side as i32 - margin, screen.top + margin, side, side)
+}
+
+/// The map shown last, even in another session. A raid shows its own after.
+fn first_map(settings: &MapSettings) -> &str {
+    // As it was saved: a night map is a variant, with its own markers.
+    if meta::by_key(&settings.shown).is_some() { &settings.shown } else { FIRST_MAP }
 }
 
 fn mtime(paths: &AppPaths) -> Option<SystemTime> {
@@ -695,7 +701,7 @@ impl MapApp {
     /// Shows a place to the squad, or takes it back.
     fn show_place(&mut self, at: Option<[f32; 2]>) {
         let map = self.map.as_ref().map(|m| m.key.clone());
-        self.mark = at.zip(map).map(|(at, map)| Mark { map, raid: None, at, set: worker::now_ms() });
+        self.mark = at.zip(map).map(|(at, map)| Mark { map, raid: ts_group::RaidId::default(), at, set: worker::now_ms() });
         if let Some(w) = &self.worker {
             w.order(Order::Mark(self.mark.clone()));
         }
@@ -1028,12 +1034,13 @@ fn demo(paths: &AppPaths, locale: Locale, panel: Panel, file: &std::path::Path) 
     let now = ts_core::time::now_unix();
     let mates = [("Alex", [215.0, 1.0, 130.0], 2.2), ("Sasha", [120.0, 1.0, -60.0], 0.4), ("Mika", [330.0, 1.0, 40.0], 4.6)];
     for (i, (name, at, heading)) in mates.into_iter().enumerate() {
-        let place = ts_group::Place { map: FIRST_MAP.into(), raid: None, at: Some((at, heading)), taken: None };
+        let place = ts_group::Place { map: FIRST_MAP.into(), raid: ts_group::RaidId::default(), at: Some((at, heading)), taken: None };
         app.roster.apply(ts_group::Message::new(name, name, 1, Some(place)), now - 45 * i as i64);
     }
     // Alex shows a place; the player shows another one, out of sight.
-    let mark = Mark { map: FIRST_MAP.into(), raid: None, at: [180.0, 60.0], set: 0 };
-    let place = ts_group::Place { map: FIRST_MAP.into(), raid: None, at: Some(([215.0, 1.0, 130.0], 2.2)), taken: None };
+    let mark = Mark { map: FIRST_MAP.into(), raid: ts_group::RaidId::default(), at: [180.0, 60.0], set: 0 };
+    let place =
+        ts_group::Place { map: FIRST_MAP.into(), raid: ts_group::RaidId::default(), at: Some(([215.0, 1.0, 130.0], 2.2)), taken: None };
     app.roster.apply(ts_group::Message::new("Alex", "Alex", 2, Some(place)).with_mark(Some(mark)), now);
     app.show_place(Some([-150.0, -60.0]));
     for (i, position) in [[330.0, 1.0, 110.0], [290.0, 1.0, 70.0], [262.0, 1.0, 45.0], [232.0, 1.0, 20.0]].into_iter().enumerate() {
@@ -1484,7 +1491,7 @@ mod tests {
         let now = ts_core::time::now_unix();
         let place = ts_group::Place {
             map: "woods".into(),
-            raid: Some("5TRTHH".into()),
+            raid: ts_group::RaidId { session: None, short: Some("5TRTHH".into()) },
             at: Some(([-347.13, 17.22, -396.03], 2.5)),
             taken: Some(now * 1000),
         };
@@ -1501,7 +1508,12 @@ mod tests {
         app.take_map(loaded("customs"));
         assert!(!drawn(&app) && !said(&app).ends_with(app.t("other_raid")), "same raid, another map on the screen");
         // They changed raid, and keep their positions until someone is there.
-        let place = ts_group::Place { map: "woods".into(), raid: Some("5TN7LT".into()), at: None, taken: None };
+        let place = ts_group::Place {
+            map: "woods".into(),
+            raid: ts_group::RaidId { session: None, short: Some("5TN7LT".into()) },
+            at: None,
+            taken: None,
+        };
         app.roster.apply(ts_group::Message::new("mate", "Mate", now * 1000 + 1, Some(place)), now);
         assert!(said(&app).ends_with(app.t("other_raid")), "{}", said(&app));
     }
@@ -1635,6 +1647,19 @@ mod tests {
         app.on_update(Update::Raid(Some(Raid::default())));
         app.on_update(Update::Shot(shot(), SystemTime::now()));
         assert!(!app.raid_missed);
+    }
+
+    #[test]
+    fn the_window_opens_on_the_map_shown_last() {
+        let first = |shown: &str| first_map(&MapSettings { shown: shown.into(), ..Default::default() }).to_owned();
+        assert_eq!(first("woods"), "woods");
+        assert_eq!(first("night-factory"), "night-factory", "not its day map");
+        assert_eq!(first(""), FIRST_MAP);
+        assert_eq!(first("a map that is gone"), FIRST_MAP);
+        // What is shown is what is kept.
+        let mut app = app();
+        app.show_map("woods");
+        assert_eq!(first_map(&app.settings), "woods");
     }
 
     #[test]
@@ -1851,7 +1876,7 @@ mod tests {
         app.code = InviteCode::random().ok();
         app.panel = Some(Panel::Squad);
         for (i, map) in ["-", "a--b", "x-", "customs"].into_iter().enumerate() {
-            let place = ts_group::Place { map: map.into(), raid: None, at: None, taken: None };
+            let place = ts_group::Place { map: map.into(), raid: ts_group::RaidId::default(), at: None, taken: None };
             let m = ts_group::Message::decode(&ts_group::Message::new(&format!("m{i}"), "x", 1, Some(place)).encode()).unwrap();
             app.on_update(Update::Squad(Event::Message(Box::new(m), ts_core::time::now_unix())));
         }

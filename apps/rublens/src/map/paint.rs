@@ -383,8 +383,8 @@ impl MapApp {
 
     /// Place shown by a mate on this map, and its date.
     pub(super) fn mark_here(&self, m: &ts_group::Member, map: &Loaded) -> Option<([f32; 2], i64)> {
-        let raid = if self.on_raid_map() { self.raid.as_ref().and_then(|r| r.id.as_deref()) } else { None };
-        m.mark_in(raid).filter(|(mark, _)| same_image(&mark.map, map)).map(|(mark, date)| (mark.at, date))
+        let raid = super::worker::raid_id(self.raid.as_ref().filter(|_| self.on_raid_map()));
+        m.mark_in(&raid).filter(|(mark, _)| same_image(&mark.map, map)).map(|(mark, date)| (mark.at, date))
     }
 
     /// Places shown by the squad. Out of sight, they stay at the edge of the
@@ -598,8 +598,8 @@ impl MapApp {
         let now = ts_core::time::now_unix();
         let theirs = m.place_at(now)?;
         let same_map = same_image(&theirs.map, map);
-        let raid = if self.on_raid_map() { self.raid.as_ref().and_then(|r| r.id.as_deref()) } else { None };
-        same_map.then(|| m.position_on(&theirs.map, raid, now)).flatten()
+        let raid = super::worker::raid_id(self.raid.as_ref().filter(|_| self.on_raid_map()));
+        same_map.then(|| m.position_on(&theirs.map, &raid, now)).flatten()
     }
 
     /// Floors, and the way back to the player, over the map.

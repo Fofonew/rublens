@@ -169,10 +169,12 @@ pub struct Raid {
     /// Map, as the game names it (`bigmap`, or `customs_preset` until the
     /// server is known).
     pub map: String,
-    /// Short identifier of the raid. Its last character is the one of the
-    /// player, the rest is the same for everyone in the raid. Unknown until
-    /// the server is found, and in offline raids.
+    /// Short identifier of the raid, different for each player of it. Unknown
+    /// until the server is found, and in offline raids.
     pub id: Option<String>,
+    /// Session on the server: its name, its number and its start. Known with
+    /// `id`, but nothing in it is about the player.
+    pub session: Option<String>,
     /// Local time the loading began (`2026-12-29 10:07`).
     pub since: String,
     /// The player is on the map.
@@ -190,11 +192,12 @@ fn follow_raid(raid: &mut Option<Raid>, line: &str) {
     };
     if let Some(scene) = after("scene preset path:maps/", &['.', ' ']) {
         let since = line.get(..16).unwrap_or_default().to_owned();
-        *raid = Some(Raid { map: scene.to_owned(), id: None, since, started: false });
+        *raid = Some(Raid { map: scene.to_owned(), id: None, session: None, since, started: false });
     } else if line.contains("|TRACE-NetworkGameCreate profileStatus") {
         if let (Some(raid), Some(location)) = (raid.as_mut(), after("Location: ", &[','])) {
             raid.map = location.to_owned();
             raid.id = after("shortId: ", &['\'', ',', ' ']).map(str::to_owned);
+            raid.session = after(" Sid: ", &['\'', ',', ' ']).map(str::to_owned);
         }
     } else if line.contains("|GameStarted:") {
         if let Some(raid) = raid {
@@ -382,9 +385,9 @@ mod tests {
             states.push(raid.clone());
         }
         assert_eq!(states[0], None);
-        let loading = Raid { map: "sandbox_preset".into(), id: None, since: "2026-12-29 10:07".into(), started: false };
+        let loading = Raid { map: "sandbox_preset".into(), id: None, session: None, since: "2026-12-29 10:07".into(), started: false };
         assert_eq!(states[1], Some(loading.clone()));
-        let found = Raid { map: "Sandbox_high".into(), id: Some("503ZMV".into()), ..loading };
+        let found = Raid { map: "Sandbox_high".into(), id: Some("503ZMV".into()), session: Some("s".into()), ..loading };
         assert_eq!(states[2], Some(found.clone()), "the server gives the exact map");
         assert_eq!(states[3], Some(Raid { started: true, ..found }));
         assert_eq!(states[4], None, "back in the menu");

@@ -156,7 +156,8 @@ A map opens when a raid loads, and closes when you are back in the menu. If you 
 - The Quests panel lists the quests of this map, with a search in the language of Rublens or in English. Your open quests are ticked from TarkovTracker. The others are below, with what locks them: tick any of them to show it too. Click a name to see where to go; the others step back. A click on any marker keeps its card open. The card of a quest shows the trader, what to do, the items and the keys. Its buttons open the wiki and take the quest off the map; tick it again in the panel to bring it back.
 - The Items panel lists what to take in the raid for the ticked quests of this map: items to leave or to use, markers and keys, with how many are still needed. Click one to see where it is used.
 - The pin at the top keeps the map over the other windows, or not. The button next to it minimizes the map to the taskbar.
-- F8 hides and shows the map. The game keeps the focus: the map only takes the keyboard while you type a name or a code.
+- F8 hides and shows the map. The map opens on the one shown last. The game keeps the focus: the map only takes the keyboard while you type a name or a code.
+- A setting, off by default, makes Alt+Tab go from the game to the map once F8 has shown it. For this, the game loses the focus for an instant when F8 shows the map.
 
 **Squad.** Create a squad on the map and send the invite code to your mates. From then on, each screenshot shows your position on their maps, and theirs on yours, with its age. A mate in another raid is listed, not drawn. A right click on the map shows a place to the squad, with your color; a right click on it takes it back. Each player shows one place at a time. It stays at the edge of the map when it is out of sight, and goes at the end of the raid. You stay in the squad from one raid to the next, until you leave it. While the map is closed, nothing is sent.
 

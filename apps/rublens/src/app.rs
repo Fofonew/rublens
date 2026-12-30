@@ -2114,16 +2114,25 @@ impl App {
             // No window yet (key pressed twice): it is left to open.
             Some(pid) => {
                 if let Some(window) = map::window_of(pid) {
-                    window.toggle();
+                    self.toggle_window(window);
                 }
             }
             None => match map::other_window(&self.paths) {
-                Some(window) => window.toggle(),
+                Some(window) => self.toggle_window(window),
                 None => {
                     self.map_auto.opened_by_hand();
                     self.open_map();
                 }
             },
+        }
+    }
+
+    fn toggle_window(&self, map: ts_platform::system::QuietWindow) {
+        if map.toggle()
+            && self.settings.map.alt_tab
+            && let Some(game) = &self.game
+        {
+            map.next_after(game.hwnd);
         }
     }
 

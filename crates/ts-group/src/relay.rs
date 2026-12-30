@@ -316,7 +316,7 @@ mod tests {
     fn real_relay() {
         let code = InviteCode::random().unwrap();
         let config = RelayConfig { server: "https://rublens-relay.fofow.fr".into(), user_agent: "Rublens-test".into(), code };
-        let place = |x| Some(Place { map: "customs".into(), raid: None, at: Some(([x, 0.0, 0.0], 0.0)), taken: None });
+        let place = |x| Some(Place { map: "customs".into(), raid: crate::RaidId::default(), at: Some(([x, 0.0, 0.0], 0.0)), taken: None });
         let wait = |link: &Link, member: &str, x: f32| {
             let end = Instant::now() + Duration::from_secs(20);
             while let Ok(ev) = link.events().recv_deadline(end) {

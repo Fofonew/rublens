@@ -367,16 +367,77 @@ impl QuietWindow {
     }
 
     /// Shows the window if it was hidden, minimized or covered, hides it
-    /// otherwise. The focus stays where it is.
-    pub fn toggle(self) {
+    /// otherwise. The focus stays where it is. `true`: it is shown.
+    pub fn toggle(self) -> bool {
         if !self.is_shown() || self.is_covered() {
-            return self.show();
+            self.show();
+            return true;
         }
         #[cfg(windows)]
         unsafe {
             use windows::Win32::UI::WindowsAndMessaging::{SW_HIDE, ShowWindowAsync};
             let _ = ShowWindowAsync(self.hwnd(), SW_HIDE);
         }
+        false
+    }
+
+    /// Makes this window the one Alt+Tab goes to from the window `game`.
+    ///
+    /// Windows sorts them by last use, and a window shown without the focus
+    /// was never used. It takes the focus for an instant, then `game` has it
+    /// back. Nothing happens unless `game` is in front, nor if Windows refuses:
+    /// only the program that received the last key press may do this.
+    pub fn next_after(self, game: isize) {
+        #[cfg(windows)]
+        unsafe {
+            use std::time::{Duration, Instant};
+            use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
+            use windows::Win32::UI::WindowsAndMessaging::{
+                GetForegroundWindow, GetWindowThreadProcessId, IsHungAppWindow, SW_HIDE, SetForegroundWindow, ShowWindowAsync,
+            };
+            // Time for the shell to take note of the change.
+            const NOTED: Duration = Duration::from_millis(30);
+            let game = QuietWindow(game);
+            // Shown by its own thread.
+            let end = Instant::now() + Duration::from_millis(200);
+            while !self.is_shown() {
+                if Instant::now() > end {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            if !game.is_foreground() || IsHungAppWindow(self.hwnd()).as_bool() || !SetForegroundWindow(self.hwnd()).as_bool() {
+                return;
+            }
+            std::thread::sleep(NOTED);
+            for _ in 0..5 {
+                let front = GetForegroundWindow();
+                // The player went elsewhere meanwhile.
+                if front != self.hwnd() && !front.is_invalid() {
+                    break;
+                }
+                if !SetForegroundWindow(game.hwnd()).as_bool() {
+                    // The key was released over this window: its thread may
+                    // give the focus back, and this one along with it.
+                    let (ours, theirs) = (GetCurrentThreadId(), GetWindowThreadProcessId(self.hwnd(), None));
+                    if AttachThreadInput(ours, theirs, true).as_bool() {
+                        let _ = SetForegroundWindow(game.hwnd());
+                        let _ = AttachThreadInput(ours, theirs, false);
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            if self.is_foreground() {
+                // The game comes first: once hidden, the map leaves it the keyboard.
+                tracing::warn!("the game did not get the keyboard back from the map: map hidden");
+                let _ = ShowWindowAsync(self.hwnd(), SW_HIDE);
+                return;
+            }
+            // The game came over it, unless it is always on top.
+            self.raise();
+        }
+        #[cfg(not(windows))]
+        let _ = game;
     }
 
     /// Neither hidden nor minimized; another window may cover it.

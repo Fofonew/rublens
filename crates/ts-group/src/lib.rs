@@ -19,7 +19,7 @@ pub mod roster;
 
 pub use code::InviteCode;
 pub use crypto::Keys;
-pub use message::{Mark, Message, Place};
+pub use message::{Mark, Message, Place, RaidId};
 pub use relay::{Event, Link, RelayConfig, Status};
 pub use roster::{Member, Roster};
 
