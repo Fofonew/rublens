@@ -255,6 +255,37 @@ pub fn place_own_window(title: &str, rect: crate::Rect, hide_from_captures: bool
     }
 }
 
+#[cfg(windows)]
+type OnMove = Option<(isize, Box<dyn Fn()>)>;
+
+#[cfg(windows)]
+thread_local! {
+    static ON_MOVE: std::cell::RefCell<OnMove> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(windows)]
+unsafe extern "system" fn window_moved(
+    _: windows::Win32::UI::Accessibility::HWINEVENTHOOK,
+    _: u32,
+    hwnd: windows::Win32::Foundation::HWND,
+    object: i32,
+    _: i32,
+    _: u32,
+    _: u32,
+) {
+    // The cursor and the parts of a window send this event too.
+    if object != windows::Win32::UI::WindowsAndMessaging::OBJID_WINDOW.0 {
+        return;
+    }
+    ON_MOVE.with(|m| {
+        if let Ok(m) = m.try_borrow()
+            && let Some((_, f)) = m.as_ref().filter(|(w, _)| *w == hwnd.0 as isize)
+        {
+            f();
+        }
+    });
+}
+
 /// A window of this process that stays over the game without disturbing it.
 ///
 /// A click on it does not take the focus from the game, unless it is allowed
@@ -354,6 +385,48 @@ impl QuietWindow {
         unsafe {
             use windows::Win32::UI::WindowsAndMessaging::{IsIconic, IsWindowVisible};
             IsWindowVisible(self.hwnd()).as_bool() && !IsIconic(self.hwnd()).as_bool()
+        }
+        #[cfg(not(windows))]
+        false
+    }
+
+    /// Calls `f` each time the window moves, whoever moves it: the window
+    /// library says nothing of it. To call once, on the thread of the window.
+    pub fn on_move(self, f: impl Fn() + 'static) {
+        #[cfg(windows)]
+        unsafe {
+            use windows::Win32::UI::Accessibility::SetWinEventHook;
+            use windows::Win32::UI::WindowsAndMessaging::{EVENT_OBJECT_LOCATIONCHANGE, WINEVENT_OUTOFCONTEXT};
+            ON_MOVE.with(|m| *m.borrow_mut() = Some((self.0, Box::new(f))));
+            let event = EVENT_OBJECT_LOCATIONCHANGE;
+            // Removed by Windows with the thread.
+            let hook = SetWinEventHook(event, event, None, Some(window_moved), std::process::id(), 0, WINEVENT_OUTOFCONTEXT);
+            if hook.is_invalid() {
+                tracing::warn!("moves of the window not followed");
+            }
+        }
+        #[cfg(not(windows))]
+        let _ = f;
+    }
+
+    /// Is it being moved or resized by its frame?
+    pub fn is_dragged(self) -> bool {
+        #[cfg(windows)]
+        unsafe {
+            use windows::Win32::UI::WindowsAndMessaging::{GUI_INMOVESIZE, GUITHREADINFO, GetGUIThreadInfo, GetWindowThreadProcessId};
+            let mut info = GUITHREADINFO { cbSize: std::mem::size_of::<GUITHREADINFO>() as u32, ..Default::default() };
+            let thread = GetWindowThreadProcessId(self.hwnd(), None);
+            GetGUIThreadInfo(thread, &mut info).is_ok() && info.flags.contains(GUI_INMOVESIZE) && info.hwndMoveSize == self.hwnd()
+        }
+        #[cfg(not(windows))]
+        false
+    }
+
+    /// Does it have the keyboard?
+    pub fn is_foreground(self) -> bool {
+        #[cfg(windows)]
+        unsafe {
+            windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() == self.hwnd()
         }
         #[cfg(not(windows))]
         false

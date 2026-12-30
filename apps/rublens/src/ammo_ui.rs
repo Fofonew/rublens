@@ -84,7 +84,7 @@ pub fn run(paths: AppPaths) -> Result<()> {
             if !ts_platform::system::place_own_window(title, rect, hide_from_captures) {
                 tracing::warn!("ammo chart: window not placed on the game screen");
             }
-            place.follow(title);
+            place.follow(title, Some(rect), &cc.egui_ctx);
             Ok(Box::new(Window { app, scale, place }))
         }),
     )

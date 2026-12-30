@@ -756,6 +756,8 @@ Season 2 (2026-12-26) limits other extracts, but no open source lists them one b
 
 **Standard window (0.17.1).** Asked by the user: a map that behaves like any other window. `map.standard_window` gives it the frame of Windows: title bar, resizing, snapping, maximize, Alt+Tab. It then takes the keyboard on a click, so it is off by default, for those who play with the map over the game. Opening and showing it never take the focus, in both cases. The switch applies to the open map.
 
+**A window stays on its screen (0.17.2).** Reported by the user: moved to the second screen, the map opened on the one of the game at each raid. Its place was saved and read well, but FancyZones (PowerToys) has an option, "Move newly created windows to the current active monitor", that sends every window that shows up to the screen of the game. The new place could then be saved over the good one. A window that changes screen while the player neither drags it nor has it active is now put back, at most six times in a row. The window library ignores moves, so the event of Windows is listened to. Checked on a hidden desktop with a script that moves the window as FancyZones does, not yet with FancyZones itself.
+
 **Mouse over a panel (0.15.2).** The background of the panels let the mouse through: the wheel scrolled the list of quests and zoomed the map behind. The panels now take the mouse.
 
 **Screenshots removed after the raid (0.15.1).** Off by default, as it touches the files of the player. The main program does it, since the map may be closed. It takes the files whose name holds a position and a minute of the raid, and moves them to the Recycle Bin. A game that closes in a raid does not start it: its log stays as it was until the game starts again.

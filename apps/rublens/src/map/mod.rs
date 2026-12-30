@@ -16,6 +16,7 @@ mod worker;
 
 use crate::i18n::Texts;
 use crate::ui_kit::{self, GROUND, window_icon};
+use crate::window_place::Anchor;
 use anyhow::{Result, anyhow};
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use eframe::egui::{self, Rect, Vec2};
@@ -126,6 +127,8 @@ pub fn run(paths: AppPaths) -> Result<()> {
                         w.set_typing(false, &mut None);
                     }
                     w.place(place);
+                    let ctx = cc.egui_ctx.clone();
+                    w.on_move(move || ctx.request_repaint());
                     if hide_from_captures {
                         w.hide_from_captures();
                     }
@@ -142,6 +145,7 @@ pub fn run(paths: AppPaths) -> Result<()> {
             app.store = Some(store);
             app.views = Views::load(paths.cache_dir.join("map-views.json"));
             app.window = window;
+            app.anchor = Some(Anchor::new(place));
             app.join_saved();
             app.show_map(FIRST_MAP);
             Ok(Box::new(Window(app)))
@@ -285,8 +289,9 @@ struct MapApp {
     on_top_now: bool,
     /// Same for its frame.
     standard_now: bool,
-    /// Last place seen of a standard window, and since when if not saved yet.
-    place: Option<(ts_platform::Rect, Option<Instant>)>,
+    anchor: Option<Anchor>,
+    /// A standard window has moved, not saved yet.
+    moved: Option<Instant>,
     copied: Option<Instant>,
     /// Marker whose card stays open.
     pinned: Option<usize>,
@@ -347,7 +352,8 @@ impl MapApp {
             game_dir: settings.general.game_dir.clone(),
             on_top_now: settings.map.on_top,
             standard_now: settings.map.standard_window,
-            place: None,
+            anchor: None,
+            moved: None,
             copied: None,
             pinned: None,
             quest_chosen: None,
@@ -708,6 +714,7 @@ impl MapApp {
             ui.ctx().request_repaint_after(REFRESH);
             return false;
         }
+        self.hold_place();
         // The window library shows a hidden window when its level changes.
         if self.on_top_now != self.settings.on_top && self.window.is_none_or(QuietWindow::is_shown) {
             self.on_top_now = self.settings.on_top;
@@ -772,23 +779,24 @@ impl MapApp {
         }
     }
 
+    /// Another program must not send the window to another screen.
+    fn hold_place(&mut self) {
+        let (Some(window), Some(anchor)) = (self.window, &mut self.anchor) else { return };
+        let before = anchor.place();
+        anchor.hold(window);
+        if self.standard_now && anchor.place() != before {
+            self.moved = Some(Instant::now());
+        }
+    }
+
     /// Windows moves and resizes a standard window: its place is saved once it
     /// rests, or when it closes.
     fn save_place(&mut self, closing: bool) {
         const REST: Duration = Duration::from_millis(500);
-        let Some(w) = self.window.filter(|w| self.standard_now && w.is_shown() && !w.is_maximized()) else { return };
-        let Some(now) = w.rect() else { return };
-        let since = match self.place {
-            // Where it opened: nothing was chosen yet.
-            None => None,
-            Some((seen, since)) if seen == now => since,
-            Some(_) => Some(Instant::now()),
-        };
-        self.place = Some((now, since));
-        let Some(since) = since else { return };
+        let (Some(since), Some(r)) = (self.moved, self.anchor.as_ref().map(Anchor::place)) else { return };
         if closing || since.elapsed() >= REST {
-            self.place = Some((now, None));
-            self.save(|m| m.window = Some(WindowPlace { x: now.left, y: now.top, width: now.width(), height: now.height() }));
+            self.moved = None;
+            self.save(|m| m.window = Some(WindowPlace { x: r.left, y: r.top, width: r.width(), height: r.height() }));
         } else {
             self.ctx.request_repaint_after(REST);
         }
@@ -804,7 +812,11 @@ impl MapApp {
         if response.dragged()
             && let (Some(g), Some(c)) = (&self.grab, cursor)
         {
-            window.place(grabbed(g, c, self.ctx.pixels_per_point()));
+            let place = grabbed(g, c, self.ctx.pixels_per_point());
+            window.place(place);
+            if let Some(a) = &mut self.anchor {
+                a.moved(place);
+            }
         }
         if response.drag_stopped()
             && self.grab.take().is_some()
