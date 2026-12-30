@@ -63,7 +63,8 @@ impl MapApp {
 
     fn task_name(&self, task: Option<Task>) -> &'static str {
         self.t(match task {
-            None | Some(Task::Look) => "task_look",
+            None | Some(Task::Visit) => "task_visit",
+            Some(Task::Find) => "task_find",
             Some(Task::Plant) => "task_plant",
             Some(Task::Mark) => "task_mark",
             Some(Task::Shoot) => "task_shoot",
@@ -145,7 +146,7 @@ impl MapApp {
         p.galley(Pos2::new(beside, y), title, GOLD);
         p.galley(Pos2::new(beside, below), trader, MUTED);
         y += head + 8.0;
-        pins::badge(&p, Layer::Quest, m.task, Pos2::new(left + 8.0, y + 8.0), 8.0, 1.0);
+        pins::badge_of(&p, m, Pos2::new(left + 8.0, y + 8.0), 8.0);
         let kind = self.task_name(m.task).to_uppercase();
         p.text(Pos2::new(left + 22.0, y + 8.0), Align2::LEFT_CENTER, kind, FontId::proportional(11.0), MUTED);
         if cut {
@@ -186,6 +187,56 @@ impl MapApp {
             asked = Some(Asked::Hide(quest.id.clone()));
         }
         Some((card, asked))
+    }
+
+    /// Card of any other marker: its name, and what it asks for. Pinned, it
+    /// has a cross; else it lets the mouse through.
+    pub(super) fn place_card(&self, ui: &mut egui::Ui, m: &Marker, at: Pos2, screen: Rect, pinned: bool) -> Option<Asked> {
+        let clear = self.clear(screen);
+        let widest = (clear.width() * 0.6).clamp(180.0, 280.0) - 2.0 * MARGIN;
+        let p = ui.painter().with_clip_rect(screen);
+        let text = |text: &str, size: f32, color: Color32, width: f32| p.layout(text.to_owned(), FontId::proportional(size), color, width);
+        let layer = if m.shared { self.t("layer_shared") } else { self.layer_name(m.layer) };
+        let title = text(if m.name.is_empty() { layer } else { &m.name }, 14.5, Color32::WHITE, widest - 24.0);
+        let kind = (!m.name.is_empty()).then(|| text(layer, 11.5, pins::accent(m), widest - 24.0));
+        let (rules, remarks) = self.details(m);
+        let rules: Vec<_> = rules.iter().map(|(icon, t)| (*icon, text(t, 13.0, TEXT, widest - 24.0))).collect();
+        let remarks: Vec<_> = remarks.iter().map(|t| text(t, 12.0, MUTED, widest)).collect();
+        let rule_height = |g: &Arc<egui::Galley>| g.size().y.max(18.0) + 4.0;
+
+        let head = title.size().y + kind.as_ref().map_or(0.0, |k| k.size().y + 1.0);
+        let body = rules.iter().map(|(_, g)| rule_height(g)).sum::<f32>() + remarks.iter().map(|g| g.size().y + 4.0).sum::<f32>();
+        let gap = if body > 0.0 { 6.0 } else { 0.0 };
+        let wide = [title.size().x + 24.0, kind.as_ref().map_or(0.0, |k| k.size().x)];
+        let wide = wide.into_iter().chain(rules.iter().map(|(_, g)| g.size().x + 24.0)).chain(remarks.iter().map(|g| g.size().x));
+        let size = Vec2::new(wide.fold(0.0, f32::max), head + gap + body) + Vec2::splat(2.0 * MARGIN);
+        let card = card_rect(at, size, clear);
+        let mut asked = None;
+        if pinned {
+            Self::frame_of(ui, "place", card, true);
+            asked = Self::cross(ui, card, "place").then_some(Asked::Close);
+        } else {
+            p.rect(card, 6.0, BACK, Stroke::new(1.0, BORDER), StrokeKind::Inside);
+        }
+        let (left, mut y) = (card.left() + MARGIN, card.top() + MARGIN);
+        let write = |x: f32, y: f32, g: Arc<egui::Galley>| p.galley(Pos2::new(x, y), g, TEXT);
+        write(left, y, title.clone());
+        if let Some(kind) = kind {
+            write(left, y + title.size().y + 1.0, kind);
+        }
+        y += head + gap;
+        for (icon, line) in rules {
+            let height = rule_height(&line);
+            pins::condition(&p, icon, Pos2::new(left + 9.0, y + 9.0), 12.0);
+            write(left + 24.0, y + (18.0 - line.size().y).max(0.0) / 2.0, line);
+            y += height;
+        }
+        for line in remarks {
+            let height = line.size().y + 4.0;
+            write(left, y, line);
+            y += height;
+        }
+        asked
     }
 
     /// What is behind a number, one line each.
@@ -234,9 +285,9 @@ impl MapApp {
                 Some((quest, _)) => {
                     let portrait = Rect::from_center_size(icon, Vec2::splat(28.0));
                     self.picture(&p, picture_of(&quest.trader, false), portrait, true, wanted);
-                    pins::badge(&p, layer, m.task, icon + Vec2::splat(11.0), 7.0, 1.0);
+                    pins::badge_of(&p, m, icon + Vec2::splat(11.0), 8.0);
                 }
-                None => pins::badge(&p, layer, m.task, icon, 11.0, 1.0),
+                None => pins::badge_of(&p, m, icon, 11.0),
             }
             let (name, detail) = self.line_of(m);
             let x = row.left() + 42.0;

@@ -1,5 +1,7 @@
 //! Conditions of the extracts in words, and the quests of the map.
 
+use super::icons::Icon;
+use super::pins::rule_icon;
 use super::{MapApp, Panel, has_keyboard};
 use crate::map::paint::MUTED;
 use crate::ui_kit::GOLD;
@@ -60,6 +62,15 @@ impl MapApp {
             Rule::After(minutes) => with("rule_after", &minutes.to_string()),
             Rule::Chance(percent) => with("rule_chance", &percent.to_string()),
             Rule::Unknown => self.t("rule_unknown").to_owned(),
+            Rule::Sometimes => self.t("rule_sometimes").to_owned(),
+            Rule::Window(from, to) => self.t("rule_window").replace("{from}", &from.to_string()).replace("{to}", &to.to_string()),
+            Rule::Skill(skill, level) => {
+                // One this version does not know keeps its English name.
+                let name = self.texts.find(&format!("map.skill_{}", skill.to_lowercase())).unwrap_or(skill);
+                self.t("rule_skill").replace("{skill}", name).replace("{level}", &level.to_string())
+            }
+            Rule::Activate => self.t("rule_activate").to_owned(),
+            Rule::Unclear => self.t("rule_unclear").to_owned(),
             Rule::Step(text) => text.clone(),
         }
     }
@@ -70,7 +81,7 @@ impl MapApp {
         let key = match rule {
             Rule::Pay { amount, currency } => return Some(format!("{}\u{A0}{currency}", grouped(*amount))),
             Rule::After(minutes) => return Some(format!("{minutes} min")),
-            Rule::Vehicle | Rule::Train(..) | Rule::Unknown => return None,
+            Rule::Vehicle | Rule::Train(..) | Rule::Window(..) | Rule::Sometimes | Rule::Unclear | Rule::Unknown => return None,
             Rule::Chance(percent) => return Some(format!("{percent}\u{A0}%")),
             // "(Co-op)", "(Flare)".
             Rule::Coop | Rule::Flare if name.contains('(') => return None,
@@ -80,7 +91,8 @@ impl MapApp {
             Rule::Key(_) => "tag_key",
             Rule::NoBackpack => "tag_no_backpack",
             Rule::NoArmor => "tag_no_armor",
-            Rule::Step(_) => "tag_step",
+            Rule::Step(_) | Rule::Activate => "tag_step",
+            Rule::Skill(..) => "tag_skill",
         };
         Some(self.t(key).to_owned())
     }
@@ -96,23 +108,27 @@ impl MapApp {
         parts.join(" · ")
     }
 
-    /// Lines of the card of a marker, under its name.
-    pub(super) fn details(&self, m: &Marker) -> Vec<String> {
-        let mut lines = Vec::new();
+    /// What the card of a marker says under its name: conditions with their
+    /// icon, then remarks.
+    pub(super) fn details<'a>(&'a self, m: &'a Marker) -> (Vec<(Icon, String)>, Vec<&'a str>) {
+        let rules = m.rules.iter().map(|r| (rule_icon(r), self.rule_text(r))).collect();
+        let mut remarks = Vec::new();
         if !m.detail.is_empty() {
-            lines.push(m.detail.clone());
+            remarks.push(m.detail.as_str());
         }
-        lines.extend(m.rules.iter().map(|r| format!("• {}", self.rule_text(r))));
         if matches!(m.layer, Layer::ExtractPmc | Layer::ExtractScav) {
             if m.rules.is_empty() {
-                lines.push(self.t("no_known_rule").to_owned());
+                remarks.push(self.t("no_known_rule"));
             }
-            if m.layer == Layer::ExtractPmc && self.source.mode == GameMode::Season && !self.map.as_ref().is_some_and(|m| m.season_complete)
+            if m.layer == Layer::ExtractPmc
+                && !m.defined
+                && self.source.mode == GameMode::Season
+                && !self.map.as_ref().is_some_and(|m| m.season_complete)
             {
-                lines.push(self.t("season_rules").to_owned());
+                remarks.push(self.t("season_rules"));
             }
         }
-        lines
+        (rules, remarks)
     }
 
     /// The quest brought out: under the cursor, else the chosen one.

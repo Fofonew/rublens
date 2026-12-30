@@ -3,7 +3,7 @@
 //! The data is the one of tarkov.dev: `maps` and `tasks`, with their
 //! translation files.
 
-use crate::extracts::{self, Reader, Rule};
+use crate::extracts::{self, Exit, Reader, Rule};
 use crate::{MapError, Vec3};
 use serde::Deserialize;
 use std::collections::{BTreeMap, HashMap};
@@ -91,13 +91,19 @@ pub struct Marker {
     /// Quest of an objective, and what is to be done there.
     pub quest: Option<String>,
     pub task: Option<Task>,
+    /// Extract of both sides: it has a marker in each layer.
+    pub shared: bool,
+    /// Extract whose conditions are the ones the game defines.
+    pub defined: bool,
 }
 
 /// What an objective asks for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Task {
-    /// Go there, or find something there.
-    Look,
+    /// Go there.
+    Visit,
+    /// Find something there.
+    Find,
     /// Leave an item.
     Plant,
     /// Leave a beacon.
@@ -110,7 +116,8 @@ pub enum Task {
 impl Task {
     fn of(kind: &str) -> Task {
         match kind {
-            "visit" | "findQuestItem" | "findItem" => Task::Look,
+            "visit" => Task::Visit,
+            "findQuestItem" | "findItem" => Task::Find,
             "plantItem" | "plantQuestItem" => Task::Plant,
             "mark" => Task::Mark,
             "shoot" => Task::Shoot,
@@ -130,6 +137,8 @@ impl Marker {
             rules: Vec::new(),
             quest: None,
             task: None,
+            shared: false,
+            defined: false,
         }
     }
 }
@@ -215,6 +224,7 @@ struct RawSpawn {
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "camelCase", default)]
 struct RawPlace {
+    id: Option<String>,
     position: Option<Vec3>,
     outline: Option<Vec<Vec3>>,
     name: Option<String>,
@@ -272,63 +282,76 @@ pub fn read_map(
     let data = serde_json::from_slice::<MapsFile>(json)?.data;
     let text = |k: &str| names.get(k).cloned().unwrap_or_else(|| k.to_owned());
     let all_names = data.maps.values().map(|m| (m.normalized_name.clone(), text(&m.name))).collect();
+    // Some variants do not say whose their extracts are; the map they come from does.
+    let base = data.maps.values().find(|m| m.normalized_name == extracts::base_map(key));
+    let sides: HashMap<String, String> =
+        base.iter().flat_map(|m| &m.extracts).filter_map(|e| e.name.clone().zip(e.faction.clone())).collect();
     let Some(map) = data.maps.into_values().find(|m| m.normalized_name == key) else { return Ok(None) };
     let named = |all: &HashMap<String, RawNamed>, id: Option<&str>| {
         id.and_then(|id| all.get(id))
             .map_or_else(String::new, |n| names.get(&n.name).cloned().unwrap_or_else(|| n.normalized_name.replace('-', " ")))
     };
     let mut markers = Vec::new();
-    let mut add = |layer, place: RawPlace, name: String, rules: Vec<Rule>| {
+    let add = |markers: &mut Vec<Marker>, layer, place: RawPlace, name: String| {
         let Some(position) = place.position.filter(Vec3::is_finite) else { return };
         let area = place.outline.filter(|o| o.len() >= 3 && o.iter().all(Vec3::is_finite));
-        markers.push(Marker { shape: area.map_or(Shape::Point, Shape::Area), rules, ..Marker::new(layer, position, name) });
+        markers.push(Marker { shape: area.map_or(Shape::Point, Shape::Area), ..Marker::new(layer, position, name) });
     };
     let prices: HashMap<String, bool> = map.extracts.iter().filter_map(|e| Some((e.name.clone()?, e.transfer_item.is_some()))).collect();
     for e in map.extracts {
         let id = e.name.clone().unwrap_or_default();
-        if extracts::replaced(&id, |n| prices.get(n).copied()) {
-            continue;
-        }
         let name = text(&id);
         let transfer = e.transfer_item.as_ref().map(|t| (t.item.as_str(), t.count.clamp(1.0, 1e9) as u32));
-        let rules = exits.rules(&map.normalized_name, &id, transfer, item_name);
+        let exit = Exit {
+            map_id: &map.id,
+            map: &map.normalized_name,
+            id: e.id.as_deref().unwrap_or_default(),
+            name: &id,
+            transfer,
+            replaced: extracts::replaced(&id, |n| prices.get(n).copied()),
+        };
+        let Some((rules, defined)) = exits.exit(&exit, item_name) else { continue };
         // Shared by both sides: shown with the PMC ones and the scav ones.
-        let (pmc, scav) = match e.faction.as_deref() {
+        let (pmc, scav) = match e.faction.as_ref().or_else(|| sides.get(&id)).map(String::as_str) {
             Some("scav") => (false, true),
             Some("pmc") => (true, false),
             _ => (true, true),
         };
+        let first = markers.len();
         if pmc && scav {
             let copy = RawPlace { position: e.position, outline: e.outline.clone(), ..RawPlace::default() };
-            add(Layer::ExtractScav, copy, name.clone(), rules.clone());
+            add(&mut markers, Layer::ExtractScav, copy, name.clone());
         }
-        add(if pmc { Layer::ExtractPmc } else { Layer::ExtractScav }, e, name, rules);
+        add(&mut markers, if pmc { Layer::ExtractPmc } else { Layer::ExtractScav }, e, name);
+        for m in &mut markers[first..] {
+            (m.rules, m.shared, m.defined) = (rules.clone(), pmc && scav, defined);
+        }
     }
     for t in map.transits {
         // Without a translation, the name is a technical one.
         let name = t.description.as_deref().and_then(|n| names.get(n)).filter(|n| !n.ends_with("_DESC")).cloned().unwrap_or_default();
-        add(Layer::Transit, t, name, Vec::new());
+        add(&mut markers, Layer::Transit, t, name);
     }
     for l in map.locks {
         let name = l.key.as_deref().and_then(item_name).unwrap_or_default();
-        add(Layer::Lock, l, name, Vec::new());
+        add(&mut markers, Layer::Lock, l, name);
     }
     for s in map.switches {
         // Without a translation, the name is a technical one.
         let name = s.name.as_deref().and_then(|n| names.get(n)).cloned().unwrap_or_default();
-        add(Layer::Switch, s, name, Vec::new());
+        add(&mut markers, Layer::Switch, s, name);
     }
     for h in map.hazards {
         let name = text(h.name.as_deref().unwrap_or_default());
-        add(Layer::Hazard, h, name, Vec::new());
+        add(&mut markers, Layer::Hazard, h, name);
     }
     for g in map.stationary_weapons {
         let name = named(&data.stationary_weapons, g.stationary_weapon.as_deref());
-        add(Layer::Gun, g, name, Vec::new());
+        add(&mut markers, Layer::Gun, g, name);
     }
     for c in map.loot_containers {
         let name = named(&data.loot_containers, c.loot_container.as_deref());
-        add(Layer::Container, c, name, Vec::new());
+        add(&mut markers, Layer::Container, c, name);
     }
     for s in map.btr_stops {
         markers.push(Marker::new(Layer::Btr, Vec3::new(s.x, s.y, s.z), text(&s.name)));
@@ -549,6 +572,8 @@ pub fn read_quests(
                         detail: detail.clone(),
                         quest: Some(task.id.clone()),
                         task: Some(Task::of(&o.kind)),
+                        shared: false,
+                        defined: false,
                         ..Marker::new(Layer::Quest, position, name.clone())
                     });
                 }
@@ -690,7 +715,7 @@ mod tests {
       "mobs":{"b":{"name":"bossBully","normalizedName":"reshala"}}}}"#;
 
     fn exits() -> Reader<'static> {
-        Reader { table: extracts::built_in(), mode: "regular", language: "en" }
+        Reader { table: extracts::built_in(), definitions: None, mode: "regular", language: "en" }
     }
 
     fn names(pairs: &[(&str, &str)]) -> Names {
@@ -735,6 +760,18 @@ mod tests {
             10,
         )
         .unwrap()
+    }
+
+    #[test]
+    fn a_variant_takes_the_sides_of_the_map_it_comes_from() {
+        let json = r#"{"data":{"maps":{
+            "A":{"id":"A","name":"A","normalizedName":"ground-zero","extracts":[
+                {"name":"car","faction":"pmc","position":{"x":1,"y":2,"z":3}},{"name":"gate","faction":"shared","position":{"x":1,"y":2,"z":3}}]},
+            "B":{"id":"B","name":"B","normalizedName":"ground-zero-21","extracts":[
+                {"name":"car","position":{"x":1,"y":2,"z":3}},{"name":"gate","position":{"x":1,"y":2,"z":3}}]}}}}"#;
+        let map = read_map(json.as_bytes(), "ground-zero-21", &names(&[]), &exits(), &|_| None).unwrap().unwrap();
+        let found: Vec<_> = map.markers.iter().map(|m| (m.layer, m.name.as_str(), m.shared)).collect();
+        assert_eq!(found, [(Layer::ExtractPmc, "car", false), (Layer::ExtractScav, "gate", true), (Layer::ExtractPmc, "gate", true)]);
     }
 
     #[test]
@@ -793,7 +830,7 @@ mod tests {
         assert_eq!(q.goals[0].keys, ["item K / item L"]);
         assert_eq!(q.goals[1].items, [("Q".to_owned(), "Folder".to_owned())]);
         assert!(q.goals[2].items.is_empty(), "too many to name");
-        assert_eq!(markers.iter().map(|m| m.task.unwrap()).collect::<Vec<_>>(), [Task::Plant, Task::Look, Task::Act]);
+        assert_eq!(markers.iter().map(|m| m.task.unwrap()).collect::<Vec<_>>(), [Task::Plant, Task::Find, Task::Act]);
     }
 
     #[test]

@@ -14,6 +14,7 @@ use ts_map::{MapData, Marker, Mesh, Projection, extracts, markers, meta};
 /// The maps change with the game patches: asked for again once a day.
 const FRESH: Duration = Duration::from_secs(24 * 3600);
 const EXTRACTS: &str = "extracts.json";
+const EXTRACT_RULES: &str = "extract-rules.json";
 /// Zoom level of the tiles: 8 × 8 of them, 16 MB on the graphics card.
 const TILE_ZOOM: u32 = 3;
 /// Portraits and items hardly ever change.
@@ -25,6 +26,8 @@ pub struct Source {
     pub base_url: String,
     /// Conditions of the extracts, kept up to date in the repository.
     pub extracts_url: String,
+    /// The same as the game defines them.
+    pub extract_rules_url: String,
     /// Portraits of the traders, pictures of the items.
     pub icons_url: String,
     pub cache_dir: PathBuf,
@@ -90,7 +93,13 @@ impl Source {
             tracing::info!("built-in conditions of the extracts used: {e:#}");
         }
         let table = extracts::newest(downloaded.as_ref().ok());
-        let data = self.data(&files, key, table);
+        let definitions = files.get(&self.extract_rules_url, EXTRACT_RULES).map_err(anyhow::Error::from);
+        let definitions = definitions.and_then(|json| Ok(readable(&files, EXTRACT_RULES, extracts::read_definitions(&json))?));
+        if let Err(e) = &definitions {
+            tracing::info!("extracts without the definitions of the game: {e:#}");
+        }
+        let definitions = definitions.ok();
+        let data = self.data(&files, key, table, definitions.as_ref());
         if let Err(e) = &data {
             tracing::warn!("markers of {key}: {e:#}");
         }
@@ -132,7 +141,7 @@ impl Source {
         tiles(&self.files(), meta, url)
     }
 
-    fn data(&self, files: &FileCache, key: &str, table: &extracts::Table) -> Result<MapData> {
+    fn data(&self, files: &FileCache, key: &str, table: &extracts::Table, definitions: Option<&extracts::Definitions>) -> Result<MapData> {
         let mode = self.mode.api_path();
         let file = |name: &str| format!("{mode}_{name}.json");
         let get = |name: &str| files.get(&format!("{}/{mode}/{name}", self.base_url), &file(name));
@@ -153,7 +162,7 @@ impl Source {
             .iter()
             .find_map(|m| DiskCache::new(&self.cache_dir).read::<NamesPayload>(&ResourceKey::ItemNames(*m, self.locale)))
             .map_or_else(|| NamesPayload { names: names("items") }, |e| e.payload);
-        let exits = extracts::Reader { table, mode, language: self.locale.code() };
+        let exits = extracts::Reader { table, definitions, mode, language: self.locale.code() };
         let maps = get("maps")?;
         let read = markers::read_map(&maps, key, &names("maps"), &exits, &|id| items.get(id, "Name").map(str::to_owned));
         let mut map = readable(files, &file("maps"), read)?.with_context(|| format!("{key} is not in the data"))?;

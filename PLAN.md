@@ -728,13 +728,13 @@ The invite code has 60 random bits. PBKDF2 derives from it the name of the topic
 
 | Source | Pros | Cons | Verdict |
 |---|---|---|---|
-| Rules of tarkovtracker.org | Complete, season included | Private repository; their documentation calls the route internal, not for third parties | ❌ |
+| Rules of tarkovtracker.org | Complete, season included | Their documentation calls the route internal: used since 0.19.0, with their agreement | ✅ |
 | `switches` of tarkov.dev | In the data already | Every extract of Customs is tied to the same lever: wrong | ❌ |
 | **`transferItem` of tarkov.dev** | Per game mode, always up to date | Only what is handed over | ✅ |
 | **Public copy of their data** (version 1.235, 2026-12-23, CC BY-NC 4.0) | Chances to be open; confirms the table | From before season 2 | ✅ chances only, not for the season |
 | **Table in `data/extracts.json`**, checked against the wiki | Keys, flares, co-op, gear, trains, levers | By hand | ✅ |
 
-Season 2 (2026-12-26) limits other extracts, but no open source lists them one by one. The card of a PMC extract says so in that mode. A car extract without a price while its twin (`_UN`) has one is hidden: it belongs to another mode.
+Season 2 (2026-12-26) limits other extracts. Without the rules of tarkovtracker.org, the card of a PMC extract says so in that mode. A car extract without a price while its twin (`_UN`) has one is hidden: it belongs to another mode.
 
 **Keeping them up to date.** The table is built in, and the application downloads the one of the main branch once a day: a correction needs no new version. It is used when its date is not older than the built-in one. A condition of an unknown type is shown as such rather than left out. A daily workflow compares tarkov.dev and the wiki with the last reviewed state and opens an issue. It corrects nothing: the wiki can be wrong. Embedding the site of tarkovtracker.org was rejected: a browser engine in memory, without the squad or the screenshots.
 
@@ -758,7 +758,7 @@ Season 2 (2026-12-26) limits other extracts, but no open source lists them one b
 
 **A window stays on its screen (0.17.2).** Reported by the user: moved to the second screen, the map opened on the one of the game at each raid. Its place was saved and read well, but FancyZones (PowerToys) has an option, "Move newly created windows to the current active monitor", that sends every window that shows up to the screen of the game. The new place could then be saved over the good one. A window that changes screen while the player neither drags it nor has it active is now put back, at most six times in a row. The window library ignores moves, so the event of Windows is listened to. Checked on a hidden desktop with a script that moves the window as FancyZones does, not yet with FancyZones itself.
 
-**Markers as icons (0.18.0).** Asked by the user, who prefers the look of the maps of TarkovTracker. `map.marker_style` chooses between the simple shapes, kept as the default, and pins with an icon. The icons are drawn by the program: those of TarkovTracker come from a private repository, and are not copied.
+**Markers as icons (0.18.0).** Asked by the user, who prefers the look of the maps of TarkovTracker. `map.marker_style` chooses between the simple shapes, kept as the default, and pins with an icon.
 
 - One pin for the spawns of a team. On Woods, 140 PMC points make 28 places at 20 m, and 27 at 50 m: the distance is not critical. Customs has 25 pins left.
 - Quest icons say what to do: find, leave an item, place a beacon, eliminate, act.
@@ -766,6 +766,14 @@ Season 2 (2026-12-26) limits other extracts, but no open source lists them one b
 - The card of a quest, in both styles, shows the trader, what to do, the items and the keys. Its buttons open the wiki and take the quest off the map. It stays while the cursor is on it.
 - Portraits and items come from the site of the item icons, when a card first shows them, and are kept 30 days.
 - Marking an objective as done is left out: the application only reads the tracker.
+
+**The elements of TarkovTracker (0.19.0).** The icons drawn by hand in 0.18.0 were not good enough, and two cards could cover each other. The user has the agreement of TarkovTracker.org to take the elements and the data of its map.
+
+- The icons are those of its map. They all come from Material Design Icons (Apache 2.0), so they can be in this repository. They are made at the size they are drawn at, to the pixel, from the triangles of `ts-map`: no new dependency.
+- Extracts take their conditions from `/api/tarkov/extract-requirements`, read without an account, at most once a day (`data.extract_rules_url`). It has the conditions of the season, and tells which extracts are not in a mode. Of the 174 extracts of the usual mode, 155 are in it; the others keep the former sources. `data/extracts.json` still says which key, which lever, and where flares are needed.
+- Ground Zero 21+ and the night Factory do not say whose their extracts are: it is taken from the map they come from. An extract of both sides had two markers at the same place, each with its card. It now has one.
+- One card at a time. An open card stays until it is closed, and pointing at another marker opens none over it. With the icons, pointing at an extract shows its name, and a click its conditions.
+- Without the network, or if the address changes, the map works as in 0.18.0.
 
 **Mouse over a panel (0.15.2).** The background of the panels let the mouse through: the wheel scrolled the list of quests and zoomed the map behind. The panels now take the mouse.
 

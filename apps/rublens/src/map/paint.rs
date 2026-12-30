@@ -9,7 +9,7 @@ use eframe::egui::{self, Align2, Color32, FontId, Mesh, Painter, Pos2, Rect, Sen
 use std::ops::Range;
 use std::sync::Arc;
 use ts_config::MarkerStyle;
-use ts_map::{Layer, Marker, Vec3};
+use ts_map::{Layer, Vec3};
 
 const GROUND: Color32 = crate::ui_kit::FIELD;
 pub const SHADE: Color32 = Color32::from_rgba_premultiplied(13, 21, 26, 222);
@@ -300,22 +300,31 @@ impl MapApp {
             (None, None) => on_the_way(),
         };
         let (mut asked, mut wanted, mut hover_card) = (None, Vec::new(), None);
-        if let Some((i, at)) = self.pinned.and_then(|i| Some((i, place(i)?))).filter(|(_, at)| screen.contains(*at)) {
-            match self.quest_card(ui, map, i, at, (screen, true), &mut wanted) {
-                Some((_, a)) => asked = a,
-                None => self.card(&p, &map.markers[i], at, screen, true),
-            }
+        // One card at a time: the one that was opened, else the one pointed at.
+        let pinned = self.pinned.and_then(|i| Some((i, place(i)?))).filter(|(_, at)| screen.contains(*at));
+        let group = self.group.as_ref().and_then(|g| Some((g, place(*g.first()?)?))).filter(|(_, at)| screen.contains(*at));
+        let open = pinned.is_some() || group.is_some();
+        if let Some(i) = pointed.filter(|i| icons && self.pinned != Some(*i))
+            && let Some(at) = place(i)
+            && (open || map.markers[i].quest.is_none())
+        {
+            self.name_pointed(&p, &map.markers[i], at);
         }
-        if let Some((group, at)) = self.group.as_ref().and_then(|g| Some((g, place(*g.first()?)?))).filter(|(_, at)| screen.contains(*at)) {
-            asked = asked.or(self.group_card(ui, map, group, at, screen, &mut wanted));
-        }
-        if let Some((i, at)) = pointed.filter(|i| self.pinned != Some(*i)).and_then(|i| Some((i, place(i)?))) {
-            match self.quest_card(ui, map, i, at, (screen, false), &mut wanted) {
-                Some((rect, a)) => {
-                    hover_card = Some((i, rect));
-                    asked = asked.or(a);
-                }
-                None => self.card(&p, &map.markers[i], pointer.unwrap_or(at), screen, false),
+        let pointed = pointed.filter(|_| !open);
+        if let Some((i, at)) = pinned {
+            asked = match self.quest_card(ui, map, i, at, (screen, true), &mut wanted) {
+                Some((_, asked)) => asked,
+                // Below its name.
+                None => self.place_card(ui, &map.markers[i], at + Vec2::new(0.0, if icons { 16.0 } else { 0.0 }), screen, true),
+            };
+        } else if let Some((group, at)) = group {
+            asked = self.group_card(ui, map, group, at, screen, &mut wanted);
+        } else if let Some((i, at)) = pointed.and_then(|i| Some((i, place(i)?))) {
+            if let Some((rect, a)) = self.quest_card(ui, map, i, at, (screen, false), &mut wanted) {
+                hover_card = Some((i, rect));
+                asked = a;
+            } else if !icons {
+                self.place_card(ui, &map.markers[i], at, screen, false);
             }
         }
         let quest = pointed.and_then(|i| map.markers[i].quest.clone());
@@ -500,7 +509,7 @@ impl MapApp {
                 let here = map.meta.floor_at(m.position) == self.floor;
                 // One quest brought out: the others step back.
                 let chosen = quest.is_some() && m.quest.as_deref() == quest;
-                if !chosen && m.quest.as_ref().is_some_and(|q| !self.quests_on.contains(q)) {
+                if !chosen && !self.is_drawn(i, m) {
                     continue;
                 }
                 let opacity = match quest {
@@ -590,34 +599,6 @@ impl MapApp {
         let same_map = same_image(&theirs.map, map);
         let raid = if self.on_raid_map() { self.raid.as_ref().and_then(|r| r.id.as_deref()) } else { None };
         same_map.then(|| m.position_on(&theirs.map, raid, now)).flatten()
-    }
-
-    /// What is known of a marker, beside `at`.
-    fn card(&self, p: &Painter, m: &Marker, at: Pos2, screen: Rect, pinned: bool) {
-        let details = self.details(m);
-        let layer = self.layer_name(m.layer);
-        let mut lines = vec![(if m.name.is_empty() { layer } else { &m.name }, 14.0, TEXT)];
-        if !m.name.is_empty() {
-            let color = if self.settings.marker_style == MarkerStyle::Icons { pins::accent(m.layer) } else { style(m.layer).1 };
-            lines.push((layer, 11.5, color));
-        }
-        lines.extend(details.iter().map(|d| (d.as_str(), 12.5, if d.starts_with('•') { TEXT } else { MUTED })));
-        let width = (self.clear(screen).width() * 0.6).clamp(160.0, 320.0);
-        let galleys: Vec<_> = lines
-            .into_iter()
-            .map(|(text, size, color)| (p.layout(text.to_owned(), FontId::proportional(size), color, width), color))
-            .collect();
-        let size =
-            Vec2::new(galleys.iter().map(|(g, _)| g.size().x).fold(0.0, f32::max), galleys.iter().map(|(g, _)| g.size().y + 2.0).sum())
-                + Vec2::new(18.0, 12.0);
-        let rect = super::details::card_rect(at, size, self.clear(screen));
-        p.rect(rect, 4.0, SHADE, Stroke::new(1.0, if pinned { GOLD } else { BORDER }), StrokeKind::Inside);
-        let mut y = rect.top() + 6.0;
-        for (galley, color) in galleys {
-            let h = galley.size().y + 2.0;
-            p.galley(Pos2::new(rect.left() + 9.0, y), galley, color);
-            y += h;
-        }
     }
 
     /// Floors, and the way back to the player, over the map.

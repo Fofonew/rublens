@@ -47,6 +47,16 @@ pub enum Rule {
     After(u32),
     /// Open in so many raids out of a hundred.
     Chance(u32),
+    /// Not open in every raid; how often is not known.
+    Sometimes,
+    /// A train arrives between these two moments (minutes since the start of the raid).
+    Window(u32, u32),
+    /// Level of a skill, named in English.
+    Skill(String, u32),
+    /// Something to turn on or to open first, not known here.
+    Activate,
+    /// There is a condition, and no source says which.
+    Unclear,
     /// Something to do first, in the words of the file.
     Step(String),
     /// Written for a later version: said rather than left out.
@@ -81,9 +91,75 @@ pub struct Table {
     maps: HashMap<String, HashMap<String, Vec<RawRule>>>,
 }
 
+/// Conditions as the game defines them, by the identifiers of the map and of
+/// the extract. They come from TarkovTracker.org, with its agreement.
+#[derive(Debug, Deserialize)]
+pub struct Definitions {
+    data: DefinitionsData,
+}
+
+#[derive(Debug, Deserialize)]
+struct DefinitionsData {
+    requirements: Requirements,
+}
+
+#[derive(Debug, Deserialize)]
+struct Requirements {
+    maps: HashMap<String, HashMap<String, Definition>>,
+}
+
+/// `rules` are for every mode. Without them, an extract is only there in the
+/// modes that have their own.
+#[derive(Debug, Deserialize)]
+struct Definition {
+    rules: Option<Vec<GameRule>>,
+    pvp: Option<Vec<GameRule>>,
+    seasonal: Option<Vec<GameRule>>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GameRule {
+    #[serde(rename = "type")]
+    kind: String,
+    item: Option<String>,
+    count: Option<u32>,
+    count_pve: Option<u32>,
+    #[serde(default)]
+    vehicle: bool,
+    percent: Option<u32>,
+    percent_pve: Option<u32>,
+    /// Seconds since the start of the raid.
+    min: Option<u32>,
+    max: Option<u32>,
+    min_pve: Option<u32>,
+    max_pve: Option<u32>,
+    skill: Option<String>,
+    level: Option<u32>,
+    slot: Option<String>,
+}
+
+/// Reads the definitions of the game.
+pub fn read_definitions(json: &[u8]) -> Result<Definitions, MapError> {
+    Ok(serde_json::from_slice(json)?)
+}
+
+/// An extract, as the data names it.
+pub struct Exit<'a> {
+    pub map_id: &'a str,
+    pub map: &'a str,
+    pub id: &'a str,
+    pub name: &'a str,
+    /// Item to hand over, and how many.
+    pub transfer: Option<(&'a str, u32)>,
+    /// Is it there, going by the other extracts? Used when it is not defined.
+    pub replaced: bool,
+}
+
 /// For whom the conditions are read.
 pub struct Reader<'a> {
     pub table: &'a Table,
+    pub definitions: Option<&'a Definitions>,
     /// Game mode, as tarkov.dev names it.
     pub mode: &'a str,
     /// Language of the interface.
@@ -92,6 +168,24 @@ pub struct Reader<'a> {
 
 const CURRENCIES: [(&str, &str); 3] =
     [("5449016a4bdc2d6f028b456f", "₽"), ("569668774bdc2da2298b4568", "€"), ("5696686a4bdc2da3298b456a", "$")];
+
+/// The map a variant comes from, whose exits it shares.
+pub fn base_map(map: &str) -> &str {
+    match map {
+        "night-factory" => "factory",
+        "ground-zero-21" => "ground-zero",
+        "the-lab-dark" => "the-lab",
+        other => other,
+    }
+}
+
+/// What has to be handed over: money, or an item.
+fn handed((id, count): (&str, u32), item_name: &dyn Fn(&str) -> Option<String>) -> Rule {
+    match CURRENCIES.iter().find(|(c, _)| *c == id) {
+        Some((_, currency)) => Rule::Pay { amount: count, currency },
+        None => Rule::Give { item: item_name(id).unwrap_or_default(), count },
+    }
+}
 
 /// Reads a downloaded file.
 pub fn read(json: &[u8]) -> Result<Table, MapError> {
@@ -112,20 +206,92 @@ pub fn newest(downloaded: Option<&Table>) -> &Table {
 }
 
 impl Reader<'_> {
+    /// Conditions of an extract, and are they those the game defines? `None`
+    /// when it is not in this mode.
+    pub fn exit(&self, e: &Exit, item_name: &dyn Fn(&str) -> Option<String>) -> Option<(Vec<Rule>, bool)> {
+        let defined = self.definitions.and_then(|d| d.data.requirements.maps.get(e.map_id)?.get(e.id));
+        let Some(defined) = defined else {
+            return (!e.replaced).then(|| (self.rules(e.map, e.name, e.transfer, item_name), false));
+        };
+        let own = if self.mode == "pvp-season" { &defined.seasonal } else { &defined.pvp };
+        let rules = defined.rules.as_ref().or(own.as_ref())?;
+        Some((self.merged(rules, self.rules(e.map, e.name, None, item_name), item_name), true))
+    }
+
+    /// The definitions of the game, with what only the table knows: which key,
+    /// what to turn on, the flares.
+    fn merged(&self, rules: &[GameRule], table: Vec<Rule>, item_name: &dyn Fn(&str) -> Option<String>) -> Vec<Rule> {
+        let pve = self.mode == "pve";
+        let pick = |all: Option<u32>, own: Option<u32>| if pve { own.or(all) } else { all };
+        let mut out: Vec<Rule> = Vec::new();
+        for r in rules {
+            let item = r.item.as_deref();
+            let count = pick(r.count, r.count_pve).unwrap_or(1);
+            let between = || Some((pick(r.min, r.min_pve)? / 60, pick(r.max, r.max_pve)? / 60));
+            let rule = match r.kind.as_str() {
+                "transfer" => item.map(|id| handed((id, count), item_name)),
+                "item" => item.map(|id| Rule::Carry(item_name(id).unwrap_or_default())),
+                "coop" => Some(Rule::Coop),
+                "chance" => match pick(r.percent, r.percent_pve) {
+                    Some(100..) => continue,
+                    Some(percent @ 1..) => Some(Rule::Chance(percent)),
+                    _ => Some(Rule::Sometimes),
+                },
+                "timer" => between().map(|(from, _)| Rule::After(from)),
+                "train" => between().map(|(from, to)| Rule::Window(from, to)),
+                "skill" => r.skill.clone().zip(r.level).map(|(skill, level)| Rule::Skill(skill, level)),
+                "empty" => match r.slot.as_deref() {
+                    Some("Backpack") => Some(Rule::NoBackpack),
+                    Some("ArmorVest") => Some(Rule::NoArmor),
+                    _ => None,
+                },
+                "activation" => Some(Rule::Activate),
+                _ => None,
+            };
+            out.push(rule.unwrap_or(Rule::Unclear));
+            if r.vehicle {
+                out.push(Rule::Vehicle);
+            }
+        }
+        let varies = out.iter().any(|r| matches!(r, Rule::Sometimes | Rule::Chance(_) | Rule::Unclear));
+        let (sometimes, activate) = (out.contains(&Rule::Sometimes), out.contains(&Rule::Activate));
+        for rule in table {
+            match &rule {
+                Rule::Key(key) => out.retain(|r| *r != Rule::Carry(key.clone())),
+                Rule::Flare | Rule::Step(_) => {}
+                Rule::GreenFlares if varies => {}
+                Rule::Chance(_) if sometimes => {}
+                // What the thing to activate needs.
+                Rule::Carry(_) if activate => {}
+                _ => continue,
+            }
+            out.push(rule);
+        }
+        // What is said better by another one.
+        let has = |out: &[Rule], f: fn(&Rule) -> bool| out.iter().any(f);
+        if has(&out, |r| matches!(r, Rule::Step(_) | Rule::Key(_) | Rule::Flare)) {
+            out.retain(|r| *r != Rule::Activate);
+        }
+        if has(&out, |r| matches!(r, Rule::GreenFlares | Rule::Chance(_))) {
+            out.retain(|r| *r != Rule::Sometimes);
+        }
+        if has(&out, |r| *r != Rule::Unclear) {
+            out.retain(|r| *r != Rule::Unclear);
+        }
+        let mut once: Vec<Rule> = Vec::new();
+        for rule in out {
+            if !once.contains(&rule) {
+                once.push(rule);
+            }
+        }
+        once
+    }
+
     /// Conditions of the extract `name` of `map`; `transfer` is the item to
     /// hand over, and how many.
     pub fn rules(&self, map: &str, name: &str, transfer: Option<(&str, u32)>, item_name: &dyn Fn(&str) -> Option<String>) -> Vec<Rule> {
-        // The variants share the exits of the map they come from.
-        let map = match map {
-            "night-factory" => "factory",
-            "ground-zero-21" => "ground-zero",
-            "the-lab-dark" => "the-lab",
-            other => other,
-        };
-        let handed = transfer.map(|(id, count)| match CURRENCIES.iter().find(|(c, _)| *c == id) {
-            Some((_, currency)) => Rule::Pay { amount: count, currency },
-            None => Rule::Give { item: item_name(id).unwrap_or_default(), count },
-        });
+        let map = base_map(map);
+        let handed = transfer.map(|t| handed(t, item_name));
         let known = self.table.maps.get(map).and_then(|m| m.get(name)).into_iter().flatten();
         let known = known.filter(|r| r.modes.as_ref().is_none_or(|m| m.iter().any(|m| m == self.mode)));
         handed.into_iter().chain(known.map(|r| self.rule(r, item_name).unwrap_or(Rule::Unknown))).collect()
@@ -165,7 +331,7 @@ mod tests {
     use super::*;
 
     fn reader<'a>(table: &'a Table, mode: &'a str) -> Reader<'a> {
-        Reader { table, mode, language: "fr" }
+        Reader { table, definitions: None, mode, language: "fr" }
     }
 
     #[test]
@@ -216,6 +382,58 @@ mod tests {
         }
         assert!(std::ptr::eq(newest(None), built_in()));
         assert!(read(b"<html>").is_err());
+    }
+
+    #[test]
+    fn the_definitions_of_the_game_come_first() {
+        let json = r#"{"data":{"requirements":{"sources":{},"maps":{"M":{
+            "car":{"name":"x","pvp":[{"type":"transfer","item":"5449016a4bdc2d6f028b456f","count":20000,"countPve":5000,"vehicle":true},{"type":"chance","percent":50,"percentPve":100}]},
+            "un":{"name":"x","seasonal":[{"type":"transfer","item":"569668774bdc2da2298b4568","count":150,"vehicle":true}]},
+            "zb":{"name":"x","rules":[{"type":"item","item":"6aa2f6565d82e97ee9076820","count":1},{"type":"activation"},{"type":"unknown"},{"type":"chance","percent":0}]},
+            "train":{"name":"x","rules":[{"type":"train","min":900,"max":1200},{"type":"timer","min":600,"max":605}]},
+            "odd":{"name":"x","rules":[{"type":"empty","slot":"Headwear"}]},
+            "swim":{"name":"x","rules":[{"type":"skill","skill":"Endurance","level":7},{"type":"empty","slot":"Backpack"},{"type":"activation"}]},
+            "free":{"name":"x","rules":[]}}}}}}"#;
+        let definitions = read_definitions(json.as_bytes()).unwrap();
+        let of = |mode, id, name, replaced| {
+            let reader = Reader { definitions: Some(&definitions), ..reader(built_in(), mode) };
+            let exit = Exit { map_id: "M", map: "customs", id, name, transfer: Some(("note", 1)), replaced };
+            reader.exit(&exit, &|_| Some("item".into())).map(|(rules, _)| rules)
+        };
+        assert_eq!(of("regular", "car", "x", true).unwrap(), [Rule::Pay { amount: 20000, currency: "₽" }, Rule::Vehicle, Rule::Chance(50)]);
+        assert_eq!(of("pve", "car", "x", false).unwrap(), [Rule::Pay { amount: 5000, currency: "₽" }, Rule::Vehicle]);
+        assert_eq!((of("pvp-season", "car", "x", false), of("regular", "un", "x", false)), (None, None), "not in this mode");
+        assert!(of("pvp-season", "un", "x", false).is_some());
+        let zb = of("regular", "zb", "ex_customs_pmc_zb1013", false).unwrap();
+        assert!(matches!(&zb[..], [Rule::Sometimes, Rule::Key(k), Rule::Step(_)] if k == "item"), "the table names the key: {zb:?}");
+        assert_eq!(of("regular", "train", "x", false).unwrap(), [Rule::Window(15, 20), Rule::After(10)]);
+        assert_eq!(of("regular", "odd", "x", false).unwrap(), [Rule::Unclear]);
+        assert_eq!(of("regular", "swim", "x", false).unwrap(), [Rule::Skill("Endurance".into(), 7), Rule::NoBackpack, Rule::Activate]);
+        assert_eq!(of("regular", "free", "x", false).unwrap(), []);
+        // Not defined: what is handed over and the table, as before.
+        assert_eq!(of("regular", "new", "x", false).unwrap(), [Rule::Give { item: "item".into(), count: 1 }]);
+        assert_eq!(of("regular", "new", "x", true), None);
+        assert!(read_definitions(b"{}").is_err());
+    }
+
+    #[test]
+    fn the_table_completes_the_definitions_without_contradicting_them() {
+        let read = |rules: &str| {
+            let json = format!(r#"{{"data":{{"requirements":{{"maps":{{"M":{{"e":{{"rules":{rules}}}}}}}}}}}}}"#);
+            read_definitions(json.as_bytes()).unwrap()
+        };
+        let of = |map, name, rules: &str| {
+            let definitions = read(rules);
+            let reader = Reader { definitions: Some(&definitions), ..reader(built_in(), "regular") };
+            let exit = Exit { map_id: "M", map, id: "e", name, transfer: None, replaced: false };
+            reader.exit(&exit, &|_| Some("card".into())).unwrap().0
+        };
+        let safe = of("interchange", "ex_interchange_pmc_saferoom", r#"[{"type":"activation"}]"#);
+        assert!(matches!(&safe[..], [Rule::Carry(c), Rule::Step(_)] if c == "card"), "the card to swipe is named: {safe:?}");
+        assert_eq!(of("woods", "ZB-016", r#"[{"type":"timer","min":600,"max":605}]"#), [Rule::After(10)], "a set time, not flares");
+        assert!(of("woods", "ZB-016", r#"[{"type":"chance","percent":66}]"#).contains(&Rule::GreenFlares));
+        let ccp = of("shoreline", "CCP Temporary", r#"[{"type":"chance","percent":0}]"#);
+        assert!(ccp.contains(&Rule::Chance(50)) && !ccp.contains(&Rule::Sometimes), "{ccp:?}");
     }
 
     #[test]

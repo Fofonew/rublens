@@ -8,6 +8,7 @@
 
 mod cards;
 mod details;
+mod icons;
 mod load;
 mod paint;
 mod panels;
@@ -907,6 +908,7 @@ fn source(settings: &Settings, paths: &AppPaths, locale: Locale) -> Source {
     Source {
         base_url: settings.data.base_url.clone(),
         extracts_url: settings.data.extracts_url.clone(),
+        extract_rules_url: settings.data.extract_rules_url.clone(),
         icons_url: settings.data.icons_url.clone(),
         cache_dir: paths.cache_dir.clone(),
         timeout: Duration::from_secs(settings.data.request_timeout_secs),
@@ -1049,16 +1051,20 @@ fn demo(paths: &AppPaths, locale: Locale, panel: Panel, file: &std::path::Path) 
 
 /// The markers as icons, with the card of a quest or the list of a group.
 #[cfg(test)]
-fn icons(paths: &AppPaths, locale: Locale, key: &str, group: bool, file: &std::path::Path) -> Result<()> {
+fn icons(paths: &AppPaths, locale: Locale, key: &str, open: &str, file: &std::path::Path) -> Result<()> {
     let mut settings = Settings::default();
     settings.map.marker_style = ts_config::MarkerStyle::Icons;
-    settings.map.layers = Layer::ALL.iter().filter(|l| **l != Layer::Container).map(|l| l.id().to_owned()).collect();
+    settings.general.game_mode = ts_core::GameMode::Season;
+    settings.map.layers =
+        Layer::ALL.iter().filter(|l| ![Layer::Container, Layer::SpawnScav].contains(l)).map(|l| l.id().to_owned()).collect();
     let mut app = offscreen(&settings, paths, locale, key)?;
     // Without a tracker, no quest is ticked.
     app.quests_on = app.map.iter().flat_map(|m| &m.quests).map(|q| q.id.clone()).collect();
     let map = app.map.as_ref().expect("loaded");
     let quests: Vec<usize> = (0..map.markers.len()).filter(|i| map.markers[*i].quest.is_some()).collect();
-    if group {
+    if open == "extract" {
+        app.pinned = (0..map.markers.len()).max_by_key(|i| map.markers[*i].rules.len());
+    } else if open == "group" {
         let zoom = 1.6 * 768.0 / map_area(map).height();
         app.group = app.groups(map, Layer::Quest, zoom).into_iter().max_by_key(Vec::len);
     } else {
@@ -1081,7 +1087,7 @@ fn icons(paths: &AppPaths, locale: Locale, key: &str, group: bool, file: &std::p
         app.on_ready(ready);
     }
     // The smallest window: the buttons of the card must still be there.
-    let size = if key == "woods" && !group { (840, 520) } else { (2000, 1600) };
+    let size = if open == "small" { (840, 520) } else { (2000, 1600) };
     shoot(app, size, file)
 }
 
@@ -1128,8 +1134,8 @@ mod tests {
         demo(&paths, Locale::Fr, Panel::Layers, &dir.join("layers.png")).unwrap();
         demo(&paths, Locale::Fr, Panel::Squad, &dir.join("squad.png")).unwrap();
         demo(&paths, Locale::Fr, Panel::Quests, &dir.join("quests.png")).unwrap();
-        for (key, group) in [("customs", false), ("woods", true), ("woods", false)] {
-            icons(&paths, Locale::Fr, key, group, &dir.join(format!("icons-{key}-{group}.png"))).unwrap();
+        for (key, open) in [("customs", "quest"), ("woods", "group"), ("woods", "small"), ("woods", "extract")] {
+            icons(&paths, Locale::Fr, key, open, &dir.join(format!("icons-{key}-{open}.png"))).unwrap();
         }
     }
 
@@ -1305,6 +1311,8 @@ mod tests {
             rules: Vec::new(),
             quest: Some(q.into()),
             task: None,
+            shared: false,
+            defined: false,
         };
         map.markers = vec![marker("a", 0.0), marker("b", 0.5)];
         map.quests = vec![quest("a", vec![0]), quest("b", vec![1])];
@@ -1351,6 +1359,8 @@ mod tests {
             rules: Vec::new(),
             quest: q.map(str::to_owned),
             task: None,
+            shared: false,
+            defined: false,
         };
         map.markers = markers.iter().map(marker).collect();
         map.quests = markers.iter().enumerate().filter_map(|(i, (_, q, _))| Some(quest((*q)?, vec![i]))).collect();
@@ -1366,6 +1376,38 @@ mod tests {
 
     fn point_at(app: &mut MapApp, at: egui::Pos2) {
         frames(app, [vec![egui::Event::PointerMoved(at)], vec![]]);
+    }
+
+    #[test]
+    fn an_extract_of_both_sides_has_one_marker_and_one_card() {
+        for style in [ts_config::MarkerStyle::Icons, ts_config::MarkerStyle::Shapes] {
+            let mut app = with_icons(&[(Layer::ExtractScav, None, 0.0), (Layer::ExtractPmc, None, 0.0), (Layer::Quest, Some("q"), 3.0)]);
+            app.settings.marker_style = style;
+            app.settings.layers = [Layer::ExtractPmc, Layer::ExtractScav, Layer::Quest].map(|l| l.id().to_owned()).to_vec();
+            for m in &mut app.map.as_mut().unwrap().markers[..2] {
+                m.shared = true;
+            }
+            let drawn = |app: &MapApp| {
+                let map = app.map.as_ref().unwrap();
+                map.markers
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, m)| app.layer_on(m.layer) && app.is_drawn(*i, m))
+                    .map(|(i, _)| i)
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(drawn(&app), [1, 2]);
+            // Beside its card, another marker opens none over it.
+            app.pick(Some(1));
+            let quest = place_of(&app, 2);
+            point_at(&mut app, quest);
+            assert_eq!((app.pinned, app.hover_card), (Some(1), None));
+            app.pick(None);
+            point_at(&mut app, quest);
+            assert!(app.hover_card.is_some());
+            app.settings.layers.remove(0);
+            assert_eq!(drawn(&app), [0, 2], "without the PMC ones, it is a Scav one");
+        }
     }
 
     #[test]
@@ -1630,6 +1672,8 @@ mod tests {
             rules: vec![ts_map::Rule::Key("K".into()), ts_map::Rule::Coop],
             quest: quest.map(str::to_owned),
             task: None,
+            shared: false,
+            defined: false,
         };
         map.markers = vec![marker(None), marker(Some("q"))];
         assert_eq!(app.caption(&map.markers[0]), "ZB-1013 · key · co-op");
