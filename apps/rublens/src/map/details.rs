@@ -263,7 +263,9 @@ impl MapApp {
                     }
                     for g in &q.goals {
                         let text = if g.text.is_empty() { self.layer_name(Layer::Quest) } else { &g.text };
-                        let row = ui.add(egui::Button::new(RichText::new(text).color(MUTED).size(11.5)).frame(false).wrap());
+                        let row = ui.add(
+                            egui::Button::new(RichText::new(self.goal_text(text, g.optional)).color(MUTED).size(11.5)).frame(false).wrap(),
+                        );
                         if row.hovered() {
                             hovered = Some(q.id.clone());
                         }

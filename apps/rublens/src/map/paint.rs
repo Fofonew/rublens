@@ -302,7 +302,7 @@ impl MapApp {
         let (mut asked, mut wanted, mut hover_card) = (None, Vec::new(), None);
         // One card at a time: the one that was opened, else the one pointed at.
         let pinned = self.pinned.and_then(|i| Some((i, place(i)?))).filter(|(_, at)| screen.contains(*at));
-        let group = self.group.as_ref().and_then(|g| Some((g, place(*g.first()?)?))).filter(|(_, at)| screen.contains(*at));
+        let group = self.group.as_ref().map(|g| (g, view.to_screen(screen, pins::middle(map, g)))).filter(|(_, at)| screen.contains(*at));
         let open = pinned.is_some() || group.is_some();
         if let Some(i) = pointed.filter(|i| icons && self.pinned != Some(*i))
             && let Some(at) = place(i)
@@ -518,6 +518,7 @@ impl MapApp {
                     _ if here => 1.0,
                     _ => ELSEWHERE,
                 };
+                let r = pins::weight(m) * r;
                 let r = if chosen || self.pinned == Some(i) { r * 1.35 } else { r };
                 let (_, color) = style(layer);
                 if let ts_map::Shape::Area(corners) = &m.shape {

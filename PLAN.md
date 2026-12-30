@@ -784,6 +784,10 @@ Season 2 (2026-12-26) limits other extracts. Without the rules of tarkovtracker.
 - Not told by the tracker, so not checked: the chapters of the story and the loyalty levels a quest asks for. A few quests may show as open too early.
 - The list is a panel, like the others: nothing comes up by itself over the map. The names of the squad are not beside the items, as the squad does not share its quests.
 
+**Optional objectives (0.20.1).** 37 objectives with a place are optional, as the apartment of Glory to CPSU on Streets. They looked like the others, and were taken for wrong places. Their marker is smaller, and the card, the list of a number and the Quests panel say so. They are not hidden: many help to find the place of the next objective.
+
+**Numbers and places (0.20.1).** A number was drawn exactly on its first marker, so that a quest seemed to have taken the place of its neighbours, and choosing one of these only lit the number. The number is now in the middle of its markers, and the quest brought out is drawn at its own places, over the numbers, unless its number is already there. Numbers that would touch make one. Checked at the same time: names, texts and places of the season quests are the same in TarkovTracker and tarkov.dev, but for a few (the bunker of Ice Cream Cones is right in TarkovTracker only).
+
 **Mouse over a panel (0.15.2).** The background of the panels let the mouse through: the wheel scrolled the list of quests and zoomed the map behind. The panels now take the mouse.
 
 **Screenshots removed after the raid (0.15.1).** Off by default, as it touches the files of the player. The main program does it, since the map may be closed. It takes the files whose name holds a position and a minute of the raid, and moves them to the Recycle Bin. A game that closes in a raid does not start it: its log stays as it was until the game starts again.

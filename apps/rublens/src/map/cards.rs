@@ -61,6 +61,11 @@ impl MapApp {
         }
     }
 
+    /// Words of an objective, that say when the quest can do without it.
+    pub(super) fn goal_text(&self, text: &str, optional: bool) -> String {
+        if optional { format!("{} · {text}", self.t("optional")) } else { text.to_owned() }
+    }
+
     fn task_name(&self, task: Option<Task>) -> &'static str {
         self.t(match task {
             None | Some(Task::Visit) => "task_visit",
@@ -147,7 +152,10 @@ impl MapApp {
         p.galley(Pos2::new(beside, below), trader, MUTED);
         y += head + 8.0;
         pins::badge_of(&p, m, Pos2::new(left + 8.0, y + 8.0), 8.0);
-        let kind = self.task_name(m.task).to_uppercase();
+        let mut kind = self.task_name(m.task).to_uppercase();
+        if m.optional {
+            kind = format!("{kind} · {}", self.t("optional").to_uppercase());
+        }
         p.text(Pos2::new(left + 22.0, y + 8.0), Align2::LEFT_CENTER, kind, FontId::proportional(11.0), MUTED);
         if cut {
             p.text(Pos2::new(card.right() - MARGIN, y + 8.0), Align2::RIGHT_CENTER, "…", FontId::proportional(13.0), MUTED);
@@ -296,7 +304,7 @@ impl MapApp {
                 p.galley(Pos2::new(x, row.center().y - name.size().y / 2.0), name, TEXT);
             } else {
                 p.galley(Pos2::new(x, row.top() + 3.0), name, TEXT);
-                p.galley(Pos2::new(x, row.top() + 20.0), line(detail, 11.5, MUTED), MUTED);
+                p.galley(Pos2::new(x, row.top() + 20.0), line(&self.goal_text(detail, m.optional), 11.5, MUTED), MUTED);
             }
         }
         if more > 0 {

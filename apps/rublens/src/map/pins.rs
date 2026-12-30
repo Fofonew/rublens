@@ -150,6 +150,12 @@ fn shine(p: &Painter, at: Pos2, r: f32, opacity: f32) {
     p.add(Shape::mesh(mesh));
 }
 
+/// Size of a marker beside the others: smaller when the quest can do
+/// without it.
+pub fn weight(m: &Marker) -> f32 {
+    if m.optional { 0.72 } else { 1.0 }
+}
+
 /// Center of the icon of a marker placed at `at`.
 fn head(layer: Layer, at: Pos2, r: f32) -> Pos2 {
     if style(layer, None).2 { at - Vec2::new(0.0, r * std::f32::consts::SQRT_2) } else { at }
@@ -229,9 +235,20 @@ pub fn spare_spawns(markers: &[Marker]) -> HashSet<usize> {
     spare
 }
 
+/// Place of a number on the map. On one of its markers, it would pass for that
+/// one and hide where the others are.
+pub(super) fn middle(map: &Loaded, group: &[usize]) -> [f32; 2] {
+    let places = group.iter().filter_map(|i| map.markers.get(*i)).map(|m| map.projection.to_map(m.position));
+    let [x, y] = places.fold([0.0, 0.0], |[x, y], p| [x + p[0], y + p[1]]);
+    let count = group.len().max(1) as f32;
+    [x / count, y / count]
+}
+
 /// Points closer than `reach` to the first one of a group join it. The place
 /// of the window on the map plays no part: a group does not change while the
 /// map is dragged.
+/// Drawn in the middle of their points, two groups may come to touch: they
+/// make one.
 fn gather(points: &[Pos2], reach: f32) -> Vec<Vec<usize>> {
     let mut groups: Vec<Vec<usize>> = Vec::new();
     for (i, at) in points.iter().enumerate() {
@@ -239,6 +256,15 @@ fn gather(points: &[Pos2], reach: f32) -> Vec<Vec<usize>> {
             Some(g) => g.push(i),
             None => groups.push(vec![i]),
         }
+    }
+    let center = |g: &[usize]| (g.iter().fold(Vec2::ZERO, |sum, i| sum + points[*i].to_vec2()) / g.len() as f32).to_pos2();
+    let mut centers: Vec<Pos2> = groups.iter().map(|g| center(g)).collect();
+    let touching = |c: &[Pos2]| (0..c.len()).find_map(|b| Some(((0..b).find(|a| c[*a].distance(c[b]) < reach)?, b)));
+    while let Some((a, b)) = touching(&centers) {
+        let joined = groups.remove(b);
+        centers.remove(b);
+        groups[a].extend(joined);
+        centers[a] = center(&groups[a]);
     }
     groups
 }
@@ -291,10 +317,37 @@ impl MapApp {
         self.is_listed(i, m) && !(m.shared && m.layer == Layer::ExtractScav && self.layer_on(Layer::ExtractPmc))
     }
 
+    /// Markers of `layer` to draw at their own place, whatever number counts
+    /// them: the chosen one and those of the quest brought out. A lit number
+    /// that is already there is left in sight, to open its list.
+    pub(super) fn apart(&self, map: &Loaded, layer: Layer, zoom: f32) -> Vec<usize> {
+        if !gathers(layer) {
+            return Vec::new();
+        }
+        let quest = self.quest_shown();
+        let of_quest = |m: &Marker| quest.is_some() && m.quest.as_deref() == quest;
+        let own = map.markers.iter().enumerate().filter(|(_, m)| m.layer == layer && of_quest(m)).map(|(i, _)| i);
+        let mut apart: Vec<usize> = self.gathered(map, layer, zoom, own.collect()).into_iter().flatten().collect();
+        let chosen = self.pinned.filter(|i| map.markers.get(*i).is_some_and(|m| m.layer == layer));
+        // The chosen one last, over the others.
+        let place = |i: usize| Pos2::from(map.projection.to_map(map.markers[i].position));
+        let near = 0.5 * RADIUS * self.settings.marker_size / zoom;
+        let mut numbers = self.groups(map, layer, zoom);
+        numbers.retain(|g| g.len() > 1 && g.iter().any(|i| of_quest(&map.markers[*i])));
+        let numbers: Vec<Pos2> = numbers.iter().map(|g| middle(map, g).into()).collect();
+        apart.retain(|i| Some(*i) != chosen && numbers.iter().all(|n| n.distance(place(*i)) > near));
+        apart.extend(chosen);
+        apart
+    }
+
     /// Markers of a layer on the map, those that share a number together.
     pub(super) fn groups(&self, map: &Loaded, layer: Layer, zoom: f32) -> Vec<Vec<usize>> {
         let listed = map.markers.iter().enumerate().filter(|(i, m)| m.layer == layer && self.is_drawn(*i, m));
-        let (listed, places): (Vec<usize>, Vec<Pos2>) = listed.map(|(i, m)| (i, Pos2::from(map.projection.to_map(m.position)))).unzip();
+        self.gathered(map, layer, zoom, listed.map(|(i, _)| i).collect())
+    }
+
+    fn gathered(&self, map: &Loaded, layer: Layer, zoom: f32, listed: Vec<usize>) -> Vec<Vec<usize>> {
+        let places: Vec<Pos2> = listed.iter().map(|i| Pos2::from(map.projection.to_map(map.markers[*i].position))).collect();
         let reach = if gathers(layer) { 2.1 * RADIUS * self.settings.marker_size / zoom } else { 0.0 };
         let of_markers = |group: Vec<usize>| distinct(&map.markers, &group.into_iter().map(|k| listed[k]).collect::<Vec<_>>());
         gather(&places, reach).into_iter().map(of_markers).collect()
@@ -365,7 +418,7 @@ impl MapApp {
         for layer in on {
             for group in self.groups(map, layer, view.zoom) {
                 let first = &map.markers[group[0]];
-                let at = on_screen(first.position);
+                let at = view.to_screen(screen, middle(map, &group));
                 if !screen.expand(r * 3.0).contains(at) {
                     continue;
                 }
@@ -376,6 +429,7 @@ impl MapApp {
                     point(at, r, Hit::Group(group));
                     continue;
                 }
+                let r = weight(first) * r;
                 let r = if brought_out(first) || self.pinned == Some(group[0]) { r * 1.25 } else { r };
                 pin(p, first, at, r, opacity(first));
                 point(head(layer, at, r), r, Hit::Marker(group[0]));
@@ -383,14 +437,13 @@ impl MapApp {
                     names.push((at + Vec2::new(0.0, 3.0), first.name.clone(), style_of(first).1, opacity(first)));
                 }
             }
-            // Over the numbers: the one chosen in a list, and the quests shown
-            // only for now.
-            let alone = |(i, m): &(usize, &Marker)| self.pinned == Some(*i) || (brought_out(m) && !self.is_listed(*i, m));
-            let of_layer = map.markers.iter().enumerate().filter(|(_, m)| m.layer == layer && gathers(layer));
-            for (i, m) in of_layer.filter(alone) {
+            // Over the numbers: the one chosen in a list, and the quest brought
+            // out, each at its own place.
+            for i in self.apart(map, layer, view.zoom) {
+                let m = &map.markers[i];
                 let at = on_screen(m.position);
                 if screen.expand(r * 3.0).contains(at) {
-                    pin(p, m, at, r * 1.25, 1.0);
+                    pin(p, m, at, weight(m) * r * 1.25, 1.0);
                     point(head(layer, at, r), r, Hit::Marker(i));
                 }
             }
@@ -420,6 +473,7 @@ mod tests {
             task: None,
             shared: false,
             defined: false,
+            optional: false,
         }
     }
 
@@ -456,6 +510,8 @@ mod tests {
         let at = |x: f32| Pos2::new(x, 0.0);
         assert_eq!(gather(&[at(0.0), at(50.0), at(8.0), at(55.0)], 10.0), [vec![0, 2], vec![1, 3]]);
         assert_eq!(gather(&[at(0.0), at(0.0)], 0.0).len(), 2, "never gathered");
+        // Middles at 4.5 and 11: the numbers would cover each other.
+        assert_eq!(gather(&[at(0.0), at(9.0), at(11.0)], 10.0), [vec![0, 1, 2]]);
         let of =
             |quest: &str, detail: &str| Marker { quest: Some(quest.into()), detail: detail.into(), ..marker(Layer::Quest, 0.0, 0.0, 0.0) };
         let markers = [of("a", "find"), of("a", "find"), of("a", "leave"), of("b", "find")];

@@ -1307,7 +1307,7 @@ mod tests {
             trader: String::new(),
             trader_name: String::new(),
             wiki_page: None,
-            goals: vec![ts_map::markers::Goal { text: id.into(), places, items: Vec::new(), keys: Vec::new() }],
+            goals: vec![ts_map::markers::Goal { text: id.into(), optional: false, places, items: Vec::new(), keys: Vec::new() }],
             bring: Vec::new(),
         }
     }
@@ -1328,6 +1328,7 @@ mod tests {
             task: None,
             shared: false,
             defined: false,
+            optional: false,
         };
         map.markers = vec![marker("a", 0.0), marker("b", 0.5)];
         map.quests = vec![quest("a", vec![0]), quest("b", vec![1])];
@@ -1376,6 +1377,7 @@ mod tests {
             task: None,
             shared: false,
             defined: false,
+            optional: false,
         };
         map.markers = markers.iter().map(marker).collect();
         map.quests = markers.iter().enumerate().filter_map(|(i, (_, q, _))| Some(quest((*q)?, vec![i]))).collect();
@@ -1466,6 +1468,57 @@ mod tests {
         // Straight to the bar of the window.
         point_at(&mut app, egui::pos2(300.0, 5.0));
         assert_eq!((app.hover_card, app.quest_shown()), (None, None));
+    }
+
+    /// Meters between two markers `pixels` apart on the screen.
+    fn meters(pixels: f32) -> f32 {
+        let app = with_icons(&[(Layer::Quest, Some("a"), 0.0), (Layer::Quest, Some("b"), 100.0)]);
+        pixels * 100.0 / place_of(&app, 0).distance(place_of(&app, 1))
+    }
+
+    #[test]
+    fn a_quest_counted_in_a_number_keeps_its_place() {
+        let mut app = with_icons(&[(Layer::Quest, Some("a"), 0.0), (Layer::Quest, Some("b"), meters(20.0))]);
+        let (a, b) = (place_of(&app, 0), place_of(&app, 1));
+        let number = a.lerp(b, 0.5);
+        // Off the middle, on the side away from the first marker.
+        click(&mut app, number + (b - a) * 0.4);
+        assert_eq!((app.group.as_deref(), app.pinned), (Some(&[0, 1][..]), None), "the number is between the two");
+        click(&mut app, egui::pos2(300.0, 5.0));
+        app.group = None;
+        app.quest_chosen = Some("b".into());
+        frames(&mut app, [vec![]]);
+        click(&mut app, b);
+        assert_eq!((app.group.as_deref(), app.pinned), (None, Some(1)), "brought out at its own place");
+        let map = app.map.as_ref().unwrap();
+        assert_eq!(app.groups(map, Layer::Quest, app.view.unwrap().zoom), [[0, 1]], "the number does not change");
+    }
+
+    #[test]
+    fn a_chosen_quest_leaves_its_number_in_sight() {
+        let mut app = with_icons(&[(Layer::Quest, Some("a"), 0.0), (Layer::Quest, Some("a"), 0.0)]);
+        app.map.as_mut().unwrap().markers[1].detail = "other objective".into();
+        app.quest_chosen = Some("a".into());
+        frames(&mut app, [vec![]]);
+        let at = place_of(&app, 0);
+        click(&mut app, at);
+        assert_eq!(app.group.as_deref(), Some(&[0, 1][..]), "two objectives at one place: their list opens");
+        app.answer(cards::Asked::Show(0));
+        let map = app.map.as_ref().unwrap();
+        assert_eq!(app.apart(map, Layer::Quest, app.view.unwrap().zoom), [0], "the one picked in the list is drawn");
+    }
+
+    #[test]
+    fn close_places_of_an_objective_are_drawn_once() {
+        let mut app =
+            with_icons(&[(Layer::Quest, Some("a"), 0.0), (Layer::Quest, Some("a"), 0.5), (Layer::Quest, Some("a"), meters(200.0))]);
+        app.quests_on.clear();
+        let of = |app: &MapApp| app.apart(app.map.as_ref().unwrap(), Layer::Quest, app.view.unwrap().zoom);
+        assert!(of(&app).is_empty());
+        app.quest_chosen = Some("a".into());
+        assert_eq!(of(&app), [0, 2]);
+        app.pinned = Some(1);
+        assert_eq!(of(&app).last(), Some(&1), "the chosen one is always there, over the others");
     }
 
     #[test]
@@ -1716,6 +1769,7 @@ mod tests {
             task: None,
             shared: false,
             defined: false,
+            optional: false,
         };
         map.markers = vec![marker(None), marker(Some("q"))];
         assert_eq!(app.caption(&map.markers[0]), "ZB-1013 · key · co-op");

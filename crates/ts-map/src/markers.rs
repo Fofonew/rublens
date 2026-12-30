@@ -95,6 +95,8 @@ pub struct Marker {
     pub shared: bool,
     /// Extract whose conditions are the ones the game defines.
     pub defined: bool,
+    /// Objective the quest can be finished without.
+    pub optional: bool,
 }
 
 /// What an objective asks for.
@@ -139,6 +141,7 @@ impl Marker {
             task: None,
             shared: false,
             defined: false,
+            optional: false,
         }
     }
 }
@@ -646,6 +649,8 @@ struct RawObjective {
     maps: Option<Vec<Id>>,
     #[serde(default)]
     count: Option<f64>,
+    #[serde(default)]
+    optional: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -718,6 +723,8 @@ pub struct Need {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Goal {
     pub text: String,
+    /// The quest can be finished without it.
+    pub optional: bool,
     pub places: Vec<usize>,
     /// Items to find, to leave or to use: identifier and name.
     pub items: Vec<(String, String)>,
@@ -776,6 +783,7 @@ pub fn read_quests(
         let left = |id: &String| over || progress.is_none_or(|p| !p.objectives.done.contains(id));
         for o in task.objectives.iter().filter(|o| left(&o.id)) {
             let detail = names.shown.get(&o.description).cloned().unwrap_or_default();
+            let optional = o.optional.unwrap_or_default();
             let before = markers.len();
             let mut add = |position: Vec3, shape| {
                 if position.is_finite() {
@@ -786,6 +794,7 @@ pub fn read_quests(
                         task: Some(Task::of(&o.kind)),
                         shared: false,
                         defined: false,
+                        optional,
                         ..Marker::new(Layer::Quest, position, name.clone())
                     });
                 }
@@ -831,7 +840,10 @@ pub fn read_quests(
             }
             // The same words for two objectives: one line.
             match goals.iter_mut().find(|g| g.text == detail) {
-                Some(known) => known.places.extend(places),
+                Some(known) => {
+                    known.places.extend(places);
+                    known.optional &= optional;
+                }
                 None => {
                     search.push(' ');
                     search.push_str(&detail);
@@ -839,7 +851,7 @@ pub fn read_quests(
                     let items = lists.chain(&o.quest_item).chain(&o.marker_item).filter_map(|id| Some((id.0.clone(), name(id)?))).collect();
                     let keys = o.required_keys.iter().flatten().map(|any| any.iter().filter_map(name).collect::<Vec<_>>().join(" / "));
                     let keys = keys.filter(|k| !k.is_empty()).collect();
-                    goals.push(Goal { text: detail, places: places.collect(), items, keys });
+                    goals.push(Goal { text: detail, optional, places: places.collect(), items, keys });
                 }
             }
         }
@@ -1026,7 +1038,7 @@ mod tests {
 
     const TASKS: &str = r#"{"data":{"tasks":{
       "T1":{"id":"T1","name":"T1 name","factionName":"Any","taskRequirements":[],"objectives":[
-        {"id":"O1","description":"O1","type":"visit","zones":[{"map":"M1","position":{"x":1,"y":2,"z":3}},{"map":"M2","position":{"x":9,"y":2,"z":3}}]},
+        {"id":"O1","description":"O1","type":"visit","optional":true,"zones":[{"map":"M1","position":{"x":1,"y":2,"z":3}},{"map":"M2","position":{"x":9,"y":2,"z":3}}]},
         {"id":"O2","description":"O2","type":"findQuestItem","possibleLocations":[{"map":"M1","positions":[{"x":5,"y":2,"z":3},{"x":5.2,"y":2,"z":3},{"x":50,"y":2,"z":3}]}]}]},
       "T2":{"id":"T2","name":"T2 name","minPlayerLevel":12,"factionName":"BEAR","taskRequirements":[{"task":"T1","status":["complete"]}],"objectives":[
         {"id":"O3","description":"O3","type":"mark","zones":[{"map":"M1","position":{"x":7,"y":2,"z":3}}]}]}}}}"#;
@@ -1134,6 +1146,30 @@ mod tests {
         assert_eq!(read(&p)[0], quest("A", true));
         let odd = r#"{"data":{"tasks":[{"id":1},{"id":"A"}]}}"#;
         assert!(read_tracker_tasks(odd.as_bytes(), objectives.as_bytes(), "pve").is_err(), "another format");
+    }
+
+    #[test]
+    fn an_objective_can_be_optional() {
+        let (list, markers) = quests(None);
+        let first = list.iter().find(|q| q.id == "T1").unwrap();
+        assert_eq!(first.goals.iter().map(|g| g.optional).collect::<Vec<_>>(), [true, false]);
+        let of = |goal: usize| markers[first.goals[goal].places[0] - 10].optional;
+        assert_eq!((of(0), of(1)), (true, false));
+        // Two objectives with the same words: optional when both are.
+        let merged = |second: &str| {
+            let zone = r#""zones":[{"map":"M1","position":{"x":1,"y":2,"z":3}}]"#;
+            let json = format!(
+                r#"{{"data":{{"tasks":{{"T":{{"id":"T","name":"T","objectives":[
+                  {{"id":"A","description":"same","type":"visit","optional":true,{zone}}},
+                  {{"id":"B","description":"same","type":"visit","optional":{second},{zone}}}]}}}}}}}}"#
+            );
+            let texts = Names::from([("same".to_owned(), "same".to_owned())]);
+            let none = Names::new();
+            let names = QuestNames { shown: &texts, english: &none, traders: &none, item: &|_| None };
+            let (quests, _) = read_quests(&read_tasks(json.as_bytes()).unwrap(), "M1", &names, None, 0);
+            quests[0].goals.iter().map(|g| g.optional).collect::<Vec<_>>()
+        };
+        assert_eq!((merged("true"), merged("false"), merged("null")), (vec![true], vec![false], vec![false]));
     }
 
     #[test]
