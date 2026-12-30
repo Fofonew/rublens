@@ -431,6 +431,7 @@ pub struct MapSettings {
     pub path: bool,
     /// Size of the markers and of their names (0.6 to 2).
     pub marker_size: f32,
+    pub marker_style: MarkerStyle,
     /// Layers shown (`extract_pmc`, `boss`...).
     pub layers: Vec<String>,
     /// Quests shown on the map or hidden by hand, by game mode (`pvp-season`)
@@ -459,6 +460,7 @@ impl Default for MapSettings {
             place_names: true,
             path: true,
             marker_size: 1.0,
+            marker_style: MarkerStyle::default(),
             layers: DEFAULT_LAYERS.map(str::to_owned).to_vec(),
             quests: BTreeMap::new(),
             window: None,
@@ -467,6 +469,17 @@ impl Default for MapSettings {
             squad: SquadSettings::default(),
         }
     }
+}
+
+/// How the markers of the map are drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MarkerStyle {
+    /// Small colored shapes, one per place, with their names.
+    #[default]
+    Shapes,
+    /// Pins with an icon. Those that are close become one, with their number.
+    Icons,
 }
 
 /// Place of a window, in physical pixels of the whole desktop.

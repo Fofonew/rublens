@@ -1,25 +1,26 @@
 //! Drawing of the map: image, markers, players.
 
 use super::view::View;
-use super::{CLOSEST, MapApp, map_area};
+use super::{CLOSEST, MapApp, map_area, pins};
 use crate::map::load::{Loaded, Picture};
 pub use crate::ui_kit::{BORDER, MUTED, TEXT};
 use crate::ui_kit::{GOLD, SELECTED};
 use eframe::egui::{self, Align2, Color32, FontId, Mesh, Painter, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, TextureId, Vec2};
 use std::ops::Range;
 use std::sync::Arc;
+use ts_config::MarkerStyle;
 use ts_map::{Layer, Marker, Vec3};
 
 const GROUND: Color32 = crate::ui_kit::FIELD;
-const SHADE: Color32 = Color32::from_rgba_premultiplied(13, 21, 26, 222);
+pub const SHADE: Color32 = Color32::from_rgba_premultiplied(13, 21, 26, 222);
 /// Light left on the main floor under another one.
 const UNDER: f32 = 0.35;
 /// Opacity of the markers of the other floors.
-const ELSEWHERE: f32 = 0.6;
+pub const ELSEWHERE: f32 = 0.6;
 /// Opacity of the other quests while one is brought out.
-const ASIDE: f32 = 0.25;
+pub const ASIDE: f32 = 0.25;
 /// Distance from the cursor to the marker it points at, in points.
-const REACH: f32 = 13.0;
+pub const REACH: f32 = 13.0;
 /// A position this old (seconds) is as faded as it gets.
 const OLD: f32 = 600.0;
 
@@ -49,6 +50,17 @@ pub struct Canvas {
     /// Bare positions, to check the projection.
     pub trail: Vec<Vec3>,
 }
+
+/// What the cursor points at.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Hit {
+    Marker(usize),
+    /// Markers under one number.
+    Group(Vec<usize>),
+}
+
+/// Name to write under a point: color of its marker, opacity.
+pub type Name = (Pos2, String, Color32, f32);
 
 #[derive(Clone, Copy, PartialEq)]
 enum Sign {
@@ -251,28 +263,62 @@ impl MapApp {
         let view = *view;
 
         self.image(&p, view, screen);
+        // Its number split, or is no longer on the map.
+        if !self.group_stands(view.zoom) {
+            self.group = None;
+        }
         let Some(map) = &self.map else { return };
         self.path(&p, map, view, screen);
         let mut written = Written::default();
+        // Under the icons, whose names have a frame.
+        let icons = self.settings.marker_style == MarkerStyle::Icons;
+        if icons && self.settings.place_names {
+            self.place_names(&p, map, view, screen, &mut Written::default());
+        }
         let hovered = self.markers(&p, map, view, screen, response.hover_pos(), &mut written);
-        if self.settings.place_names {
+        if !icons && self.settings.place_names {
             self.place_names(&p, map, view, screen, &mut written);
         }
         for v in &self.canvas.trail {
             p.circle_filled(view.to_screen(screen, map.projection.to_map(*v)), 2.5, Color32::from_rgb(255, 0, 255));
         }
         self.marks(&p, map, view, screen);
-        let pinned = self.pinned.and_then(|i| Some((i, map.markers.get(i)?)));
-        if let Some((_, m)) = pinned {
-            let at = view.to_screen(screen, map.projection.to_map(m.position));
-            if screen.contains(at) {
-                self.card(&p, m, at, screen, true);
+        // The card of a quest has buttons: it stays while the cursor is on it.
+        let pointer = ui.input(|i| i.pointer.hover_pos());
+        let place = |i: usize| map.markers.get(i).map(|m| view.to_screen(screen, map.projection.to_map(m.position)));
+        let on_card = self.hover_card.filter(|(_, r)| pointer.is_some_and(|at| r.contains(at))).map(|(i, _)| i);
+        // Nor does it close on the way from the marker to the card.
+        let on_the_way = || {
+            let ((i, r), at) = (self.hover_card?, pointer?);
+            let marker = place(i)?;
+            Rect::from_two_pos(marker, r.clamp(marker)).expand(6.0).contains(at).then_some(i)
+        };
+        let pointed = match (&hovered, on_card) {
+            (_, Some(i)) => Some(i),
+            (Some(Hit::Marker(i)), None) => Some(*i),
+            (Some(Hit::Group(_)), None) => None,
+            (None, None) => on_the_way(),
+        };
+        let (mut asked, mut wanted, mut hover_card) = (None, Vec::new(), None);
+        if let Some((i, at)) = self.pinned.and_then(|i| Some((i, place(i)?))).filter(|(_, at)| screen.contains(*at)) {
+            match self.quest_card(ui, map, i, at, (screen, true), &mut wanted) {
+                Some((_, a)) => asked = a,
+                None => self.card(&p, &map.markers[i], at, screen, true),
             }
         }
-        if let (Some(i), Some(at)) = (hovered.filter(|i| self.pinned != Some(*i)), response.hover_pos()) {
-            self.card(&p, &map.markers[i], at, screen, false);
+        if let Some((group, at)) = self.group.as_ref().and_then(|g| Some((g, place(*g.first()?)?))).filter(|(_, at)| screen.contains(*at)) {
+            asked = asked.or(self.group_card(ui, map, group, at, screen, &mut wanted));
         }
-        let quest = hovered.and_then(|i| map.markers[i].quest.clone());
+        if let Some((i, at)) = pointed.filter(|i| self.pinned != Some(*i)).and_then(|i| Some((i, place(i)?))) {
+            match self.quest_card(ui, map, i, at, (screen, false), &mut wanted) {
+                Some((rect, a)) => {
+                    hover_card = Some((i, rect));
+                    asked = asked.or(a);
+                }
+                None => self.card(&p, &map.markers[i], pointer.unwrap_or(at), screen, false),
+            }
+        }
+        let quest = pointed.and_then(|i| map.markers[i].quest.clone());
 
         let credit = self.t("credit").replace("{}", &map.meta.author);
         outlined(&p, screen.right_bottom() - Vec2::new(8.0, 5.0), Align2::RIGHT_BOTTOM, &credit, 10.0, MUTED);
@@ -288,15 +334,22 @@ impl MapApp {
         if let Some(text) = notice {
             outlined(&p, screen.center_top() + Vec2::new(0.0, 10.0), Align2::CENTER_TOP, text, 13.0, TEXT);
         }
+        let closed = self.hover_card.is_some() && hover_card.is_none();
+        self.hover_card = hover_card;
+        self.want_pictures(wanted);
         self.controls(ui, screen);
         if hovered.is_some() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
-        if response.hovered() {
+        // A card can close with the cursor already on a panel.
+        if response.hovered() || closed {
             self.hover_quest(quest);
         }
         if response.clicked() {
-            self.pick(hovered);
+            self.click(hovered);
+        }
+        if let Some(asked) = asked {
+            self.answer(asked);
         }
         if let Some(at) = response.interact_pointer_pos().filter(|_| response.secondary_clicked()) {
             self.toggle_place(view, screen, at);
@@ -422,7 +475,7 @@ impl MapApp {
 
     /// Markers, then players over them. Returns the index of the marker under
     /// the cursor.
-    fn markers(&self, p: &Painter, map: &Loaded, view: View, screen: Rect, cursor: Option<Pos2>, written: &mut Written) -> Option<usize> {
+    fn markers(&self, p: &Painter, map: &Loaded, view: View, screen: Rect, cursor: Option<Pos2>, written: &mut Written) -> Option<Hit> {
         let size = self.settings.marker_size;
         let r = 6.5 * size;
         let font = 12.0 * size;
@@ -437,9 +490,11 @@ impl MapApp {
             written.0.push(Rect::from_min_max(*at - Vec2::new(half, r * 1.6), *at + Vec2::new(half, r * 2.0 + font * 1.3)));
         }
 
-        let mut names: Vec<(Pos2, String, Color32, f32)> = Vec::new();
+        let mut names: Vec<Name> = Vec::new();
+        let icons = self.settings.marker_style == MarkerStyle::Icons;
+        let pinned = if icons { self.pins(p, map, view, screen, cursor, &mut names) } else { None };
         // The most useful layers are drawn last, over the others.
-        for &layer in on.iter().rev() {
+        for &layer in on.iter().rev().filter(|_| !icons) {
             for (i, m) in map.markers.iter().enumerate().filter(|(_, m)| m.layer == layer) {
                 let at = view.to_screen(screen, map.projection.to_map(m.position));
                 let here = map.meta.floor_at(m.position) == self.floor;
@@ -484,8 +539,12 @@ impl MapApp {
             }
         }
         for (at, name, color, opacity) in names.into_iter().rev().filter(|n| !n.1.is_empty()) {
-            let rect = Align2::CENTER_TOP.anchor_size(at, text_size(p, &name, font));
-            if written.free(rect) {
+            let size = text_size(p, &name, font);
+            let size = if icons { size + Vec2::new(12.0, 3.0) } else { size };
+            let rect = Align2::CENTER_TOP.anchor_size(at, size);
+            if icons && written.free(rect) {
+                pins::label(p, rect, &name, font, color, opacity);
+            } else if !icons && written.free(rect) {
                 outlined(p, at, Align2::CENTER_TOP, &name, font, color.gamma_multiply(opacity));
             }
         }
@@ -493,7 +552,7 @@ impl MapApp {
             arrow(p, at, heading, r * 1.35, color, opacity);
             outlined(p, at + Vec2::new(0.0, r * 1.7), Align2::CENTER_TOP, &text, font, color.gamma_multiply(opacity));
         }
-        hovered.map(|(_, i)| i)
+        pinned.or(hovered.map(|(_, i)| Hit::Marker(i)))
     }
 
     /// Everyone placed on this map, the player last: position, direction,
@@ -539,7 +598,8 @@ impl MapApp {
         let layer = self.layer_name(m.layer);
         let mut lines = vec![(if m.name.is_empty() { layer } else { &m.name }, 14.0, TEXT)];
         if !m.name.is_empty() {
-            lines.push((layer, 11.5, style(m.layer).1));
+            let color = if self.settings.marker_style == MarkerStyle::Icons { pins::accent(m.layer) } else { style(m.layer).1 };
+            lines.push((layer, 11.5, color));
         }
         lines.extend(details.iter().map(|d| (d.as_str(), 12.5, if d.starts_with('•') { TEXT } else { MUTED })));
         let width = (self.clear(screen).width() * 0.6).clamp(160.0, 320.0);

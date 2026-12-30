@@ -6,10 +6,12 @@
 //! a raid. The window never takes the focus from the game, except to type a
 //! name or a code.
 
+mod cards;
 mod details;
 mod load;
 mod paint;
 mod panels;
+mod pins;
 mod view;
 mod views;
 mod worker;
@@ -22,7 +24,7 @@ use crossbeam_channel::{Receiver, Sender, unbounded};
 use eframe::egui::{self, Rect, Vec2};
 pub use load::key_maps;
 use load::{Loaded, Picture, Source, TileImage};
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::time::{Duration, Instant, SystemTime};
 use ts_config::{AppPaths, ConfigStore, MapSettings, Settings, WindowPlace};
 use ts_core::Locale;
@@ -34,6 +36,8 @@ use view::View;
 use views::Views;
 use worker::{Order, Squad, Update, Worker};
 
+/// A picture that did not come is asked for again after this.
+const PICTURE_RETRY: Duration = Duration::from_secs(60);
 const LOCK: &str = "RublensMap";
 /// Map shown when there is no raid to choose one.
 const FIRST_MAP: &str = "customs";
@@ -235,6 +239,7 @@ enum Ready {
     /// With the number of the request.
     Map(Box<Result<Loaded>>, u32),
     Floor(String, usize, Result<TileImage>),
+    Picture(String, Result<egui::ColorImage>),
 }
 
 struct MapApp {
@@ -295,6 +300,16 @@ struct MapApp {
     copied: Option<Instant>,
     /// Marker whose card stays open.
     pinned: Option<usize>,
+    /// Markers whose list is open.
+    group: Option<Vec<usize>>,
+    /// Card under the cursor: its marker and its place.
+    hover_card: Option<(usize, Rect)>,
+    /// Spawn points that another one stands for.
+    spare_spawns: HashSet<usize>,
+    /// Portraits and items, by file. `None`: on their way, or not found.
+    pictures: HashMap<String, Option<egui::TextureHandle>>,
+    /// When each was last asked for.
+    pictures_asked: HashMap<String, Instant>,
     /// Quest brought out until another click, and the one under the cursor.
     quest_chosen: Option<String>,
     quest_hovered: Option<String>,
@@ -356,6 +371,11 @@ impl MapApp {
             moved: None,
             copied: None,
             pinned: None,
+            group: None,
+            hover_card: None,
+            spare_spawns: HashSet::new(),
+            pictures: HashMap::new(),
+            pictures_asked: HashMap::new(),
             quest_chosen: None,
             quest_hovered: None,
             hover_from_panel: false,
@@ -499,6 +519,11 @@ impl MapApp {
                     Err(e) => tracing::warn!("floor of {key}: {e:#}"),
                 }
             }
+            Ready::Picture(name, Ok(image)) => {
+                let texture = self.ctx.load_texture(&name, image, egui::TextureOptions::LINEAR);
+                self.pictures.insert(name, Some(texture));
+            }
+            Ready::Picture(name, Err(e)) => tracing::info!("picture {name}: {e:#}"),
         }
     }
 
@@ -514,6 +539,8 @@ impl MapApp {
         self.view = self.views.get(&loaded.key);
         self.floor = None;
         (self.pinned, self.quest_chosen, self.quest_hovered) = (None, None, None);
+        (self.group, self.hover_card) = (None, None);
+        self.spare_spawns = pins::spare_spawns(&loaded.markers);
         // The pixels go to the graphics card: not kept twice.
         if matches!(loaded.picture, Ok(Picture::Tiles(_)))
             && let Ok(Picture::Tiles(image)) = std::mem::replace(&mut loaded.picture, Err(String::new()))
@@ -531,6 +558,25 @@ impl MapApp {
         if self.me.is_some() && self.on_raid_map() {
             self.floor_of_me();
             self.center_on_me();
+        }
+    }
+
+    /// Asks for the missing pictures of a card, again after a while.
+    fn want_pictures(&mut self, names: Vec<String>) {
+        for name in names {
+            if self.pictures_asked.get(&name).is_some_and(|t| t.elapsed() < PICTURE_RETRY) {
+                continue;
+            }
+            self.pictures_asked.insert(name.clone(), Instant::now());
+            self.pictures.entry(name.clone()).or_default();
+            let (source, tx, ctx) = (self.source.clone(), self.ready.0.clone(), self.ctx.clone());
+            load::spawn(
+                move || (source.picture(&name), name),
+                move |(picture, name)| {
+                    let _ = tx.send(Ready::Picture(name, picture));
+                    ctx.request_repaint();
+                },
+            );
         }
     }
 
@@ -861,6 +907,7 @@ fn source(settings: &Settings, paths: &AppPaths, locale: Locale) -> Source {
     Source {
         base_url: settings.data.base_url.clone(),
         extracts_url: settings.data.extracts_url.clone(),
+        icons_url: settings.data.icons_url.clone(),
         cache_dir: paths.cache_dir.clone(),
         timeout: Duration::from_secs(settings.data.request_timeout_secs),
         mode: general.game_mode,
@@ -1000,6 +1047,44 @@ fn demo(paths: &AppPaths, locale: Locale, panel: Panel, file: &std::path::Path) 
     shoot(app, (1500, 1000), file)
 }
 
+/// The markers as icons, with the card of a quest or the list of a group.
+#[cfg(test)]
+fn icons(paths: &AppPaths, locale: Locale, key: &str, group: bool, file: &std::path::Path) -> Result<()> {
+    let mut settings = Settings::default();
+    settings.map.marker_style = ts_config::MarkerStyle::Icons;
+    settings.map.layers = Layer::ALL.iter().filter(|l| **l != Layer::Container).map(|l| l.id().to_owned()).collect();
+    let mut app = offscreen(&settings, paths, locale, key)?;
+    // Without a tracker, no quest is ticked.
+    app.quests_on = app.map.iter().flat_map(|m| &m.quests).map(|q| q.id.clone()).collect();
+    let map = app.map.as_ref().expect("loaded");
+    let quests: Vec<usize> = (0..map.markers.len()).filter(|i| map.markers[*i].quest.is_some()).collect();
+    if group {
+        let zoom = 1.6 * 768.0 / map_area(map).height();
+        app.group = app.groups(map, Layer::Quest, zoom).into_iter().max_by_key(Vec::len);
+    } else {
+        let has_item = |i: &usize| map.quests.iter().flat_map(|q| &q.goals).any(|g| g.places.contains(i) && !g.items.is_empty());
+        app.pinned = quests.into_iter().find(has_item);
+    }
+    let at = app.pinned.or(app.group.as_ref().map(|g| g[0])).map(|i| map.markers[i].position).expect("a quest");
+    let [x, y] = map.projection.to_map(at);
+    let area = map_area(map);
+    app.view = Some(View::at([(x + area.center().x) / 2.0, (y + area.center().y) / 2.0], 1.6 * 768.0 / area.height()));
+    app.panel = (key == "customs").then_some(Panel::Layers);
+    // The first image asks for the pictures.
+    let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(1000.0, 800.0))), ..Default::default() };
+    let mut output = app.ctx.clone().run_ui(input, |ui| {
+        app.draw(ui);
+    });
+    output.textures_delta.clear();
+    while app.pictures.values().any(Option::is_none) {
+        let ready = app.ready.1.recv_timeout(Duration::from_secs(20))?;
+        app.on_ready(ready);
+    }
+    // The smallest window: the buttons of the card must still be there.
+    let size = if key == "woods" && !group { (840, 520) } else { (2000, 1600) };
+    shoot(app, size, file)
+}
+
 fn offscreen(settings: &Settings, paths: &AppPaths, locale: Locale, key: &str) -> Result<MapApp> {
     let ctx = egui::Context::default();
     ui_kit::apply(&ctx);
@@ -1043,6 +1128,9 @@ mod tests {
         demo(&paths, Locale::Fr, Panel::Layers, &dir.join("layers.png")).unwrap();
         demo(&paths, Locale::Fr, Panel::Squad, &dir.join("squad.png")).unwrap();
         demo(&paths, Locale::Fr, Panel::Quests, &dir.join("quests.png")).unwrap();
+        for (key, group) in [("customs", false), ("woods", true), ("woods", false)] {
+            icons(&paths, Locale::Fr, key, group, &dir.join(format!("icons-{key}-{group}.png"))).unwrap();
+        }
     }
 
     #[test]
@@ -1190,6 +1278,174 @@ mod tests {
         frames(app, [vec![egui::Event::PointerMoved(at)], vec![button(true)], vec![button(false)], vec![]]);
     }
 
+    fn quest(id: &str, places: Vec<usize>) -> ts_map::markers::Quest {
+        ts_map::markers::Quest {
+            id: id.into(),
+            name: id.into(),
+            state: ts_map::markers::QuestState::Open,
+            search: id.into(),
+            trader: String::new(),
+            trader_name: String::new(),
+            wiki_page: None,
+            goals: vec![ts_map::markers::Goal { text: id.into(), places, items: Vec::new(), keys: Vec::new() }],
+        }
+    }
+
+    #[test]
+    fn a_number_opens_its_list_then_a_quest_that_can_be_hidden() {
+        let mut app = app();
+        app.settings.marker_style = ts_config::MarkerStyle::Icons;
+        let mut map = loaded("customs");
+        let marker = |q: &str, x: f32| ts_map::Marker {
+            layer: Layer::Quest,
+            position: Vec3::new(x, 0.0, 0.0),
+            shape: Default::default(),
+            name: q.into(),
+            detail: q.into(),
+            rules: Vec::new(),
+            quest: Some(q.into()),
+            task: None,
+        };
+        map.markers = vec![marker("a", 0.0), marker("b", 0.5)];
+        map.quests = vec![quest("a", vec![0]), quest("b", vec![1])];
+        app.take_map(map);
+        // Quests are not in the layers of every version: turned on here.
+        app.settings.layers = vec![Layer::Quest.id().to_owned()];
+        frames(&mut app, [vec![]]);
+        let place = |app: &MapApp, i: usize| {
+            let map = app.map.as_ref().unwrap();
+            app.view.unwrap().to_screen(app.canvas.screen.unwrap(), map.projection.to_map(map.markers[i].position))
+        };
+        let at = place(&app, 0);
+        click(&mut app, at);
+        assert_eq!((app.group.as_deref(), app.pinned), (Some(&[0, 1][..]), None));
+        // Second line of the list.
+        let screen = app.canvas.screen.unwrap();
+        let list = details::card_rect(at, Vec2::new(310.0, 118.0), app.clear(screen));
+        click(&mut app, list.min + Vec2::new(120.0, 30.0 + 40.0 + 15.0));
+        assert_eq!((app.group.as_ref(), app.pinned, app.quest_shown()), (None, Some(1), Some("b")));
+        app.answer(cards::Asked::Hide("b".into()));
+        assert!(!app.quests_on.contains("b") && app.pinned.is_none());
+        // Alone, it is a marker again. Its card stays while the cursor is on it.
+        frames(&mut app, [vec![egui::Event::PointerMoved(at)], vec![]]);
+        let (shown, card) = app.hover_card.expect("a card under the cursor");
+        assert_eq!(shown, 0);
+        frames(&mut app, [vec![egui::Event::PointerMoved(card.center())], vec![], vec![]]);
+        assert_eq!(app.hover_card, Some((0, card)), "it does not move");
+        frames(&mut app, [vec![egui::Event::PointerMoved(screen.left_top() + Vec2::splat(3.0))], vec![], vec![]]);
+        assert!(app.hover_card.is_none());
+    }
+
+    /// The map with icons and these markers: layer, quest, place.
+    fn with_icons(markers: &[(Layer, Option<&str>, f32)]) -> MapApp {
+        let mut app = app();
+        app.settings.marker_style = ts_config::MarkerStyle::Icons;
+        app.settings.layers = [Layer::Quest, Layer::Lock].map(|l| l.id().to_owned()).to_vec();
+        let mut map = loaded("customs");
+        let marker = |(layer, q, x): &(Layer, Option<&str>, f32)| ts_map::Marker {
+            layer: *layer,
+            position: Vec3::new(*x, 0.0, 0.0),
+            shape: Default::default(),
+            name: "name".into(),
+            detail: String::new(),
+            rules: Vec::new(),
+            quest: q.map(str::to_owned),
+            task: None,
+        };
+        map.markers = markers.iter().map(marker).collect();
+        map.quests = markers.iter().enumerate().filter_map(|(i, (_, q, _))| Some(quest((*q)?, vec![i]))).collect();
+        app.take_map(map);
+        frames(&mut app, [vec![]]);
+        app
+    }
+
+    fn place_of(app: &MapApp, i: usize) -> egui::Pos2 {
+        let map = app.map.as_ref().unwrap();
+        app.view.unwrap().to_screen(app.canvas.screen.unwrap(), map.projection.to_map(map.markers[i].position))
+    }
+
+    fn point_at(app: &mut MapApp, at: egui::Pos2) {
+        frames(app, [vec![egui::Event::PointerMoved(at)], vec![]]);
+    }
+
+    #[test]
+    fn a_card_can_be_reached_slowly() {
+        let mut app = with_icons(&[(Layer::Quest, Some("a"), 0.0)]);
+        let at = place_of(&app, 0);
+        point_at(&mut app, at);
+        let (_, card) = app.hover_card.expect("a card");
+        let to = card.clamp(at) + (card.center() - card.clamp(at)) * 0.2;
+        for step in 0..=60 {
+            point_at(&mut app, at.lerp(to, step as f32 / 60.0));
+            assert_eq!(app.hover_card, Some((0, card)), "step {step}");
+        }
+        // Straight to the bar of the window.
+        point_at(&mut app, egui::pos2(300.0, 5.0));
+        assert_eq!((app.hover_card, app.quest_shown()), (None, None));
+    }
+
+    #[test]
+    fn a_list_goes_with_its_number() {
+        let open = || {
+            let mut app = with_icons(&[(Layer::Lock, None, 0.0), (Layer::Lock, None, 0.5)]);
+            let at = place_of(&app, 0);
+            click(&mut app, at);
+            assert_eq!(app.group.as_deref(), Some(&[0, 1][..]));
+            app
+        };
+        let mut app = open();
+        app.settings.layers.clear();
+        frames(&mut app, [vec![]]);
+        assert_eq!(app.group, None, "layer off");
+        let mut app = open();
+        app.settings.marker_style = ts_config::MarkerStyle::Shapes;
+        frames(&mut app, [vec![]]);
+        assert_eq!(app.group, None, "other style");
+        let app = open();
+        let zoom = app.view.unwrap().zoom;
+        assert!(app.group_stands(zoom) && !app.group_stands(zoom * 1000.0), "split by the zoom");
+    }
+
+    #[test]
+    fn hiding_a_quest_leaves_the_card_of_another() {
+        let mut app = with_icons(&[(Layer::Quest, Some("a"), 0.0), (Layer::Quest, Some("b"), 400.0)]);
+        app.pick(Some(0));
+        app.answer(cards::Asked::Hide("b".into()));
+        assert_eq!((app.pinned, app.quest_shown()), (Some(0), Some("a")));
+        app.answer(cards::Asked::Hide("a".into()));
+        assert_eq!((app.pinned, app.quest_shown()), (None, None));
+    }
+
+    #[test]
+    fn a_card_leaves_the_keyboard_to_the_field() {
+        let mut app = with_icons(&[(Layer::Quest, Some("a"), 0.0)]);
+        app.panel = Some(Panel::Quests);
+        let found = (40..200).step_by(6).any(|y| {
+            click(&mut app, egui::pos2(560.0, y as f32));
+            app.typing
+        });
+        assert!(found, "the search field");
+        let at = place_of(&app, 0);
+        point_at(&mut app, at);
+        assert!(app.hover_card.is_some());
+        frames(&mut app, [vec![], vec![]]);
+        assert!(app.typing);
+    }
+
+    #[test]
+    fn a_missing_picture_is_asked_for_again_later() {
+        let mut app = app();
+        app.source.icons_url = "https://127.0.0.1:1".into();
+        app.want_pictures(vec!["x".into()]);
+        let first = app.pictures_asked["x"];
+        app.want_pictures(vec!["x".into()]);
+        assert_eq!(app.pictures_asked["x"], first);
+        let Some(before) = Instant::now().checked_sub(PICTURE_RETRY) else { return };
+        app.pictures_asked.insert("x".into(), before);
+        app.want_pictures(vec!["x".into()]);
+        assert!(app.pictures_asked["x"] > first);
+    }
+
     /// Draws one image for each list of events.
     fn frames(app: &mut MapApp, images: impl IntoIterator<Item = Vec<egui::Event>>) {
         let ctx = app.ctx.clone();
@@ -1309,7 +1565,7 @@ mod tests {
         use ts_map::markers::{Quest, QuestState};
         let mut app = app();
         let mut map = loaded("customs");
-        let quest = |id: &str, state| Quest { id: id.into(), name: id.into(), state, search: id.into(), goals: Vec::new() };
+        let quest = |id: &str, state| Quest { state, ..quest(id, Vec::new()) };
         let blocked = QuestState::Blocked { after: Vec::new(), level: Some(9) };
         map.quests = vec![quest("open", QuestState::Open), quest("blocked", blocked), quest("done", QuestState::Done)];
         app.take_map(map);
@@ -1373,6 +1629,7 @@ mod tests {
             detail: String::new(),
             rules: vec![ts_map::Rule::Key("K".into()), ts_map::Rule::Coop],
             quest: quest.map(str::to_owned),
+            task: None,
         };
         map.markers = vec![marker(None), marker(Some("q"))];
         assert_eq!(app.caption(&map.markers[0]), "ZB-1013 · key · co-op");

@@ -147,12 +147,13 @@ A map opens when a raid loads, and closes when you are back in the menu. If you 
 
 - Press the screenshot key of the game: the map shows where you are, which way you look, and on which floor. The game writes this in the name of the screenshot. Rublens reads the name, not the image.
 - **Layers** turns on extracts, transits, your quests, spawns, bosses, locked doors, switches, hazards, stationary weapons, BTR stops and containers. The names follow the language of Rublens.
+- **Layers** also chooses the look of the markers: simple shapes, or icons. With the icons, the spawns of a team are one pin, and close markers become a number: click it for the list.
 - The wheel zooms, dragging moves the map, a double click shows it whole. Point at a marker for its details. Each map opens again where you left it, with the same zoom, and so does the window.
 - Extracts say what they ask for: a key, an item, a price, a green flare, no backpack… and how often they are open. These conditions are updated once a day, without a new version. In the seasonal mode, prices are those of the season; its other restrictions are not all known, and the map says so.
 - Your screenshots of the raid are joined by a dotted line: your path. **Layers** turns it off.
 - At each screenshot, the map centers on you and zooms in. Both can be turned off, in **Layers** or in the settings.
 - The settings can also remove the screenshots of a raid when it ends (off by default). They go to the Recycle Bin. Only those with a position are removed.
-- The Quests panel lists the quests of this map, with a search in the language of Rublens or in English. Your open quests are ticked from TarkovTracker. The others are below, with what locks them: tick any of them to show it too. Click a name to see where to go; the others step back. A click on any marker keeps its card open.
+- The Quests panel lists the quests of this map, with a search in the language of Rublens or in English. Your open quests are ticked from TarkovTracker. The others are below, with what locks them: tick any of them to show it too. Click a name to see where to go; the others step back. A click on any marker keeps its card open. The card of a quest shows the trader, what to do, the items and the keys. Its buttons open the wiki and take the quest off the map; tick it again in the panel to bring it back.
 - The pin at the top keeps the map over the other windows, or not. The button next to it minimizes the map to the taskbar.
 - F8 hides and shows the map. The game keeps the focus: the map only takes the keyboard while you type a name or a code.
 
@@ -187,7 +188,7 @@ Every change applies at once, without a restart. The preview shows the card at i
 | Card | card or panel, position, when the card goes, size, opacity, font, messages, screenshots |
 | Content | rows of the card, flea or trader advice, items to keep, price labels |
 | Ammo | rounds to keep, texts of the bands, size of the chart |
-| Raid map | opening, place names, size of the markers, screenshots folder, relay of the squad |
+| Raid map | opening, place names, look and size of the markers, screenshots folder, relay of the squad |
 | Shortcuts | every key and mouse shortcut, step of the copied price |
 | General | languages, price refresh, updates, folder of the game, files, reset |
 

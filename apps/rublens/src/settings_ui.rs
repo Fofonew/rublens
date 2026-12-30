@@ -14,7 +14,7 @@ use crate::window_place::PlaceKeeper;
 use anyhow::{Result, anyhow};
 use eframe::egui::{self, Color32, RichText, Sense, Stroke, StrokeKind, Vec2};
 use std::time::{Duration, Instant, SystemTime};
-use ts_config::{AppPaths, ConfigStore, Density, DisplayMode, Hotkey, LanguageSetting, MAX_BAND_TEXT, Settings, Side};
+use ts_config::{AppPaths, ConfigStore, Density, DisplayMode, Hotkey, LanguageSetting, MAX_BAND_TEXT, MarkerStyle, Settings, Side};
 use ts_core::progress::{MAX_TRADER_LEVEL, SeenTraders};
 use ts_core::{AmmoVerdict, Catalog, FleaReference, GameMode, Locale, NeedMode};
 use ts_data::{TrackerError, TrackerState};
@@ -847,6 +847,14 @@ impl SettingsApp {
         grid(ui, "map", |ui| {
             ui.label(self.t("map_marker_size"));
             pct_slider(ui, &mut self.edit.map.marker_size, 60..=200);
+            ui.end_row();
+            ui.label(self.t("map_marker_style"));
+            ui.horizontal(|ui| {
+                for (style, key) in [(MarkerStyle::Shapes, "map_style_shapes"), (MarkerStyle::Icons, "map_style_icons")] {
+                    let text = self.t(key);
+                    ui.selectable_value(&mut self.edit.map.marker_style, style, text);
+                }
+            });
             ui.end_row();
             label_help(ui, self.t("map_window"), self.t("map_window_hint"));
             let label = self.t("map_window_reset");

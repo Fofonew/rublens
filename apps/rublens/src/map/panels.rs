@@ -5,6 +5,7 @@ use super::{MapApp, Panel, has_keyboard};
 use crate::ui_kit::{self, BAR, GOLD, GREEN, WARNING};
 use eframe::egui::{self, Color32, Pos2, Rect, RichText, Sense, Stroke, Vec2};
 use std::time::{Duration, Instant};
+use ts_config::MarkerStyle;
 use ts_group::{InviteCode, Status};
 use ts_map::{Layer, meta};
 
@@ -191,15 +192,27 @@ impl MapApp {
         let mut toggled = None;
         let before = (self.settings.follow, self.settings.zoom, self.settings.place_names, self.settings.path);
         let (mut follow, mut zoom, mut names, mut path) = before;
+        let mut style = self.settings.marker_style;
         Self::panel(ui, body, |ui| {
             ui.spacing_mut().item_spacing.y = 3.0;
+            ui.horizontal(|ui| {
+                ui.label(self.t("marker_style"));
+                for (choice, key) in [(MarkerStyle::Shapes, "style_shapes"), (MarkerStyle::Icons, "style_icons")] {
+                    ui.selectable_value(&mut style, choice, self.t(key));
+                }
+            });
+            ui.add_space(3.0);
             for layer in Layer::ALL {
-                let counted = |k: &&ts_map::Marker| k.layer == layer && k.quest.as_ref().is_none_or(|q| self.quests_on.contains(q));
-                let count = self.map.as_ref().map_or(0, |m| m.markers.iter().filter(counted).count());
+                let counted = |(i, k): &(usize, &ts_map::Marker)| k.layer == layer && self.is_listed(*i, k);
+                let count = self.map.as_ref().map_or(0, |m| m.markers.iter().enumerate().filter(counted).count());
                 let mut on = self.layer_on(layer);
                 ui.horizontal(|ui| {
                     let (icon, _) = ui.allocate_exact_size(Vec2::splat(15.0), Sense::hover());
-                    sign(ui.painter(), layer, icon.center(), 5.5, if count > 0 { 1.0 } else { 0.35 });
+                    let opacity = if count > 0 { 1.0 } else { 0.35 };
+                    match style {
+                        MarkerStyle::Shapes => sign(ui.painter(), layer, icon.center(), 5.5, opacity),
+                        MarkerStyle::Icons => super::pins::badge(ui.painter(), layer, None, icon.center(), 7.5, opacity),
+                    }
                     let color = if count > 0 { TEXT } else { MUTED };
                     if ui_kit::switch(ui, &mut on, RichText::new(self.layer_name(layer)).color(color)).changed() {
                         toggled = Some((layer, on));
@@ -226,6 +239,10 @@ impl MapApp {
                     m.layers.push(layer.id().to_owned());
                 }
             });
+        }
+        if style != self.settings.marker_style {
+            self.group = None;
+            self.save(|m| m.marker_style = style);
         }
         if (follow, zoom, names, path) != before {
             self.save(|m| (m.follow, m.zoom, m.place_names, m.path) = (follow, zoom, names, path));

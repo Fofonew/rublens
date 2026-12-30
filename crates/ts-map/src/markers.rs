@@ -88,13 +88,49 @@ pub struct Marker {
     pub detail: String,
     /// Conditions of an extract.
     pub rules: Vec<Rule>,
-    /// Quest of an objective.
+    /// Quest of an objective, and what is to be done there.
     pub quest: Option<String>,
+    pub task: Option<Task>,
+}
+
+/// What an objective asks for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Task {
+    /// Go there, or find something there.
+    Look,
+    /// Leave an item.
+    Plant,
+    /// Leave a beacon.
+    Mark,
+    Shoot,
+    /// Use an item, or an action this version does not know.
+    Act,
+}
+
+impl Task {
+    fn of(kind: &str) -> Task {
+        match kind {
+            "visit" | "findQuestItem" | "findItem" => Task::Look,
+            "plantItem" | "plantQuestItem" => Task::Plant,
+            "mark" => Task::Mark,
+            "shoot" => Task::Shoot,
+            _ => Task::Act,
+        }
+    }
 }
 
 impl Marker {
     fn new(layer: Layer, position: Vec3, name: impl Into<String>) -> Self {
-        Marker { layer, position, shape: Shape::Point, name: name.into(), detail: String::new(), rules: Vec::new(), quest: None }
+        Marker {
+            layer,
+            position,
+            shape: Shape::Point,
+            name: name.into(),
+            detail: String::new(),
+            rules: Vec::new(),
+            quest: None,
+            task: None,
+        }
     }
 }
 
@@ -269,7 +305,8 @@ pub fn read_map(
         add(if pmc { Layer::ExtractPmc } else { Layer::ExtractScav }, e, name, rules);
     }
     for t in map.transits {
-        let name = text(t.description.as_deref().unwrap_or_default());
+        // Without a translation, the name is a technical one.
+        let name = t.description.as_deref().and_then(|n| names.get(n)).filter(|n| !n.ends_with("_DESC")).cloned().unwrap_or_default();
         add(Layer::Transit, t, name, Vec::new());
     }
     for l in map.locks {
@@ -350,6 +387,10 @@ struct RawTask {
     #[serde(default)]
     name: String,
     #[serde(default)]
+    trader: String,
+    #[serde(default)]
+    wiki_link: Option<String>,
+    #[serde(default)]
     min_player_level: u32,
     #[serde(default)]
     faction_name: Option<String>,
@@ -372,6 +413,19 @@ struct RawObjective {
     id: String,
     #[serde(default)]
     description: String,
+    #[serde(default, rename = "type")]
+    kind: String,
+    #[serde(default)]
+    items: Option<Vec<String>>,
+    #[serde(default)]
+    use_any: Option<Vec<String>>,
+    #[serde(default)]
+    quest_item: Option<String>,
+    #[serde(default)]
+    marker_item: Option<String>,
+    /// Keys on the way; any of each list opens.
+    #[serde(default)]
+    required_keys: Option<Vec<Vec<String>>>,
     #[serde(default)]
     zones: Option<Vec<RawZone>>,
     #[serde(default)]
@@ -418,15 +472,35 @@ pub struct Quest {
     pub state: QuestState,
     /// Name in the two languages and objectives, normalized for the search.
     pub search: String,
-    /// Each objective, with its markers.
-    pub goals: Vec<(String, Vec<usize>)>,
+    pub trader: String,
+    /// Name of the trader, empty if unknown.
+    pub trader_name: String,
+    pub wiki_page: Option<String>,
+    pub goals: Vec<Goal>,
 }
+
+/// An objective, with its markers.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Goal {
+    pub text: String,
+    pub places: Vec<usize>,
+    /// Items to find, to leave or to use: identifier and name.
+    pub items: Vec<(String, String)>,
+    /// Keys to have, "A / B" when either opens.
+    pub keys: Vec<String>,
+}
+
+/// An objective that accepts more items than this names none of them.
+const MAX_ITEMS: usize = 3;
 
 /// Texts of the quests.
 pub struct QuestNames<'a> {
     pub shown: &'a Names,
     /// A player whose game is in English looks for the English names.
     pub english: &'a Names,
+    /// `<id> Nickname`.
+    pub traders: &'a Names,
+    pub item: &'a dyn Fn(&str) -> Option<String>,
 }
 
 /// Quests of the map `map_id` with their markers: those that can be done now
@@ -461,7 +535,7 @@ pub fn read_quests(
         let state = standing.as_mut().map_or(QuestState::Unknown, |s| s.state(task, &name_of));
         let name = names.shown.get(&task.name).cloned().unwrap_or_default();
         let mut search = format!("{name} {}", names.english.get(&task.name).map_or("", String::as_str));
-        let (mut goals, mut markers): (Vec<(String, Vec<usize>)>, Vec<Marker>) = Default::default();
+        let (mut goals, mut markers): (Vec<Goal>, Vec<Marker>) = Default::default();
         // A quest that is over is looked at whole.
         let over = matches!(state, QuestState::Done | QuestState::Closed);
         let left = |id: &String| over || progress.is_none_or(|p| !p.objectives.done.contains(id));
@@ -474,6 +548,7 @@ pub fn read_quests(
                         shape,
                         detail: detail.clone(),
                         quest: Some(task.id.clone()),
+                        task: Some(Task::of(&o.kind)),
                         ..Marker::new(Layer::Quest, position, name.clone())
                     });
                 }
@@ -500,18 +575,33 @@ pub fn read_quests(
                 continue;
             }
             // The same words for two objectives: one line.
-            match goals.iter_mut().find(|(text, _)| *text == detail) {
-                Some((_, known)) => known.extend(places),
+            match goals.iter_mut().find(|g| g.text == detail) {
+                Some(known) => known.places.extend(places),
                 None => {
                     search.push(' ');
                     search.push_str(&detail);
-                    goals.push((detail, places.collect()));
+                    let name = |id: &String| (names.item)(id).or_else(|| names.shown.get(&format!("{id} Name")).cloned());
+                    let lists = [&o.items, &o.use_any].into_iter().flatten().filter(|l| l.len() <= MAX_ITEMS).flatten();
+                    let items = lists.chain(&o.quest_item).chain(&o.marker_item).filter_map(|id| Some((id.clone(), name(id)?))).collect();
+                    let keys = o.required_keys.iter().flatten().map(|any| any.iter().filter_map(name).collect::<Vec<_>>().join(" / "));
+                    let keys = keys.filter(|k| !k.is_empty()).collect();
+                    goals.push(Goal { text: detail, places: places.collect(), items, keys });
                 }
             }
         }
         if !markers.is_empty() {
             let search = ts_core::text::normalize(&search);
-            found.push((Quest { id: task.id.clone(), name, state, search, goals }, markers));
+            let quest = Quest {
+                id: task.id.clone(),
+                name,
+                state,
+                search,
+                trader: task.trader.clone(),
+                trader_name: names.traders.get(&format!("{} Nickname", task.trader)).cloned().unwrap_or_default(),
+                wiki_page: task.wiki_link.as_deref().and_then(ts_core::wiki::page_of),
+                goals,
+            };
+            found.push((quest, markers));
         }
     }
     // The file has no order of its own: the same one at each opening.
@@ -523,7 +613,7 @@ pub fn read_quests(
     found.sort_by(|(a, _), (b, _)| (rank(a), &a.name, &a.id).cmp(&(rank(b), &b.name, &b.id)));
     let (mut quests, mut all) = (Vec::new(), Vec::new());
     for (mut quest, markers) in found {
-        for place in quest.goals.iter_mut().flat_map(|(_, places)| places) {
+        for place in quest.goals.iter_mut().flat_map(|g| &mut g.places) {
             *place += first + all.len();
         }
         all.extend(markers);
@@ -637,7 +727,14 @@ mod tests {
     fn quests(p: Option<&Progress>) -> (Vec<Quest>, Vec<Marker>) {
         let shown = names(&[("T1 name", "Première"), ("T2 name", "Seconde"), ("O1", "Aller là")]);
         let english = names(&[("T1 name", "First"), ("T2 name", "Second")]);
-        read_quests(TASKS.as_bytes(), "M1", &QuestNames { shown: &shown, english: &english }, p, 10).unwrap()
+        read_quests(
+            TASKS.as_bytes(),
+            "M1",
+            &QuestNames { shown: &shown, english: &english, traders: &Names::new(), item: &|_| None },
+            p,
+            10,
+        )
+        .unwrap()
     }
 
     #[test]
@@ -668,13 +765,35 @@ mod tests {
     fn the_goals_lead_to_their_markers() {
         let mut p = Progress::default();
         let (list, markers) = quests(Some(&p));
-        assert_eq!(list[0].goals, [("Aller là".to_owned(), vec![10]), (String::new(), vec![11, 12])]);
-        assert_eq!(list[1].goals, [(String::new(), vec![13])]);
+        let goals = |q: &Quest| q.goals.iter().map(|g| (g.text.clone(), g.places.clone())).collect::<Vec<_>>();
+        assert_eq!(goals(&list[0]), [("Aller là".to_owned(), vec![10]), (String::new(), vec![11, 12])]);
+        assert_eq!(goals(&list[1]), [(String::new(), vec![13])]);
         let x: Vec<_> = markers.iter().map(|m| m.position.x).collect();
         assert_eq!(x, [1.0, 5.0, 50.0, 7.0], "two points of one object are one marker");
         assert!(list[0].search.contains("premiere first aller la"), "{}", list[0].search);
         p.objectives.done.insert("O2".into());
         assert_eq!(quests(Some(&p)).0[0].goals.len(), 1, "objective done");
+    }
+
+    #[test]
+    fn an_objective_says_what_it_needs() {
+        let json = r#"{"data":{"tasks":{"T":{"id":"T","name":"n","trader":"P",
+            "wikiLink":"https://escapefromtarkov.fandom.com/wiki/The_Quest","objectives":[
+            {"id":"a","description":"d","type":"plantItem","items":["I"],"requiredKeys":[["K","L"]],"zones":[{"map":"M1","position":{"x":1,"y":0,"z":1}}]},
+            {"id":"b","description":"e","type":"findQuestItem","questItem":"Q","possibleLocations":[{"map":"M1","positions":[{"x":5,"y":0,"z":1}]}]},
+            {"id":"c","description":"f","type":"useItem","useAny":["I","K","L","M"],"zones":[{"map":"M1","position":{"x":9,"y":0,"z":1}}]}]}}}}"#;
+        let shown = names(&[("n", "The quest"), ("d", "Leave"), ("e", "Find"), ("f", "Use"), ("Q Name", "Folder")]);
+        let traders = names(&[("P Nickname", "Prapor")]);
+        let item = |id: &str| (id != "Q").then(|| format!("item {id}"));
+        let texts = QuestNames { shown: &shown, english: &shown, traders: &traders, item: &item };
+        let (quests, markers) = read_quests(json.as_bytes(), "M1", &texts, None, 0).unwrap();
+        let q = &quests[0];
+        assert_eq!((q.trader.as_str(), q.trader_name.as_str(), q.wiki_page.as_deref()), ("P", "Prapor", Some("The_Quest")));
+        assert_eq!(q.goals[0].items, [("I".to_owned(), "item I".to_owned())]);
+        assert_eq!(q.goals[0].keys, ["item K / item L"]);
+        assert_eq!(q.goals[1].items, [("Q".to_owned(), "Folder".to_owned())]);
+        assert!(q.goals[2].items.is_empty(), "too many to name");
+        assert_eq!(markers.iter().map(|m| m.task.unwrap()).collect::<Vec<_>>(), [Task::Plant, Task::Look, Task::Act]);
     }
 
     #[test]
@@ -691,7 +810,14 @@ mod tests {
         let json = format!(r#"{{"data":{{"tasks":{{{},{}}}}}}}"#, tasks.join(","), loops.join(","));
         let none = Names::default();
         let open = |p: &Progress| {
-            let (list, _) = read_quests(json.as_bytes(), "M1", &QuestNames { shown: &none, english: &none }, Some(p), 0).unwrap();
+            let (list, _) = read_quests(
+                json.as_bytes(),
+                "M1",
+                &QuestNames { shown: &none, english: &none, traders: &none, item: &|_| None },
+                Some(p),
+                0,
+            )
+            .unwrap();
             list.into_iter().filter(|q| q.state == QuestState::Open).map(|q| q.id).collect::<Vec<_>>()
         };
         let mut p = Progress::default();

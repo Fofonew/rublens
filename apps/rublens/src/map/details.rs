@@ -239,21 +239,21 @@ impl MapApp {
                     if !chosen {
                         continue;
                     }
-                    for (text, places) in &q.goals {
-                        let text = if text.is_empty() { self.layer_name(Layer::Quest) } else { text };
+                    for g in &q.goals {
+                        let text = if g.text.is_empty() { self.layer_name(Layer::Quest) } else { &g.text };
                         let row = ui.add(egui::Button::new(RichText::new(text).color(MUTED).size(11.5)).frame(false).wrap());
                         if row.hovered() {
                             hovered = Some(q.id.clone());
                         }
                         if row.clicked() {
-                            goal = Some((q.id.clone(), places.clone()));
+                            goal = Some((q.id.clone(), g.places.clone()));
                         }
                     }
                 }
             }
         });
         let all_places = |id: &str| -> Vec<usize> {
-            list.iter().find(|q| q.id == id).map(|q| q.goals.iter().flat_map(|(_, p)| p.clone()).collect()).unwrap_or_default()
+            list.iter().find(|q| q.id == id).map(|q| q.goals.iter().flat_map(|g| g.places.clone()).collect()).unwrap_or_default()
         };
         let go = match (clicked, goal) {
             (Some((id, true)), _) => {
@@ -274,7 +274,7 @@ impl MapApp {
             self.show_quest(&id, on);
         }
         if let Some((quest, pinned, places)) = go {
-            (self.quest_chosen, self.pinned) = (quest, pinned);
+            (self.quest_chosen, self.pinned, self.group) = (quest, pinned, None);
             if !places.is_empty() {
                 self.turn_on(Layer::Quest);
                 self.go_to_markers(&places);
@@ -312,7 +312,16 @@ mod tests {
     use super::*;
 
     fn quest(state: QuestState) -> Quest {
-        Quest { id: "q".into(), name: "Q".into(), state, search: "livraison rapide fast delivery".into(), goals: Vec::new() }
+        Quest {
+            id: "q".into(),
+            name: "Q".into(),
+            state,
+            search: "livraison rapide fast delivery".into(),
+            trader: String::new(),
+            trader_name: String::new(),
+            wiki_page: None,
+            goals: Vec::new(),
+        }
     }
 
     #[test]

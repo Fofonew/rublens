@@ -16,6 +16,8 @@ const FRESH: Duration = Duration::from_secs(24 * 3600);
 const EXTRACTS: &str = "extracts.json";
 /// Zoom level of the tiles: 8 × 8 of them, 16 MB on the graphics card.
 const TILE_ZOOM: u32 = 3;
+/// Portraits and items hardly ever change.
+const PICTURES_FRESH: Duration = Duration::from_secs(30 * 24 * 3600);
 
 /// Where the data comes from.
 #[derive(Clone, PartialEq)]
@@ -23,6 +25,8 @@ pub struct Source {
     pub base_url: String,
     /// Conditions of the extracts, kept up to date in the repository.
     pub extracts_url: String,
+    /// Portraits of the traders, pictures of the items.
+    pub icons_url: String,
     pub cache_dir: PathBuf,
     pub timeout: Duration,
     pub mode: GameMode,
@@ -110,6 +114,18 @@ impl Source {
         })
     }
 
+    /// Picture called `name` on the site.
+    pub fn picture(&self, name: &str) -> Result<ColorImage> {
+        let files = FileCache::new(self.cache_dir.join("pictures"), self.timeout, &ts_data::default_user_agent(), PICTURES_FRESH);
+        let read = |extension: &str| -> Result<ColorImage> {
+            let file = format!("{name}.{extension}");
+            let bytes = files.get(&format!("{}/{file}", self.icons_url), &file)?;
+            let image = readable(&files, &file, ts_platform::image::decode(&bytes).map_err(|e| anyhow!(e)))?;
+            Ok(ColorImage::from_rgb([image.width as usize, image.height as usize], &image.pixels))
+        };
+        read("webp").or_else(|_| read("jpg"))
+    }
+
     /// Image of another floor, for the tiled maps.
     pub fn floor(&self, meta: &'static MapMeta, floor: usize) -> Result<TileImage> {
         let url = meta.floors.get(floor).and_then(|f| f.tiles.as_deref()).context("no image")?;
@@ -143,7 +159,12 @@ impl Source {
         let mut map = readable(files, &file("maps"), read)?.with_context(|| format!("{key} is not in the data"))?;
         drop(maps);
         let quests = get("tasks").map_err(anyhow::Error::from).and_then(|t| {
-            let texts = markers::QuestNames { shown: &names("tasks"), english: &names_in("tasks", &[Locale::En]) };
+            let texts = markers::QuestNames {
+                shown: &names("tasks"),
+                english: &names_in("tasks", &[Locale::En]),
+                traders: &names("traders"),
+                item: &|id| items.get(id, "Name").map(str::to_owned),
+            };
             let read = markers::read_quests(&t, &map.id, &texts, self.progress.as_ref(), map.markers.len());
             Ok(readable(files, &file("tasks"), read)?)
         });

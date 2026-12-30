@@ -758,6 +758,15 @@ Season 2 (2026-12-26) limits other extracts, but no open source lists them one b
 
 **A window stays on its screen (0.17.2).** Reported by the user: moved to the second screen, the map opened on the one of the game at each raid. Its place was saved and read well, but FancyZones (PowerToys) has an option, "Move newly created windows to the current active monitor", that sends every window that shows up to the screen of the game. The new place could then be saved over the good one. A window that changes screen while the player neither drags it nor has it active is now put back, at most six times in a row. The window library ignores moves, so the event of Windows is listened to. Checked on a hidden desktop with a script that moves the window as FancyZones does, not yet with FancyZones itself.
 
+**Markers as icons (0.18.0).** Asked by the user, who prefers the look of the maps of TarkovTracker. `map.marker_style` chooses between the simple shapes, kept as the default, and pins with an icon. The icons are drawn by the program: those of TarkovTracker come from a private repository, and are not copied.
+
+- One pin for the spawns of a team. On Woods, 140 PMC points make 28 places at 20 m, and 27 at 50 m: the distance is not critical. Customs has 25 pins left.
+- Quest icons say what to do: find, leave an item, place a beacon, eliminate, act.
+- Close markers of the same layer become a number; a click lists them. The groups depend on the zoom only, so that nothing changes while the map is dragged or a quest is pointed at. An objective with several possible places counts once.
+- The card of a quest, in both styles, shows the trader, what to do, the items and the keys. Its buttons open the wiki and take the quest off the map. It stays while the cursor is on it.
+- Portraits and items come from the site of the item icons, when a card first shows them, and are kept 30 days.
+- Marking an objective as done is left out: the application only reads the tracker.
+
 **Mouse over a panel (0.15.2).** The background of the panels let the mouse through: the wheel scrolled the list of quests and zoomed the map behind. The panels now take the mouse.
 
 **Screenshots removed after the raid (0.15.1).** Off by default, as it touches the files of the player. The main program does it, since the map may be closed. It takes the files whose name holds a position and a minute of the raid, and moves them to the Recycle Bin. A game that closes in a raid does not start it: its log stays as it was until the game starts again.
