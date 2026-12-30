@@ -775,6 +775,15 @@ Season 2 (2026-12-26) limits other extracts. Without the rules of tarkovtracker.
 - One card at a time. An open card stays until it is closed, and pointing at another marker opens none over it. With the icons, pointing at an extract shows its name, and a click its conditions.
 - Without the network, or if the address changes, the map works as in 0.18.0.
 
+**Quests of TarkovTracker and what to bring (0.20.0).** Under its map, TarkovTracker.org lists what the open quests need in the raid. The user asked for the same list, with the same data.
+
+- The quests of the map come from its public addresses, read without an account at most once a day: `tasks-core`, `tasks-objectives` and `strings` (`data.quests_url`), about 5 MB compressed with the English names, kept for the search. Measured in the seasonal mode: 506 quests and 1,510 objectives, against 1,431 objectives for tarkov.dev, with 20 more items to plant. Every text exists in French.
+- tarkov.dev is still used when they do not answer. The two have the same identifiers, so one reader does for both.
+- The list has the rule of the site: items to plant, markers, quest items and keys, for the objectives on this map that are not done. Two changes: what is already planted is taken off, and a quest item still to be picked up on the same map is left out. Items to use (flares) are added.
+- Many quests open after a number of quests of a trader, whichever they are (170 in the season). Rublens did not know this and showed them as open. They are now locked, and say how many are left.
+- Not told by the tracker, so not checked: the chapters of the story and the loyalty levels a quest asks for. A few quests may show as open too early.
+- The list is a panel, like the others: nothing comes up by itself over the map. The names of the squad are not beside the items, as the squad does not share its quests.
+
 **Mouse over a panel (0.15.2).** The background of the panels let the mouse through: the wheel scrolled the list of quests and zoomed the map behind. The panels now take the mouse.
 
 **Screenshots removed after the raid (0.15.1).** Off by default, as it touches the files of the player. The main program does it, since the map may be closed. It takes the files whose name holds a position and a minute of the raid, and moves them to the Recycle Bin. A game that closes in a raid does not start it: its log stays as it was until the game starts again.

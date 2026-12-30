@@ -6,7 +6,7 @@
 use crate::extracts::{self, Exit, Reader, Rule};
 use crate::{MapError, Vec3};
 use serde::Deserialize;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use ts_core::Progress;
 
 /// A layer the player can turn on and off.
@@ -403,6 +403,189 @@ struct TasksData {
     tasks: HashMap<String, RawTask>,
 }
 
+/// The same from TarkovTracker.org: a list.
+#[derive(Deserialize)]
+struct TrackerFile<T> {
+    data: TrackerData<T>,
+}
+
+#[derive(Deserialize)]
+struct TrackerData<T> {
+    tasks: Vec<Readable<T>>,
+}
+
+/// One quest that cannot be read does not lose the others.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Readable<T> {
+    Yes(T),
+    No(serde::de::IgnoredAny),
+}
+
+/// The quests of a file; an error when most cannot be read.
+fn read_tracker<T: serde::de::DeserializeOwned>(json: &[u8]) -> Result<Vec<T>, MapError> {
+    let all = serde_json::from_slice::<TrackerFile<T>>(json)?.data.tasks;
+    let count = all.len();
+    let read: Vec<T> = all
+        .into_iter()
+        .filter_map(|t| match t {
+            Readable::Yes(t) => Some(t),
+            Readable::No(_) => None,
+        })
+        .collect();
+    if read.len() * 2 <= count {
+        return Err(<serde_json::Error as serde::de::Error>::custom(format!("{} quests read out of {count}", read.len())).into());
+    }
+    if read.len() < count {
+        tracing::warn!("{} quests of the tracker cannot be read", count - read.len());
+    }
+    Ok(read)
+}
+
+#[derive(Deserialize)]
+struct RawObjectives {
+    id: String,
+    #[serde(default)]
+    objectives: Vec<RawObjective>,
+}
+
+#[derive(Deserialize)]
+struct StringsFile {
+    data: StringsData,
+}
+
+#[derive(Deserialize)]
+struct StringsData {
+    strings: HashMap<String, String>,
+}
+
+/// An identifier: alone for tarkov.dev, in an object for TarkovTracker.org,
+/// which can say the key of its name.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(from = "RawId")]
+struct Id(String, Option<String>);
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum RawId {
+    Alone(String),
+    Object {
+        id: String,
+        #[serde(default)]
+        name: Option<String>,
+    },
+}
+
+impl From<RawId> for Id {
+    fn from(raw: RawId) -> Id {
+        match raw {
+            RawId::Alone(id) => Id(id, None),
+            RawId::Object { id, name } => Id(id, name),
+        }
+    }
+}
+
+/// Another condition of a quest. The only one the progress can tell: so many
+/// quests done among those of a trader.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawOther {
+    #[serde(default)]
+    value: Option<f64>,
+    #[serde(default)]
+    task_pool: Option<RawPool>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawPool {
+    #[serde(default)]
+    trader_id: String,
+    #[serde(default)]
+    derivation: RawDerivation,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct RawDerivation {
+    #[serde(default)]
+    task_ids: Vec<String>,
+    #[serde(default)]
+    groups: Vec<RawGroup>,
+}
+
+/// Quests that count for one, whichever is done.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum RawGroup {
+    Any(Vec<String>),
+    #[serde(rename_all = "camelCase")]
+    Named {
+        any_of: Vec<String>,
+    },
+}
+
+impl RawDerivation {
+    /// How many are done; `None` when it does not say among which.
+    fn done(&self, done: &BTreeSet<String>) -> Option<u32> {
+        let one = |id: &String| done.contains(id);
+        let groups = self.groups.iter().filter(|g| match g {
+            RawGroup::Any(ids) | RawGroup::Named { any_of: ids } => ids.iter().any(one),
+        });
+        let known = !self.task_ids.is_empty() || !self.groups.is_empty();
+        known.then(|| (self.task_ids.iter().filter(|id| one(id)).count() + groups.count()) as u32)
+    }
+}
+
+/// The quests of a mode.
+pub struct Tasks(HashMap<String, RawTask>);
+
+/// Reads the quests of tarkov.dev.
+pub fn read_tasks(json: &[u8]) -> Result<Tasks, MapError> {
+    Ok(Tasks(serde_json::from_slice::<TasksFile>(json)?.data.tasks))
+}
+
+/// Reads the quests of TarkovTracker.org: the quests are in one file, their
+/// objectives in another one.
+pub fn read_tracker_tasks(quests: &[u8], objectives: &[u8], mode: &str) -> Result<Tasks, MapError> {
+    let quests = read_tracker::<RawTask>(quests)?;
+    let objectives = read_tracker::<RawObjectives>(objectives)?;
+    let mut objectives: HashMap<String, Vec<RawObjective>> = objectives.into_iter().map(|t| (t.id, t.objectives)).collect();
+    let prefix = text_prefix(mode);
+    let with_objectives = quests.into_iter().map(|mut t| {
+        t.objectives = objectives.remove(&t.id).unwrap_or(t.objectives);
+        shorten(&mut t.name, &prefix);
+        t.objectives.iter_mut().for_each(|o| shorten(&mut o.description, &prefix));
+        (t.id.clone(), t)
+    });
+    Ok(Tasks(with_objectives.collect()))
+}
+
+/// Reads the texts of TarkovTracker.org about the quests of a mode. They get
+/// the keys of tarkov.dev, but for the ones it does not have.
+pub fn read_tracker_names(json: &[u8], mode: &str) -> Result<Names, MapError> {
+    let prefix = text_prefix(mode);
+    let mut strings = serde_json::from_slice::<StringsFile>(json)?.data.strings;
+    strings.retain(|k, _| k.starts_with(&prefix) || k.starts_with("@tt:overlay:") || k.starts_with("@tt:override:"));
+    Ok(strings
+        .into_iter()
+        .map(|(mut k, text)| {
+            shorten(&mut k, &prefix);
+            (k, text)
+        })
+        .collect())
+}
+
+fn text_prefix(mode: &str) -> String {
+    format!("@tt:{mode}:tasks:")
+}
+
+fn shorten(key: &mut String, prefix: &str) {
+    if key.starts_with(prefix) {
+        key.drain(..prefix.len());
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct RawTask {
@@ -410,22 +593,27 @@ struct RawTask {
     #[serde(default)]
     name: String,
     #[serde(default)]
-    trader: String,
+    trader: Id,
     #[serde(default)]
     wiki_link: Option<String>,
     #[serde(default)]
-    min_player_level: u32,
+    min_player_level: Option<u32>,
     #[serde(default)]
     faction_name: Option<String>,
     #[serde(default)]
     task_requirements: Vec<RawRequirement>,
+    #[serde(default)]
+    other_requirements: Vec<RawOther>,
+    /// Quest of a new start of the character: nothing says where it stands.
+    #[serde(default)]
+    required_prestige: Option<serde::de::IgnoredAny>,
     #[serde(default)]
     objectives: Vec<RawObjective>,
 }
 
 #[derive(Deserialize)]
 struct RawRequirement {
-    task: String,
+    task: Id,
     #[serde(default)]
     status: Vec<String>,
 }
@@ -439,25 +627,30 @@ struct RawObjective {
     #[serde(default, rename = "type")]
     kind: String,
     #[serde(default)]
-    items: Option<Vec<String>>,
+    items: Option<Vec<Id>>,
     #[serde(default)]
-    use_any: Option<Vec<String>>,
+    use_any: Option<Vec<Id>>,
     #[serde(default)]
-    quest_item: Option<String>,
+    quest_item: Option<Id>,
     #[serde(default)]
-    marker_item: Option<String>,
+    marker_item: Option<Id>,
     /// Keys on the way; any of each list opens.
     #[serde(default)]
-    required_keys: Option<Vec<Vec<String>>>,
+    required_keys: Option<Vec<Vec<Id>>>,
     #[serde(default)]
     zones: Option<Vec<RawZone>>,
     #[serde(default)]
     possible_locations: Option<Vec<RawLocation>>,
+    /// Maps where it is done, even without a known place.
+    #[serde(default)]
+    maps: Option<Vec<Id>>,
+    #[serde(default)]
+    count: Option<f64>,
 }
 
 #[derive(Deserialize)]
 struct RawZone {
-    map: Option<String>,
+    map: Option<Id>,
     position: Option<Vec3>,
     #[serde(default)]
     outline: Option<Vec<Vec3>>,
@@ -465,7 +658,7 @@ struct RawZone {
 
 #[derive(Deserialize)]
 struct RawLocation {
-    map: Option<String>,
+    map: Option<Id>,
     #[serde(default)]
     positions: Vec<Vec3>,
 }
@@ -481,6 +674,8 @@ pub enum QuestState {
     Blocked {
         after: Vec<String>,
         level: Option<u32>,
+        /// So many more quests of a trader to do, and its name.
+        more: Option<(u32, String)>,
     },
     Done,
     /// Failed, or closed by another choice.
@@ -500,6 +695,23 @@ pub struct Quest {
     pub trader_name: String,
     pub wiki_page: Option<String>,
     pub goals: Vec<Goal>,
+    /// What to take in the raid for it.
+    pub bring: Vec<Need>,
+}
+
+/// Something a quest needs in the raid.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Need {
+    /// The first of the items that do.
+    pub item: String,
+    /// "A / B" when either does.
+    pub name: String,
+    /// How many others do too, when there are too many to name.
+    pub others: usize,
+    pub count: u32,
+    pub key: bool,
+    /// Markers where it is used.
+    pub places: Vec<usize>,
 }
 
 /// An objective, with its markers.
@@ -531,21 +743,20 @@ pub struct QuestNames<'a> {
 /// objectives already done too. The markers in `goals` are counted from
 /// `first`.
 pub fn read_quests(
-    json: &[u8],
+    Tasks(tasks): &Tasks,
     map_id: &str,
     names: &QuestNames,
     progress: Option<&Progress>,
     first: usize,
-) -> Result<(Vec<Quest>, Vec<Marker>), MapError> {
-    let tasks = serde_json::from_slice::<TasksFile>(json)?.data.tasks;
+) -> (Vec<Quest>, Vec<Marker>) {
     let name_of = |id: &str| tasks.get(id).and_then(|t| names.shown.get(&t.name)).cloned().unwrap_or_default();
     // The level in the tracker is typed by hand: a quest done tells more.
     let level = progress.and_then(|p| {
-        let known = p.quests.iter().filter_map(|q| tasks.get(q)).map(|t| t.min_player_level).max();
+        let known = p.quests.iter().filter_map(|q| tasks.get(q)).filter_map(|t| t.min_player_level).max();
         // 1 is also what the tracker says when it was never filled in.
         p.level.max(known).filter(|l| *l > 1)
     });
-    let mut standing = progress.map(|progress| Standing { tasks: &tasks, progress, level, possible: BTreeMap::new() });
+    let mut standing = progress.map(|progress| Standing { tasks, traders: names.traders, progress, level, possible: BTreeMap::new() });
     let mut found: Vec<(Quest, Vec<Marker>)> = Vec::new();
     for task in tasks.values() {
         let other_side = match (task.faction_name.as_deref(), progress.and_then(|p| p.faction.as_deref())) {
@@ -559,6 +770,7 @@ pub fn read_quests(
         let name = names.shown.get(&task.name).cloned().unwrap_or_default();
         let mut search = format!("{name} {}", names.english.get(&task.name).map_or("", String::as_str));
         let (mut goals, mut markers): (Vec<Goal>, Vec<Marker>) = Default::default();
+        let mut bring: Vec<Need> = Vec::new();
         // A quest that is over is looked at whole.
         let over = matches!(state, QuestState::Done | QuestState::Closed);
         let left = |id: &String| over || progress.is_none_or(|p| !p.objectives.done.contains(id));
@@ -578,13 +790,13 @@ pub fn read_quests(
                     });
                 }
             };
-            for z in o.zones.iter().flatten().filter(|z| z.map.as_deref() == Some(map_id)) {
+            for z in o.zones.iter().flatten().filter(|z| z.map.as_ref().is_some_and(|m| m.0 == map_id)) {
                 let area = z.outline.clone().filter(|o| o.len() >= 3 && o.iter().all(Vec3::is_finite));
                 if let Some(at) = z.position {
                     add(at, area.map_or(Shape::Point, Shape::Area));
                 }
             }
-            for l in o.possible_locations.iter().flatten().filter(|l| l.map.as_deref() == Some(map_id)) {
+            for l in o.possible_locations.iter().flatten().filter(|l| l.map.as_ref().is_some_and(|m| m.0 == map_id)) {
                 // Points of a few centimeters around the same object: one is
                 // enough.
                 let mut kept: Vec<Vec3> = Vec::new();
@@ -596,8 +808,26 @@ pub fn read_quests(
                 }
             }
             let places = before..markers.len();
-            if places.is_empty() {
+            let name = |id: &Id| {
+                (names.item)(&id.0).or_else(|| {
+                    let other = names.shown.get(&format!("{} Name", id.0));
+                    other.or_else(|| names.shown.get(id.1.as_deref()?)).cloned()
+                })
+            };
+            let here = !places.is_empty() || o.maps.iter().flatten().any(|m| m.0 == map_id);
+            let needs = if here && !over { needs(task, o, map_id, progress, &name) } else { Vec::new() };
+            if places.is_empty() && needs.is_empty() {
                 continue;
+            }
+            for need in needs {
+                let need = Need { places: places.clone().collect(), ..need };
+                match bring.iter_mut().find(|n| (n.key, &n.item, &n.name) == (need.key, &need.item, &need.name)) {
+                    Some(known) => {
+                        known.count = if known.key { 1 } else { known.count + need.count };
+                        known.places.extend(need.places);
+                    }
+                    None => bring.push(need),
+                }
             }
             // The same words for two objectives: one line.
             match goals.iter_mut().find(|g| g.text == detail) {
@@ -605,26 +835,26 @@ pub fn read_quests(
                 None => {
                     search.push(' ');
                     search.push_str(&detail);
-                    let name = |id: &String| (names.item)(id).or_else(|| names.shown.get(&format!("{id} Name")).cloned());
                     let lists = [&o.items, &o.use_any].into_iter().flatten().filter(|l| l.len() <= MAX_ITEMS).flatten();
-                    let items = lists.chain(&o.quest_item).chain(&o.marker_item).filter_map(|id| Some((id.clone(), name(id)?))).collect();
+                    let items = lists.chain(&o.quest_item).chain(&o.marker_item).filter_map(|id| Some((id.0.clone(), name(id)?))).collect();
                     let keys = o.required_keys.iter().flatten().map(|any| any.iter().filter_map(name).collect::<Vec<_>>().join(" / "));
                     let keys = keys.filter(|k| !k.is_empty()).collect();
                     goals.push(Goal { text: detail, places: places.collect(), items, keys });
                 }
             }
         }
-        if !markers.is_empty() {
+        if !markers.is_empty() || !bring.is_empty() {
             let search = ts_core::text::normalize(&search);
             let quest = Quest {
                 id: task.id.clone(),
                 name,
                 state,
                 search,
-                trader: task.trader.clone(),
-                trader_name: names.traders.get(&format!("{} Nickname", task.trader)).cloned().unwrap_or_default(),
+                trader: task.trader.0.clone(),
+                trader_name: names.traders.get(&format!("{} Nickname", task.trader.0)).cloned().unwrap_or_default(),
                 wiki_page: task.wiki_link.as_deref().and_then(ts_core::wiki::page_of),
                 goals,
+                bring,
             };
             found.push((quest, markers));
         }
@@ -638,18 +868,57 @@ pub fn read_quests(
     found.sort_by(|(a, _), (b, _)| (rank(a), &a.name, &a.id).cmp(&(rank(b), &b.name, &b.id)));
     let (mut quests, mut all) = (Vec::new(), Vec::new());
     for (mut quest, markers) in found {
-        for place in quest.goals.iter_mut().flat_map(|g| &mut g.places) {
+        let used = quest.bring.iter_mut().flat_map(|n| &mut n.places);
+        for place in quest.goals.iter_mut().flat_map(|g| &mut g.places).chain(used) {
             *place += first + all.len();
         }
         all.extend(markers);
         quests.push(quest);
     }
-    Ok((quests, all))
+    (quests, all)
+}
+
+/// What an objective needs in the raid: the things to leave, to place or to
+/// use there, and the keys.
+fn needs(task: &RawTask, o: &RawObjective, map_id: &str, progress: Option<&Progress>, name: &dyn Fn(&Id) -> Option<String>) -> Vec<Need> {
+    // A quest item still to be picked up on this map is not brought.
+    let picked_up = |id: &Id| {
+        task.objectives.iter().any(|f| {
+            f.kind == "findQuestItem"
+                && f.quest_item.as_ref().is_some_and(|i| i.0 == id.0)
+                && f.maps.iter().flatten().any(|m| m.0 == map_id)
+                && progress.is_none_or(|p| !p.objectives.done.contains(&f.id))
+        })
+    };
+    let left = o.count.map_or(1, |c| c.clamp(1.0, 1e6) as u32);
+    let left = progress.map_or(left, |p| p.objectives.left(&o.id, left));
+    let mut choices: Vec<(bool, Vec<&Id>)> = Vec::new();
+    choices.push((false, o.marker_item.iter().collect()));
+    if matches!(o.kind.as_str(), "plantItem" | "plantQuestItem" | "useItem") {
+        choices.push((false, o.items.iter().chain(&o.use_any).flatten().collect()));
+        choices.push((false, o.quest_item.iter().filter(|id| !picked_up(id)).collect()));
+    }
+    choices.extend(o.required_keys.iter().flatten().map(|any| (true, any.iter().collect())));
+    let need = |(key, ids): (bool, Vec<&Id>)| {
+        let known: Vec<(&Id, String)> = ids.into_iter().filter_map(|id| Some((id, name(id)?))).collect();
+        let shown = if known.len() > MAX_ITEMS { 1 } else { known.len() };
+        Some(Need {
+            item: known.first()?.0.0.clone(),
+            name: known[..shown].iter().map(|(_, n)| n.as_str()).collect::<Vec<_>>().join(" / "),
+            others: known.len() - shown,
+            count: if key { 1 } else { left },
+            key,
+            places: Vec::new(),
+        })
+    };
+    choices.into_iter().filter_map(need).filter(|n| n.count > 0).collect()
 }
 
 /// Where the player stands in the quests of the file.
 struct Standing<'a> {
     tasks: &'a HashMap<String, RawTask>,
+    /// `<id> Nickname`.
+    traders: &'a Names,
     progress: &'a Progress,
     level: Option<u32>,
     /// Quests already looked at: can they be started? `None` while looking, as
@@ -669,18 +938,31 @@ impl<'a> Standing<'a> {
             return QuestState::Open;
         }
         let missing: Vec<&RawRequirement> = task.task_requirements.iter().filter(|r| !self.met(r)).collect();
-        let after: Vec<String> = missing.iter().map(|r| name_of(&r.task)).collect();
-        let level = self.level.filter(|l| *l < task.min_player_level).map(|_| task.min_player_level);
-        if after.is_empty() && level.is_none() { QuestState::Open } else { QuestState::Blocked { after, level } }
+        let after: Vec<String> = missing.iter().map(|r| name_of(&r.task.0)).collect();
+        let level = task.min_player_level.filter(|needed| self.level.is_some_and(|l| l < *needed));
+        let more = self.more(task);
+        let open = after.is_empty() && level.is_none() && more.is_none() && task.required_prestige.is_none();
+        if open { QuestState::Open } else { QuestState::Blocked { after, level, more } }
+    }
+
+    /// Quests of a trader still to do before this one, whichever they are.
+    fn more(&self, task: &RawTask) -> Option<(u32, String)> {
+        let left = |o: &RawOther| {
+            let (needed, pool) = (o.value?.clamp(0.0, 1e6) as u32, o.task_pool.as_ref()?);
+            let done = pool.derivation.done(&self.progress.quests)?;
+            let trader = self.traders.get(&format!("{} Nickname", pool.trader_id)).cloned().unwrap_or_default();
+            (done < needed).then(|| (needed - done, trader))
+        };
+        task.other_requirements.iter().filter_map(left).max()
     }
 
     fn met(&mut self, r: &'a RawRequirement) -> bool {
         let asks = |status: &str| r.status.iter().any(|s| s == status);
-        self.progress.quests.contains(&r.task)
-            || asks("failed") && self.progress.closed_quests.contains(&r.task)
+        self.progress.quests.contains(&r.task.0)
+            || asks("failed") && self.progress.closed_quests.contains(&r.task.0)
             // Started: the tracker does not always tell. The quest before it
             // being possible is close enough.
-            || asks("active") && self.can_start(&r.task)
+            || asks("active") && self.can_start(&r.task.0)
     }
 
     fn can_start(&mut self, id: &'a str) -> bool {
@@ -753,13 +1035,12 @@ mod tests {
         let shown = names(&[("T1 name", "Première"), ("T2 name", "Seconde"), ("O1", "Aller là")]);
         let english = names(&[("T1 name", "First"), ("T2 name", "Second")]);
         read_quests(
-            TASKS.as_bytes(),
+            &read_tasks(TASKS.as_bytes()).unwrap(),
             "M1",
             &QuestNames { shown: &shown, english: &english, traders: &Names::new(), item: &|_| None },
             p,
             10,
         )
-        .unwrap()
     }
 
     #[test]
@@ -775,16 +1056,97 @@ mod tests {
     }
 
     #[test]
+    fn the_quests_of_the_tracker_say_what_to_bring() {
+        let quests = r#"{"data":{"tasks":[
+          {"id":"A","name":"@tt:pve:tasks:A name","trader":{"id":"T"},"objectives":[]},
+          {"id":"B","name":"@tt:overlay:/B","trader":{"id":"T"},"taskRequirements":[],"otherRequirements":[{"type":"storyObjective"},
+            {"type":"globalVariable","value":2,"taskPool":{"traderId":"T","derivation":{"taskIds":["X","Y","Z"]}}}]},
+          {"id":"C","name":"@tt:pve:tasks:C name","trader":{"id":"T"},"minPlayerLevel":null,"requiredPrestige":{"prestigeLevel":4}}]}}"#;
+        let objectives = r#"{"data":{"tasks":[
+          {"id":"A","objectives":[
+            {"id":"1","description":"@tt:pve:tasks:1","type":"plantItem","count":3,"items":[{"id":"chain"}],"maps":[{"id":"M"}],"zones":[{"map":{"id":"M"},"position":{"x":1,"y":0,"z":1}}]},
+            {"id":"2","description":"@tt:pve:tasks:2","type":"plantItem","count":1,"items":[{"id":"chain"}],"maps":[{"id":"M"}],"requiredKeys":[[{"id":"k1"},{"id":"k2"}]]},
+            {"id":"3","description":"","type":"mark","markerItem":{"id":"beacon"},"maps":[{"id":"other"}]},
+            {"id":"4","description":"","type":"findItem","items":[{"id":"found"}],"maps":[{"id":"M"}]},
+            {"id":"5","description":"","type":"plantItem","items":[{"id":"a"},{"id":"b"},{"id":"c"},{"id":"d"}],"maps":[{"id":"M"}]},
+            {"id":"6","description":"","type":"findQuestItem","questItem":{"id":"case"},"maps":[{"id":"M"}]},
+            {"id":"7","description":"","type":"plantQuestItem","questItem":{"id":"case"},"maps":[{"id":"M"}]}]},
+          {"id":"B","objectives":[{"id":"8","description":"","type":"useItem","useAny":[{"id":"flare"}],"maps":[{"id":"M"}]}]},
+          {"id":"C","objectives":[{"id":"9","description":"","type":"mark","markerItem":{"id":"beacon"},"maps":[{"id":"M"}]}]}]}}"#;
+        let texts = r#"{"data":{"strings":{"@tt:pve:tasks:A name":"Appât","@tt:pve:tasks:1":"Poser","@tt:overlay:/B":"Nouvelle","@tt:regular:tasks:A name":"non"}}}"#;
+        let tasks = read_tracker_tasks(quests.as_bytes(), objectives.as_bytes(), "pve").unwrap();
+        let shown = read_tracker_names(texts.as_bytes(), "pve").unwrap();
+        let traders = names(&[("T Nickname", "Skier")]);
+        let texts = QuestNames { shown: &shown, english: &Names::new(), traders: &traders, item: &|id| Some(id.to_uppercase()) };
+        let read = |p: &Progress| read_quests(&tasks, "M", &texts, Some(p), 10).0;
+        let of = |quests: &[Quest], id: &str| {
+            let quest = quests.iter().find(|q| q.id == id).unwrap();
+            quest.bring.iter().map(|n| (n.name.clone(), n.count, n.others, n.key, n.places.clone())).collect::<Vec<_>>()
+        };
+        let mut p = Progress::default();
+        let all = read(&p);
+        let need = |name: &str, count, others, key, places: &[usize]| (name.to_owned(), count, others, key, places.to_vec());
+        let keys = need("K1 / K2", 1, 0, true, &[]);
+        assert_eq!(
+            of(&all, "A"),
+            [need("CHAIN", 4, 0, false, &[10]), keys.clone(), need("A", 1, 3, false, &[])],
+            "one line per item, the case is on the map"
+        );
+        assert_eq!((all[0].name.as_str(), &all[0].state), ("Appât", &QuestState::Open));
+        let state = |quests: &[Quest], id: &str| quests.iter().find(|q| q.id == id).unwrap().state.clone();
+        let blocked = |more| QuestState::Blocked { after: Vec::new(), level: None, more };
+        assert_eq!(state(&all, "B"), blocked(Some((2, "Skier".into()))));
+        assert_eq!(state(&all, "C"), blocked(None), "a new start of the character");
+        // Two chains placed, the case picked up.
+        p.objectives.counts.insert("1".into(), 2);
+        p.objectives.done.extend(["2".to_owned(), "6".into()]);
+        p.quests.extend(["X".to_owned(), "Z".into()]);
+        let some = read(&p);
+        assert_eq!(of(&some, "A"), [need("CHAIN", 1, 0, false, &[10]), need("A", 1, 3, false, &[]), need("CASE", 1, 0, false, &[])]);
+        assert_eq!((state(&some, "B"), of(&some, "B")), (QuestState::Open, vec![need("FLARE", 1, 0, false, &[])]));
+        p.quests.insert("A".into());
+        assert!(read(&p).iter().find(|q| q.id == "A").unwrap().bring.is_empty(), "done");
+        assert!(read_tracker_tasks(b"{}", objectives.as_bytes(), "pve").is_err());
+    }
+
+    #[test]
+    fn the_tracker_counts_quests_in_groups_and_names_its_items() {
+        let quests = r#"{"data":{"tasks":[
+          {"id":"A","name":"A","otherRequirements":[{"value":2,"taskPool":{"traderId":"T","derivation":{"groups":[["X"],{"anyOf":["Y","Z"]}]}}}]},
+          {"id":"B","name":"B","otherRequirements":[{"value":2,"taskPool":{"traderId":"T"}}]},
+          {"id":"C","name":"C","trader":7}]}}"#;
+        let objective = r#"{"id":"1","description":"","type":"plantQuestItem","questItem":{"id":"letter","name":"@tt:overlay:/letter"},"maps":[{"id":"M"}]}"#;
+        let objectives =
+            format!(r#"{{"data":{{"tasks":[{{"id":"A","objectives":[{objective}]}},{{"id":"B","objectives":[{objective}]}}]}}}}"#);
+        let tasks = read_tracker_tasks(quests.as_bytes(), objectives.as_bytes(), "pve").unwrap();
+        let (shown, none) = (names(&[("@tt:overlay:/letter", "Message")]), Names::new());
+        let texts = QuestNames { shown: &shown, english: &none, traders: &none, item: &|_| None };
+        let mut p = Progress::default();
+        let read = |p: &Progress| {
+            let mut found: Vec<_> = read_quests(&tasks, "M", &texts, Some(p), 0).0;
+            found.sort_by(|a, b| a.id.cmp(&b.id));
+            found.into_iter().map(|q| (q.id, q.state == QuestState::Open, q.bring[0].name.clone())).collect::<Vec<_>>()
+        };
+        let quest = |id: &str, open| (id.to_owned(), open, "Message".to_owned());
+        p.quests.extend(["Y".to_owned(), "Z".into()]);
+        assert_eq!(read(&p), [quest("A", false), quest("B", true)], "two of one group count for one; the last quest is left out");
+        p.quests.insert("X".into());
+        assert_eq!(read(&p)[0], quest("A", true));
+        let odd = r#"{"data":{"tasks":[{"id":1},{"id":"A"}]}}"#;
+        assert!(read_tracker_tasks(odd.as_bytes(), objectives.as_bytes(), "pve").is_err(), "another format");
+    }
+
+    #[test]
     fn each_quest_says_where_the_player_stands() {
         let states = |p: &Progress| quests(Some(p)).0.into_iter().map(|q| (q.name, q.state)).collect::<Vec<_>>();
         let (one, two) = ("Première".to_owned(), "Seconde".to_owned());
-        let blocked = |level| QuestState::Blocked { after: vec![one.clone()], level };
+        let blocked = |level| QuestState::Blocked { after: vec![one.clone()], level, more: None };
         let mut p = Progress::default();
         assert_eq!(states(&p), [(one.clone(), QuestState::Open), (two.clone(), blocked(None))]);
         p.level = Some(5);
         assert_eq!(states(&p)[1].1, blocked(Some(12)));
         p.quests.insert("T1".into());
-        let only_level = QuestState::Blocked { after: Vec::new(), level: Some(12) };
+        let only_level = QuestState::Blocked { after: Vec::new(), level: Some(12), more: None };
         assert_eq!(states(&p), [(two.clone(), only_level), (one.clone(), QuestState::Done)]);
         p.level = Some(1);
         assert_eq!(states(&p)[0], (two.clone(), QuestState::Open), "level never filled in");
@@ -823,7 +1185,7 @@ mod tests {
         let traders = names(&[("P Nickname", "Prapor")]);
         let item = |id: &str| (id != "Q").then(|| format!("item {id}"));
         let texts = QuestNames { shown: &shown, english: &shown, traders: &traders, item: &item };
-        let (quests, markers) = read_quests(json.as_bytes(), "M1", &texts, None, 0).unwrap();
+        let (quests, markers) = read_quests(&read_tasks(json.as_bytes()).unwrap(), "M1", &texts, None, 0);
         let q = &quests[0];
         assert_eq!((q.trader.as_str(), q.trader_name.as_str(), q.wiki_page.as_deref()), ("P", "Prapor", Some("The_Quest")));
         assert_eq!(q.goals[0].items, [("I".to_owned(), "item I".to_owned())]);
@@ -848,13 +1210,12 @@ mod tests {
         let none = Names::default();
         let open = |p: &Progress| {
             let (list, _) = read_quests(
-                json.as_bytes(),
+                &read_tasks(json.as_bytes()).unwrap(),
                 "M1",
                 &QuestNames { shown: &none, english: &none, traders: &none, item: &|_| None },
                 Some(p),
                 0,
-            )
-            .unwrap();
+            );
             list.into_iter().filter(|q| q.state == QuestState::Open).map(|q| q.id).collect::<Vec<_>>()
         };
         let mut p = Progress::default();

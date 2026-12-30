@@ -28,6 +28,8 @@ pub struct Source {
     pub extracts_url: String,
     /// The same as the game defines them.
     pub extract_rules_url: String,
+    /// Quests of TarkovTracker.org.
+    pub quests_url: String,
     /// Portraits of the traders, pictures of the items.
     pub icons_url: String,
     pub cache_dir: PathBuf,
@@ -167,24 +169,66 @@ impl Source {
         let read = markers::read_map(&maps, key, &names("maps"), &exits, &|id| items.get(id, "Name").map(str::to_owned));
         let mut map = readable(files, &file("maps"), read)?.with_context(|| format!("{key} is not in the data"))?;
         drop(maps);
-        let quests = get("tasks").map_err(anyhow::Error::from).and_then(|t| {
-            let texts = markers::QuestNames {
-                shown: &names("tasks"),
-                english: &names_in("tasks", &[Locale::En]),
-                traders: &names("traders"),
-                item: &|id| items.get(id, "Name").map(str::to_owned),
-            };
-            let read = markers::read_quests(&t, &map.id, &texts, self.progress.as_ref(), map.markers.len());
-            Ok(readable(files, &file("tasks"), read)?)
-        });
-        match quests {
-            Ok((quests, places)) => {
+        // Those of the tracker; without them, those of tarkov.dev.
+        let (tasks, own_names, own_english) = match self.tracker_quests() {
+            Ok((tasks, names, english)) => (Ok(tasks), names, english),
+            Err(e) => {
+                tracing::info!("quests without the tracker: {e:#}");
+                let read = |json: Vec<u8>| Ok(readable(files, &file("tasks"), markers::read_tasks(&json))?);
+                (get("tasks").map_err(anyhow::Error::from).and_then(read), markers::Names::new(), markers::Names::new())
+            }
+        };
+        match tasks {
+            Ok(tasks) => {
+                let mut shown = names("tasks");
+                shown.extend(own_names);
+                let mut english = names_in("tasks", &[Locale::En]);
+                english.extend(own_english);
+                // English only where nothing is translated.
+                for (key, text) in &english {
+                    if !shown.contains_key(key) {
+                        shown.insert(key.clone(), text.clone());
+                    }
+                }
+                let texts = markers::QuestNames {
+                    shown: &shown,
+                    english: &english,
+                    traders: &names("traders"),
+                    item: &|id| items.get(id, "Name").map(str::to_owned),
+                };
+                let (quests, places) = markers::read_quests(&tasks, &map.id, &texts, self.progress.as_ref(), map.markers.len());
                 map.markers.extend(places);
                 map.quests = quests;
             }
             Err(e) => tracing::warn!("quests: {e:#}"),
         }
         Ok(map)
+    }
+}
+
+impl Source {
+    /// Quests of TarkovTracker.org, with their texts in the language of the
+    /// interface and in English. It has its own cache: its silence must not
+    /// stop the downloads from tarkov.dev. A file that cannot be read is kept
+    /// for the day, so as not to ask for it at each map.
+    fn tracker_quests(&self) -> Result<(markers::Tasks, markers::Names, markers::Names)> {
+        let (files, mode) = (self.files(), self.mode.api_path());
+        let get = |path: &str, name: &str| -> Result<Vec<u8>> { Ok(files.get(&format!("{}/{path}", self.quests_url), name)?) };
+        let quests = get(&format!("tasks-core?gameMode={mode}"), &format!("tracker_{mode}_core.json"))?;
+        let objectives = get(&format!("tasks-objectives?gameMode={mode}"), &format!("tracker_{mode}_objectives.json"))?;
+        let tasks = markers::read_tracker_tasks(&quests, &objectives, mode)?;
+        let names = |l: Locale| -> Result<markers::Names> {
+            let json = get(&format!("strings?lang={}", l.code()), &format!("tracker_texts_{}.json", l.code()))?;
+            Ok(markers::read_tracker_names(&json, mode)?)
+        };
+        let shown = if self.locale == Locale::En { Ok(markers::Names::new()) } else { names(self.locale) };
+        // One of the two is enough.
+        Ok(match (shown, names(Locale::En)) {
+            (Ok(shown), Ok(english)) => (tasks, shown, english),
+            (Ok(shown), Err(_)) if !shown.is_empty() => (tasks, shown, markers::Names::new()),
+            (Err(_), Ok(english)) => (tasks, markers::Names::new(), english),
+            (_, Err(e)) => return Err(e),
+        })
     }
 }
 

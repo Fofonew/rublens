@@ -1,4 +1,4 @@
-//! Bar at the top of the map, and its two panels: layers and squad.
+//! Bar at the top of the map, and its panels: layers and squad.
 
 use super::paint::{MATES, MUTED, TEXT, sign};
 use super::{MapApp, Panel, has_keyboard};
@@ -107,26 +107,22 @@ impl MapApp {
         }
 
         let inner = Rect::from_min_max(rect.min + Vec2::new(8.0, 0.0), Pos2::new(pin.rect.left() - 4.0, rect.bottom()));
-        let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(inner).layout(egui::Layout::left_to_right(egui::Align::Center)));
-        let mut chosen = None;
-        let title = self.map.as_ref().map_or_else(|| self.map_name(&self.wanted), |m| m.name.clone());
-        ui.menu_button(RichText::new(format!("{title} ⏷")).font(ui_kit::display(15.0)).color(GOLD), |ui| {
-            for m in meta::all() {
-                if ui.selectable_label(self.wanted == m.key, self.map_name(&m.key)).clicked() {
-                    chosen = Some(m.key.clone());
-                    ui.close();
-                }
-            }
-        });
-        if let Some(key) = chosen {
-            self.show_map(&key);
-        }
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        // The tabs take their room first; the name of the map has the rest.
+        let mut tabs = ui.new_child(egui::UiBuilder::new().max_rect(inner).layout(egui::Layout::right_to_left(egui::Align::Center)));
+        let left = {
+            let ui = &mut tabs;
+            // Numbers only when there is room.
+            let wide = inner.width() > 420.0;
             let mates = self.roster.members().len();
-            let squad = if self.code.is_some() { format!("{} ({})", self.t("squad"), mates + 1) } else { self.t("squad").to_owned() };
+            let squad =
+                if self.code.is_some() && wide { format!("{} ({})", self.t("squad"), mates + 1) } else { self.t("squad").to_owned() };
             ui.spacing_mut().item_spacing.x = 2.0;
             for (panel, key) in super::details::PANELS.into_iter().rev() {
-                let text = if panel == Panel::Squad { squad.clone() } else { self.t(key).to_owned() };
+                let text = match (panel, self.bring_count()) {
+                    (Panel::Squad, _) => squad.clone(),
+                    (Panel::Bring, 1..) if wide => format!("{} ({})", self.t(key), self.bring_count()),
+                    _ => self.t(key).to_owned(),
+                };
                 let open = self.panel == Some(panel);
                 if ui_kit::tab(ui, open, &text, 13.5, HEADER).clicked() {
                     self.panel = (!open).then_some(panel);
@@ -143,7 +139,24 @@ impl MapApp {
                 ui.painter().circle_filled(dot.center(), 3.5, color);
                 r.on_hover_text(if self.raid_missed { self.t("raid_missed") } else { self.status_text() });
             }
+            ui.min_rect().left()
+        };
+        let rest = Rect::from_min_max(inner.min, Pos2::new(left - 6.0, inner.bottom()));
+        let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(rest).layout(egui::Layout::left_to_right(egui::Align::Center)));
+        let mut chosen = None;
+        let title = self.map.as_ref().map_or_else(|| self.map_name(&self.wanted), |m| m.name.clone());
+        let name = RichText::new(format!("{title} ⏷")).font(ui_kit::display(15.0)).color(GOLD);
+        egui::containers::menu::MenuButton::from_button(egui::Button::new(name).truncate()).ui(&mut ui, |ui| {
+            for m in meta::all() {
+                if ui.selectable_label(self.wanted == m.key, self.map_name(&m.key)).clicked() {
+                    chosen = Some(m.key.clone());
+                    ui.close();
+                }
+            }
         });
+        if let Some(key) = chosen {
+            self.show_map(&key);
+        }
         closed
     }
 

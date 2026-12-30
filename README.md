@@ -154,6 +154,7 @@ A map opens when a raid loads, and closes when you are back in the menu. If you 
 - At each screenshot, the map centers on you and zooms in. Both can be turned off, in **Layers** or in the settings.
 - The settings can also remove the screenshots of a raid when it ends (off by default). They go to the Recycle Bin. Only those with a position are removed.
 - The Quests panel lists the quests of this map, with a search in the language of Rublens or in English. Your open quests are ticked from TarkovTracker. The others are below, with what locks them: tick any of them to show it too. Click a name to see where to go; the others step back. A click on any marker keeps its card open. The card of a quest shows the trader, what to do, the items and the keys. Its buttons open the wiki and take the quest off the map; tick it again in the panel to bring it back.
+- The Items panel lists what to take in the raid for the ticked quests of this map: items to leave or to use, markers and keys, with how many are still needed. Click one to see where it is used.
 - The pin at the top keeps the map over the other windows, or not. The button next to it minimizes the map to the taskbar.
 - F8 hides and shows the map. The game keeps the focus: the map only takes the keyboard while you type a name or a code.
 
@@ -249,6 +250,7 @@ To install updates only with a click, clear "Download, then install at the next 
 ## Data and privacy
 
 - Prices and reference icons come from [tarkov.dev](https://tarkov.dev). They are cached and stay available offline.
+- The quests of the map and the conditions of the extracts come from [TarkovTracker.org](https://tarkovtracker.org), without an account and at most once a day. The token is not part of these requests.
 - No account is needed. No personal data is sent, unless you join a squad: your name and your positions then go to your mates, encrypted, through the relay.
 - A report (Shift+F7) is only sent when you click "Send", in a window that shows all of it: a picture around the cursor, what was read there, the sizes of the screen and of the game, the languages, the game mode, the version and your comment. The service that receives it does not keep your address. Its code is in `server/`.
 - If you enter a TarkovTracker token, it is sent to TarkovTracker, and nowhere else, to read your progress.
@@ -286,7 +288,7 @@ The code is in Rust. Building, measuring tools, CI and releases are described in
 
 Inspired by [RatScanner](https://github.com/RatScanner/RatScanner). Price and map data: [tarkov.dev](https://tarkov.dev). The raid map takes after [TarkovMonitor](https://github.com/the-hideout/TarkovMonitor) and Stashlight. [MIT](LICENSE) license.
 
-The conditions of the extracts were checked against the [Escape from Tarkov wiki](https://escapefromtarkov.fandom.com/wiki/Map_of_Tarkov). The conditions of each game mode are read from [TarkovTracker.org](https://tarkovtracker.org), with its agreement. The built-in chances to find them open come from its tarkov-data-overlay, under [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/): they cannot be used commercially.
+The conditions of the extracts were checked against the [Escape from Tarkov wiki](https://escapefromtarkov.fandom.com/wiki/Map_of_Tarkov). The conditions of each game mode, and the quests of the map, are read from [TarkovTracker.org](https://tarkovtracker.org), with its agreement. The built-in chances to find them open come from its tarkov-data-overlay, under [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/): they cannot be used commercially.
 
 The icons of the map are [Material Design Icons](https://pictogrammers.com/library/mdi/) by Pictogrammers, under the [Apache 2.0](https://www.apache.org/licenses/LICENSE-2.0) license.
 

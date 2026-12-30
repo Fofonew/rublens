@@ -131,13 +131,16 @@ impl MapApp {
         (rules, remarks)
     }
 
-    /// The quest brought out: under the cursor, else the chosen one.
+    /// The quest brought out: under the cursor, else the chosen one. One
+    /// without a place would only fade the others.
     pub(super) fn quest_shown(&self) -> Option<&str> {
-        self.quest_hovered.as_deref().or(self.quest_chosen.as_deref())
+        let quest = self.quest_hovered.as_deref().or(self.quest_chosen.as_deref())?;
+        let placed = self.map.as_ref()?.markers.iter().any(|m| m.quest.as_deref() == Some(quest));
+        placed.then_some(quest)
     }
 
     /// Brings the markers `places` in sight, on their floor if it is the same.
-    fn go_to_markers(&mut self, places: &[usize]) {
+    pub(super) fn go_to_markers(&mut self, places: &[usize]) {
         let Some(map) = &self.map else { return };
         let found: Vec<_> = places.iter().filter_map(|i| map.markers.get(*i)).map(|m| m.position).collect();
         let Some(first) = found.first() else { return };
@@ -182,7 +185,7 @@ impl MapApp {
         self.choose_quests();
     }
 
-    fn turn_on(&mut self, layer: Layer) {
+    pub(super) fn turn_on(&mut self, layer: Layer) {
         if !self.layer_on(layer) {
             self.save(|m| m.layers.push(layer.id().to_owned()));
         }
@@ -194,9 +197,12 @@ impl MapApp {
             QuestState::Unknown | QuestState::Open => return None,
             QuestState::Done => self.t("quest_done").to_owned(),
             QuestState::Closed => self.t("quest_closed").to_owned(),
-            QuestState::Blocked { after, level } => {
+            QuestState::Blocked { after, level, more } => {
                 let mut parts = vec![self.t("quest_blocked").to_owned()];
                 parts.extend(level.map(|l| self.t("quest_level").replace("{}", &l.to_string())));
+                parts.extend(
+                    more.as_ref().map(|(left, trader)| self.t("quest_more").replace("{n}", &left.to_string()).replace("{trader}", trader)),
+                );
                 if !after.is_empty() {
                     parts.push(self.t("quest_after").replace("{}", &after.join(", ")));
                 }
@@ -314,7 +320,8 @@ impl MapApp {
 }
 
 /// Panels of the bar, in order, with the key of their name.
-pub(super) const PANELS: [(Panel, &str); 3] = [(Panel::Layers, "layers"), (Panel::Quests, "quests"), (Panel::Squad, "squad")];
+pub(super) const PANELS: [(Panel, &str); 4] =
+    [(Panel::Layers, "layers"), (Panel::Quests, "quests"), (Panel::Bring, "bring"), (Panel::Squad, "squad")];
 
 /// Room of a card beside `at`, on the side where there is some.
 pub(super) fn card_rect(at: egui::Pos2, size: Vec2, screen: Rect) -> Rect {
@@ -337,12 +344,13 @@ mod tests {
             trader_name: String::new(),
             wiki_page: None,
             goals: Vec::new(),
+            bring: Vec::new(),
         }
     }
 
     #[test]
     fn the_tracker_chooses_until_the_player_does() {
-        let blocked = || QuestState::Blocked { after: Vec::new(), level: Some(9) };
+        let blocked = || QuestState::Blocked { after: Vec::new(), level: Some(9), more: None };
         let on = |state, chosen| shown(&quest(state), chosen, false);
         assert!(on(QuestState::Open, None) && !on(blocked(), None) && !on(QuestState::Unknown, None));
         assert!(!on(QuestState::Open, Some(false)) && on(blocked(), Some(true)) && on(QuestState::Unknown, Some(true)));

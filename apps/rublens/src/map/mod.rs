@@ -6,6 +6,7 @@
 //! a raid. The window never takes the focus from the game, except to type a
 //! name or a code.
 
+mod bring;
 mod cards;
 mod details;
 mod icons;
@@ -218,6 +219,8 @@ impl eframe::App for Window {
 enum Panel {
     Layers,
     Quests,
+    /// What to bring for the quests.
+    Bring,
     Squad,
 }
 
@@ -790,6 +793,7 @@ impl MapApp {
         match self.panel {
             Some(Panel::Layers) => self.layers_panel(ui, body),
             Some(Panel::Quests) => self.quests_panel(ui, body),
+            Some(Panel::Bring) => self.bring_panel(ui, body),
             Some(Panel::Squad) => self.squad_panel(ui, body),
             None => {}
         }
@@ -909,6 +913,7 @@ fn source(settings: &Settings, paths: &AppPaths, locale: Locale) -> Source {
         base_url: settings.data.base_url.clone(),
         extracts_url: settings.data.extracts_url.clone(),
         extract_rules_url: settings.data.extract_rules_url.clone(),
+        quests_url: settings.data.quests_url.clone(),
         icons_url: settings.data.icons_url.clone(),
         cache_dir: paths.cache_dir.clone(),
         timeout: Duration::from_secs(settings.data.request_timeout_secs),
@@ -1075,7 +1080,14 @@ fn icons(paths: &AppPaths, locale: Locale, key: &str, open: &str, file: &std::pa
     let [x, y] = map.projection.to_map(at);
     let area = map_area(map);
     app.view = Some(View::at([(x + area.center().x) / 2.0, (y + area.center().y) / 2.0], 1.6 * 768.0 / area.height()));
-    app.panel = (key == "customs").then_some(Panel::Layers);
+    app.panel = match (open, key) {
+        ("bring" | "small", _) => Some(Panel::Bring),
+        (_, "customs") => Some(Panel::Layers),
+        _ => None,
+    };
+    if open == "bring" {
+        app.pinned = None;
+    }
     // The first image asks for the pictures.
     let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(1000.0, 800.0))), ..Default::default() };
     let mut output = app.ctx.clone().run_ui(input, |ui| {
@@ -1134,7 +1146,9 @@ mod tests {
         demo(&paths, Locale::Fr, Panel::Layers, &dir.join("layers.png")).unwrap();
         demo(&paths, Locale::Fr, Panel::Squad, &dir.join("squad.png")).unwrap();
         demo(&paths, Locale::Fr, Panel::Quests, &dir.join("quests.png")).unwrap();
-        for (key, open) in [("customs", "quest"), ("woods", "group"), ("woods", "small"), ("woods", "extract")] {
+        for (key, open) in
+            [("customs", "quest"), ("woods", "group"), ("woods", "small"), ("woods", "extract"), ("woods", "bring"), ("customs", "bring")]
+        {
             icons(&paths, Locale::Fr, key, open, &dir.join(format!("icons-{key}-{open}.png"))).unwrap();
         }
     }
@@ -1274,7 +1288,7 @@ mod tests {
         app.on_ready(Ready::Map(Box::new(Ok(new)), 2));
         assert_eq!(app.map.as_ref().unwrap().name, "new");
         assert!(app.view.is_some());
-        assert_eq!((app.floor, app.quest_shown()), (Some(0), Some("q")));
+        assert_eq!((app.floor, app.quest_chosen.as_deref()), (Some(0), Some("q")));
     }
 
     /// Clicks at a place of the window, which does not have the keyboard.
@@ -1294,6 +1308,7 @@ mod tests {
             trader_name: String::new(),
             wiki_page: None,
             goals: vec![ts_map::markers::Goal { text: id.into(), places, items: Vec::new(), keys: Vec::new() }],
+            bring: Vec::new(),
         }
     }
 
@@ -1408,6 +1423,33 @@ mod tests {
             app.settings.layers.remove(0);
             assert_eq!(drawn(&app), [0, 2], "without the PMC ones, it is a Scav one");
         }
+    }
+
+    #[test]
+    fn the_items_to_bring_are_those_of_the_ticked_quests() {
+        let mut app = with_icons(&[(Layer::Quest, Some("a"), 0.0), (Layer::Quest, Some("b"), 3.0)]);
+        let need = |name: &str, count, places| ts_map::markers::Need {
+            item: name.into(),
+            name: name.into(),
+            others: 0,
+            count,
+            key: false,
+            places,
+        };
+        let map = app.map.as_mut().unwrap();
+        map.quests = vec![quest("a", vec![0]), quest("b", vec![1]), quest("c", Vec::new())];
+        map.quests[0].bring = vec![need("chain", 3, vec![0]), need("beacon", 1, Vec::new())];
+        map.quests[1].bring = vec![need("water", 2, vec![1])];
+        let of = |app: &MapApp| app.to_bring().map(|q| q.id.clone()).collect::<Vec<_>>();
+        app.quests_on = ["a", "b", "c"].map(str::to_owned).into();
+        assert_eq!((of(&app), app.bring_count()), (vec!["a".to_owned(), "b".into()], 3), "nothing for the last one");
+        app.quests_on.remove("a");
+        assert_eq!((of(&app), app.bring_count()), (vec!["b".to_owned()], 1));
+        app.show_places("b", &[1]);
+        assert_eq!((app.quest_chosen.as_deref(), app.pinned), (Some("b"), None), "its places are framed, no card opens");
+        assert_eq!(app.quest_shown(), Some("b"));
+        app.show_places("c", &[]);
+        assert_eq!(app.quest_shown(), None, "without a place, the others are not faded");
     }
 
     #[test]
@@ -1608,7 +1650,7 @@ mod tests {
         let mut app = app();
         let mut map = loaded("customs");
         let quest = |id: &str, state| Quest { state, ..quest(id, Vec::new()) };
-        let blocked = QuestState::Blocked { after: Vec::new(), level: Some(9) };
+        let blocked = QuestState::Blocked { after: Vec::new(), level: Some(9), more: None };
         map.quests = vec![quest("open", QuestState::Open), quest("blocked", blocked), quest("done", QuestState::Done)];
         app.take_map(map);
         let on = |app: &MapApp| app.quests_on.iter().cloned().collect::<BTreeSet<_>>().into_iter().collect::<Vec<_>>().join(" ");

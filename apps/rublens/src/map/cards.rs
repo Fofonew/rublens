@@ -30,7 +30,7 @@ pub enum Asked {
 
 /// File of the portrait of a trader, and of the picture of an item. `None` for
 /// an identifier that is not one: it becomes a file name.
-fn picture_of(id: &str, item: bool) -> Option<String> {
+pub(super) fn picture_of(id: &str, item: bool) -> Option<String> {
     let safe = !id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_alphanumeric());
     safe.then(|| if item { format!("{id}-grid-image") } else { id.to_owned() })
 }
@@ -44,7 +44,7 @@ impl MapApp {
 
     /// A picture, or an empty frame until it is there. `wanted`: the missing
     /// ones, asked for after the drawing.
-    fn picture(&self, p: &egui::Painter, name: Option<String>, rect: Rect, round: bool, wanted: &mut Vec<String>) {
+    pub(super) fn picture(&self, p: &egui::Painter, name: Option<String>, rect: Rect, round: bool, wanted: &mut Vec<String>) {
         let radius = if round { rect.width() / 2.0 } else { 3.0 };
         p.rect(rect, radius, super::GROUND, Stroke::new(1.0, BORDER), StrokeKind::Outside);
         let Some(name) = name else { return };

@@ -145,6 +145,8 @@ pub struct DataSettings {
     pub extracts_url: String,
     /// Conditions of the extracts as the game defines them.
     pub extract_rules_url: String,
+    /// Root of the quests of TarkovTracker.org, for the map.
+    pub quests_url: String,
 }
 
 /// Default address of the conditions of the raid extracts.
@@ -152,6 +154,9 @@ pub const DEFAULT_EXTRACTS_URL: &str = "https://raw.githubusercontent.com/Fofone
 
 /// Default address of the definitions of the extracts.
 pub const DEFAULT_EXTRACT_RULES_URL: &str = "https://tarkovtracker.org/api/tarkov/extract-requirements";
+
+/// Default root of the quests of the map.
+pub const DEFAULT_QUESTS_URL: &str = "https://tarkovtracker.org/api/tarkov";
 
 /// Default root of the reference item icons.
 pub const DEFAULT_ICONS_URL: &str = "https://assets.tarkov.dev";
@@ -165,6 +170,7 @@ impl Default for DataSettings {
             icons_url: DEFAULT_ICONS_URL.into(),
             extracts_url: DEFAULT_EXTRACTS_URL.into(),
             extract_rules_url: DEFAULT_EXTRACT_RULES_URL.into(),
+            quests_url: DEFAULT_QUESTS_URL.into(),
         }
     }
 }
@@ -1157,6 +1163,11 @@ impl Settings {
             warnings.push(format!("data.extract_rules_url \"{}\" must use https, default used", self.data.extract_rules_url));
             self.data.extract_rules_url = DEFAULT_EXTRACT_RULES_URL.into();
         }
+        self.data.quests_url = self.data.quests_url.trim().trim_end_matches('/').to_owned();
+        if !self.data.quests_url.starts_with("https://") {
+            warnings.push(format!("data.quests_url \"{}\" must use https, default used", self.data.quests_url));
+            self.data.quests_url = DEFAULT_QUESTS_URL.into();
+        }
         let icons = self.data.icons_url.trim().trim_end_matches('/').to_owned();
         if !icons.starts_with("https://") {
             warnings.push(format!("data.icons_url \"{}\" must use https, default used", self.data.icons_url));
@@ -1786,10 +1797,12 @@ mod tests {
         s.data.icons_url = "http://example.com".into();
         s.data.extracts_url = "file:///x".into();
         s.data.extract_rules_url = "http://x".into();
+        s.data.quests_url = "http://x".into();
         let warnings = s.validate();
         assert_eq!(s.data.extracts_url, DEFAULT_EXTRACTS_URL);
         assert_eq!(s.data.extract_rules_url, DEFAULT_EXTRACT_RULES_URL);
-        assert_eq!(warnings.len(), 4, "{warnings:?}");
+        assert_eq!(s.data.quests_url, DEFAULT_QUESTS_URL);
+        assert_eq!(warnings.len(), 5, "{warnings:?}");
         assert!(s.scan.auto.tooltip);
         assert_eq!(s.data.icons_url, DEFAULT_ICONS_URL);
     }
