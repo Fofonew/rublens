@@ -17,7 +17,7 @@ use anyhow::{Result, anyhow};
 use eframe::egui::{self, RichText, Vec2};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant, SystemTime};
-use ts_config::{AppPaths, ConfigStore, DisplayMode, Hotkey, LanguageSetting, MarkerStyle, Settings};
+use ts_config::{AppPaths, ConfigStore, DisplayMode, Hotkey, LanguageSetting, Settings};
 use ts_core::progress::SeenTraders;
 use ts_core::{AmmoVerdict, Catalog, GameMode, Locale};
 use ts_data::{TrackerError, TrackerState};
@@ -27,6 +27,7 @@ mod ammo;
 mod character;
 mod content;
 mod display;
+mod map;
 mod scan;
 mod shell;
 mod stash;
@@ -622,76 +623,6 @@ impl SettingsApp {
         mtime(&self.paths.cache_dir.join(ts_data::ResourceKey::Items(self.edit.general.game_mode).file_name()))
     }
 
-    fn tab_map(&mut self, ui: &mut egui::Ui) {
-        ui::section(ui, self.t("raid_map"));
-        ui::hint(ui, self.t("raid_map_hint"));
-        let texts = self.texts();
-        for (text, on) in [
-            (texts.get("settings.map_auto_open"), &mut self.edit.map.auto_open),
-            (texts.get("settings.map_overview"), &mut self.edit.map.overview),
-            (texts.get("settings.map_on_top"), &mut self.edit.map.on_top),
-            (texts.get("settings.map_follow"), &mut self.edit.map.follow),
-            (texts.get("settings.map_zoom"), &mut self.edit.map.zoom),
-            (texts.get("settings.map_place_names"), &mut self.edit.map.place_names),
-            (texts.get("settings.map_path"), &mut self.edit.map.path),
-        ] {
-            ui::switch(ui, on, text);
-        }
-        ui::switch(ui, &mut self.edit.map.standard_window, texts.get("settings.map_standard_window"));
-        ui::hint(ui, self.t("map_standard_window_hint"));
-        ui::switch(ui, &mut self.edit.map.alt_tab, texts.get("settings.map_alt_tab"));
-        ui::hint(ui, self.t("map_alt_tab_hint"));
-        ui::switch(ui, &mut self.edit.map.purge_screenshots, texts.get("settings.map_purge"));
-        ui::hint(ui, self.t("map_purge_hint"));
-        ui.add_space(space::S);
-        grid(ui, "map", |ui| {
-            ui.label(self.t("map_marker_size"));
-            pct_slider(ui, &mut self.edit.map.marker_size, 60..=200);
-            ui.end_row();
-            ui.label(self.t("map_marker_style"));
-            ui.horizontal(|ui| {
-                for (style, key) in [(MarkerStyle::Shapes, "map_style_shapes"), (MarkerStyle::Icons, "map_style_icons")] {
-                    let text = self.t(key);
-                    ui.selectable_value(&mut self.edit.map.marker_style, style, text);
-                }
-            });
-            ui.end_row();
-            label_help(ui, self.t("map_window"), self.t("map_window_hint"));
-            let label = self.t("map_window_reset");
-            if ui.add_enabled(self.edit.map.window.is_some(), ui::Button::new(label)).clicked() {
-                self.edit.map.window = None;
-            }
-            ui.end_row();
-            label_help(ui, self.t("map_screenshots"), self.t("map_screenshots_hint"));
-            let auto = self.t("map_automatic");
-            let dir = &mut self.edit.map.screenshots_dir;
-            ui.add(ui::field(dir).hint_text(auto));
-            let missing = self.folders.screenshots_missing;
-            ui.end_row();
-            if missing {
-                ui.label("");
-                ui::status(ui, Tone::Warning, self.t("folder_missing"));
-                ui.end_row();
-            }
-        });
-
-        ui::section(ui, self.t("map_squad"));
-        ui::hint(ui, self.t("map_squad_hint"));
-        grid(ui, "squad", |ui| {
-            label_help(ui, self.t("map_relay"), self.t("map_relay_hint"));
-            let mut text = self.relay.take().unwrap_or_else(|| self.edit.map.squad.relay_url.clone());
-            let field = ui.add(ui::field(&mut text));
-            // Taken once typed: half an address is not one.
-            if field.lost_focus() {
-                self.edit.map.squad.relay_url = text;
-                self.edit.validate();
-            } else if field.has_focus() {
-                self.relay = Some(text);
-            }
-            ui.end_row();
-        });
-    }
-
     fn read_trackers(&mut self) {
         self.trackers = GameMode::ALL.map(|m| tracker_state(&self.edit, &self.paths, m));
         self.tracker = tracker_state(&self.edit, &self.paths, self.edit.general.game_mode);
@@ -1111,6 +1042,17 @@ fn choice<T: Copy + PartialEq>(ui: &mut egui::Ui, value: &mut Option<T>, auto: &
     if let Some(i) = ui::segments(ui, &items) {
         *value = i.checked_sub(1).map(|i| values[i].0);
     }
+}
+
+fn typed(ui: &mut egui::Ui, pending: &mut Option<String>, value: &mut String) -> bool {
+    let mut text = pending.take().unwrap_or_else(|| value.clone());
+    let field = ui.add(ui::field(&mut text));
+    if field.lost_focus() {
+        *value = text;
+        return true;
+    }
+    *pending = field.has_focus().then_some(text);
+    false
 }
 
 fn decimals(v: f64, comma: bool) -> String {
