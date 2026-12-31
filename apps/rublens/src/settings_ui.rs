@@ -9,7 +9,7 @@
 use crate::app::{style, to_side};
 use crate::cards;
 use crate::labels;
-use crate::theme::{self, color, size, space};
+use crate::theme::{self, color};
 use crate::ui::{self, Tone};
 use crate::ui_kit::event_hotkey;
 use crate::window_place::PlaceKeeper;
@@ -27,6 +27,7 @@ mod ammo;
 mod character;
 mod content;
 mod display;
+mod general;
 mod map;
 mod scan;
 mod shell;
@@ -601,92 +602,6 @@ impl SettingsApp {
         }))
     }
 
-    fn tab_general(&mut self, ui: &mut egui::Ui) {
-        ui::section(ui, self.t("languages"));
-        grid(ui, "languages", |ui| {
-            ui.label(self.t("rublens_language"));
-            let auto = self.t("automatic_windows");
-            language_choice(ui, "ui_lang", &mut self.edit.general.ui_language, auto, &crate::i18n::available());
-            ui.end_row();
-            ui.label(self.t("game_language"));
-            let auto = self.t("automatic_game_settings");
-            language_choice(ui, "game_lang", &mut self.edit.general.game_language, auto, &Locale::ALL);
-            ui.end_row();
-        });
-
-        ui::section(ui, self.t("prices"));
-        grid(ui, "prices", |ui| {
-            ui.label(self.t("price_refresh"));
-            let mut min = (self.edit.data.refresh_interval_secs / 60) as u32;
-            if ui.add(ui::Slider::new(&mut min, 1..=60, " min")).changed() {
-                self.edit.data.refresh_interval_secs = u64::from(min) * 60;
-            }
-            ui.end_row();
-        });
-
-        ui::section(ui, self.t("updates"));
-        ui.horizontal(|ui| {
-            ui.label(format!("{} {}", self.t("installed_version"), crate::update::CURRENT));
-            if ui::button(ui, self.t("check_now")).clicked() {
-                if self.notify && ts_overlay::notify_running(external::CHECK_UPDATE) {
-                    self.say(Tone::Info, self.t("check_started_the_result_shows_on"));
-                } else {
-                    self.say(Tone::Warning, self.t("rublens_is_not_running"));
-                }
-            }
-        });
-        let label = self.t("check_automatically");
-        ui::switch(ui, &mut self.edit.update.check, label);
-        ui.add_enabled_ui(self.edit.update.check, |ui| {
-            ui.indent("update", |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(self.t("every"));
-                    ui.add(ui::Slider::new(&mut self.edit.update.interval_hours, 1..=48, " h"));
-                });
-                let label = self.t("update_at_next_start");
-                ui::switch(ui, &mut self.edit.update.auto_install, label);
-            });
-        });
-
-        ui::section(ui, self.t("files"));
-        grid(ui, "game_dir", |ui| {
-            label_help(ui, self.t("game_dir"), self.t("game_dir_hint"));
-            let auto = self.t("map_automatic");
-            let dir = &mut self.edit.general.game_dir;
-            ui.add(ui::field(dir).hint_text(auto));
-            let wrong = self.folders.game_dir_wrong;
-            ui.end_row();
-            if wrong {
-                ui.label("");
-                ui::status(ui, Tone::Warning, self.t("game_dir_wrong"));
-                ui.end_row();
-            }
-        });
-        ui.horizontal(|ui| {
-            if ui::button(ui, self.t("open_config_toml")).clicked() {
-                crate::app::open_with("notepad.exe", &self.paths.config_file);
-            }
-            if ui::button(ui, self.t("logs_folder")).clicked() {
-                crate::app::open_with("explorer.exe", &self.paths.logs_dir);
-            }
-        });
-
-        ui::section(ui, self.t("reset"));
-        ui::hint(ui, self.t("reset_hint"));
-        ui.horizontal(|ui| {
-            if !self.confirm_reset {
-                self.confirm_reset = ui::button(ui, self.t("reset_all_settings")).clicked();
-                return;
-            }
-            if ui::button(ui, self.t("confirm_reset_everything")).clicked() {
-                self.reset();
-            }
-            if ui::button(ui, self.t("cancel")).clicked() {
-                self.confirm_reset = false;
-            }
-        });
-    }
-
     /// Back to the default settings. What describes the player is not a
     /// preference: the tokens, levels and quests stay, with the active mode.
     fn reset(&mut self) {
@@ -906,18 +821,6 @@ fn merged(base: &Settings, edit: &Settings, disk: &Settings) -> Settings {
     let (Ok(base), Ok(changed), Ok(mut out)) = (table(base), table(edit), table(disk)) else { return edit.clone() };
     merge(&base, &changed, &mut out);
     out.try_into().unwrap_or_else(|_| edit.clone())
-}
-
-/// Settings one under the other: a label, then its control.
-fn grid(ui: &mut egui::Ui, id: &str, rows: impl FnOnce(&mut egui::Ui)) {
-    egui::Grid::new(id).num_columns(2).min_col_width(size::LABEL).spacing([space::L, space::S]).show(ui, rows);
-}
-
-fn label_help(ui: &mut egui::Ui, label: &str, help: &str) {
-    ui.horizontal(|ui| {
-        ui.label(label);
-        ui::help(ui, help);
-    });
 }
 
 /// An automatic value, or one set by hand. Only the latter stands out.
