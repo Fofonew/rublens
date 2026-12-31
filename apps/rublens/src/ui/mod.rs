@@ -430,21 +430,55 @@ pub fn separator(ui: &mut Ui) {
     ui.painter().rect_filled(rect, 0.0, color::BORDER);
 }
 
-pub fn setting<R>(ui: &mut Ui, name: &str, about: Option<&str>, control: impl FnOnce(&mut Ui) -> R) -> R {
-    let row = Vec2::new(ui.available_width(), size::ROW);
-    ui.allocate_ui_with_layout(row, Layout::left_to_right(Align::Center), |ui| {
+pub fn stack<R>(ui: &mut Ui, content: impl FnOnce(&mut Ui) -> R) -> R {
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        content(ui)
+    })
+    .inner
+}
+
+pub fn row<L, R>(ui: &mut Ui, name: impl FnOnce(&mut Ui) -> L, control: impl FnOnce(&mut Ui, L) -> R) -> R {
+    let line = Vec2::new(ui.available_width(), size::ROW);
+    ui.allocate_ui_with_layout(line, Layout::left_to_right(Align::Center), |ui| {
         ui.set_min_height(size::ROW);
-        ui.allocate_ui_with_layout(Vec2::new(size::LABEL, size::ROW), Layout::left_to_right(Align::Center), |ui| {
-            ui.set_min_width(size::LABEL);
-            let taken = about.map_or(0.0, |_| size::ICON + space::S);
-            let galley = line_of(ui, name, theme::body(), size::LABEL - taken);
-            let (rect, _) = ui.allocate_exact_size(galley.size(), Sense::hover());
-            paint_line(ui, galley, rect.left_center(), color::TEXT);
-            if let Some(about) = about {
-                help(ui, about);
-            }
+        let named = ui
+            .allocate_ui_with_layout(Vec2::new(size::LABEL, size::ROW), Layout::left_to_right(Align::Center), |ui| {
+                ui.set_min_width(size::LABEL);
+                name(ui)
+            })
+            .inner;
+        control(ui, named)
+    })
+    .inner
+}
+
+pub fn setting<R>(ui: &mut Ui, name: &str, about: Option<&str>, control: impl FnOnce(&mut Ui) -> R) -> R {
+    let label = |ui: &mut Ui| {
+        let taken = about.map_or(0.0, |_| size::ICON + space::S);
+        let galley = ui.painter().layout(name.to_owned(), theme::body(), Color32::PLACEHOLDER, size::LABEL - taken);
+        let (rect, _) = ui.allocate_exact_size(galley.size(), Sense::hover());
+        paint_line(ui, galley, rect.left_center(), color::TEXT);
+        if let Some(about) = about {
+            help(ui, about);
+        }
+    };
+    row(ui, label, |ui, ()| control(ui))
+}
+
+pub fn option(ui: &mut Ui, on: &mut bool, text: &str, about: Option<&str>) -> Response {
+    let line = Vec2::new(ui.available_width(), size::ROW);
+    ui.allocate_ui_with_layout(line, Layout::left_to_right(Align::Center), |ui| {
+        ui.set_min_height(size::ROW);
+        let taken = about.map_or(0.0, |_| size::ICON + space::S);
+        let r = ui.scope(|ui| {
+            ui.set_max_width(ui.available_width() - taken);
+            switch(ui, on, text)
         });
-        control(ui)
+        if let Some(about) = about {
+            help(ui, about);
+        }
+        r.inner
     })
     .inner
 }

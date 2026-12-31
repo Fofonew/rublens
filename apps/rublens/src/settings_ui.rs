@@ -24,6 +24,7 @@ use ts_data::{TrackerError, TrackerState};
 use ts_overlay::{Card, external};
 
 mod character;
+mod scan;
 mod shell;
 
 /// Window title, in the interface language: the window is also found by it.
@@ -553,45 +554,6 @@ impl SettingsApp {
             ui::status(ui, Tone::Warning, &self.t("shortcut_shared").replace("{key}", &l.key(&hk)).replace("{other}", other));
             ui.end_row();
         }
-    }
-
-    fn tab_scan(&mut self, ui: &mut egui::Ui) {
-        ui::section(ui, self.t("automatic_scan_on_hover"));
-        ui::hint(ui, self.t("when_the_cursor_rests_on_an_item_the"));
-        let label = self.t("enabled_2");
-        ui::switch(ui, &mut self.edit.scan.auto.enabled, label);
-        ui.add_space(space::S);
-        ui.add_enabled_ui(self.edit.scan.auto.enabled, |ui| {
-            grid(ui, "auto", |ui| {
-                ui.label(self.t("delay_before_reading"));
-                ui.add(ui::Slider::new(&mut self.edit.scan.auto.rest_ms, 0..=1000, " ms"));
-                ui.end_row();
-                ui.label(self.t("read"));
-                let icon_label = self.t("the_icon_short_name_fastest");
-                let tooltip_label = self.t("the_game_tooltip_equipment_slots");
-                ui.vertical(|ui| {
-                    let a = &mut self.edit.scan.auto;
-                    let (icon, tooltip) = (a.icon_name, a.tooltip);
-                    // At least one source stays on.
-                    ui::switch_if(ui, tooltip, &mut a.icon_name, icon_label);
-                    ui::switch_if(ui, icon, &mut a.tooltip, tooltip_label);
-                });
-                ui.end_row();
-                label_help(ui, self.t("inspect_windows"), self.t("inspect_on_open_hint"));
-                let label = self.t("inspect_on_open");
-                ui::switch(ui, &mut self.edit.scan.auto.inspect, label);
-                ui.end_row();
-                ui.label(self.t("reading"));
-                let label = self.t("loading_bar_on_the_item");
-                ui::switch(ui, &mut self.edit.scan.auto.progress, label);
-                ui.end_row();
-            });
-        });
-
-        ui::section(ui, self.t("doubtful_names"));
-        ui::hint(ui, self.t("a_shared_or_misread_short_name_is"));
-        let label = self.t("compare_icons_tarkov_dev_cached");
-        ui::switch(ui, &mut self.edit.scan.icons.enabled, label);
     }
 
     fn tab_shortcuts(&mut self, ui: &mut egui::Ui) {
@@ -1658,7 +1620,10 @@ mod tests {
     /// in its fonts, otherwise it shows as an empty square.
     #[test]
     fn every_symbol_of_the_window_has_a_glyph() {
-        let source = include_str!("settings_ui.rs");
+        let sources = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/settings_ui");
+        let read = |f: std::io::Result<std::fs::DirEntry>| std::fs::read_to_string(f.unwrap().path()).unwrap();
+        let pages: String = std::fs::read_dir(sources).unwrap().map(read).collect();
+        let source = pages + include_str!("settings_ui.rs");
         let mut symbols: Vec<char> = source
             .lines()
             .filter(|l| !l.trim_start().starts_with("//"))
