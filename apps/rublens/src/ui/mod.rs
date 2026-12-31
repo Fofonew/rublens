@@ -499,6 +499,18 @@ pub fn keycap(ui: &mut Ui, key: &str) -> Response {
     r
 }
 
+pub fn key_field(ui: &mut Ui, text: &str, waiting: bool) -> Response {
+    let (rect, r) = ui.allocate_exact_size(Vec2::new(size::FIELD, size::CONTROL), Sense::click());
+    r.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), text));
+    let look = Look::of(ui, &r);
+    let (edge, ink) = if waiting { (Stroke::new(size::BORDER, color::ACCENT), color::ACCENT) } else { (theme::border(), color::TEXT) };
+    ui.painter().rect(rect, radius::CONTROL, surface(ui, &r, look, color::RAISED), edge, StrokeKind::Inside);
+    let galley = line_of(ui, text, if waiting { theme::body() } else { theme::mono() }, rect.width() - 2.0 * space::S);
+    paint_line(ui, galley.clone(), Pos2::new(rect.center().x - galley.size().x / 2.0, rect.center().y), ink);
+    focus_ring(ui, rect, radius::CONTROL, look);
+    r
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tone {
     Neutral,

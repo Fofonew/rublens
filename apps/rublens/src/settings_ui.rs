@@ -10,11 +10,11 @@ use crate::app::{style, to_side};
 use crate::cards;
 use crate::labels;
 use crate::theme::{self, color, size, space};
-use crate::ui::{self, Icon, Tone};
+use crate::ui::{self, Tone};
 use crate::ui_kit::event_hotkey;
 use crate::window_place::PlaceKeeper;
 use anyhow::{Result, anyhow};
-use eframe::egui::{self, RichText, Vec2};
+use eframe::egui::{self, RichText};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant, SystemTime};
 use ts_config::{AppPaths, ConfigStore, DisplayMode, Hotkey, LanguageSetting, Settings};
@@ -30,6 +30,7 @@ mod display;
 mod map;
 mod scan;
 mod shell;
+mod shortcuts;
 mod stash;
 
 /// Window title, in the interface language: the window is also found by it.
@@ -457,22 +458,6 @@ impl SettingsApp {
         }
     }
 
-    /// Shortcut button: click it, then press the wanted combination.
-    fn hotkey_button(&mut self, ui: &mut egui::Ui, slot: Slot) {
-        let l = labels::for_locale(self.ui_locale());
-        let waiting = self.capture == Some(slot);
-        let text = if waiting {
-            RichText::new(self.t("press_a_key_esc_cancel")).color(color::ACCENT)
-        } else {
-            RichText::new(self.hotkey(slot).map_or_else(|| self.t("none").to_owned(), |h| l.key(&h))).strong()
-        };
-        // "Click" sense only: the capture reads the following clicks.
-        if ui.add(egui::Button::new(text).min_size(Vec2::new(size::FIELD, size::CONTROL))).clicked() && !waiting {
-            self.capture = Some(slot);
-            self.capture_error = None;
-        }
-    }
-
     fn hotkey(&self, slot: Slot) -> Option<Hotkey> {
         let s = &self.edit;
         match slot {
@@ -513,105 +498,6 @@ impl SettingsApp {
         if let Some(hk) = hk {
             *always = hk;
         }
-    }
-
-    /// Row of a shortcut: its name, its key, and what is wrong with it.
-    fn hotkey_row(&mut self, ui: &mut egui::Ui, slot: Slot, help: Option<&str>) {
-        let (id, key) = slot.names();
-        let label = self.t(key);
-        let scan = &mut self.edit.scan;
-        let enabled = match slot {
-            Slot::Hover => Some(&mut scan.hover.enabled),
-            Slot::Quick => Some(&mut scan.quick.enabled),
-            Slot::Inspect => Some(&mut scan.inspect.enabled),
-            _ => None,
-        };
-        let optional = enabled.is_none();
-        ui.horizontal(|ui| {
-            match enabled {
-                Some(on) => ui::switch(ui, on, label),
-                None => ui.label(label),
-            };
-            if let Some(help) = help {
-                ui::help(ui, help);
-            }
-        });
-        ui.horizontal(|ui| {
-            self.hotkey_button(ui, slot);
-            if optional && self.hotkey(slot).is_some() && ui::icon_button(ui, Icon::Close, self.t("no_shortcut")).clicked() {
-                self.set_hotkey(slot, None);
-            }
-        });
-        ui.end_row();
-        if self.capture == Some(slot)
-            && let Some(error) = &self.capture_error
-        {
-            ui.label("");
-            ui::status(ui, Tone::Warning, error);
-            ui.end_row();
-        }
-        let l = labels::for_locale(self.ui_locale());
-        for (a, b, hk) in self.edit.duplicate_hotkeys() {
-            let other = if a == id { b } else { a };
-            if a != id && b != id {
-                continue;
-            }
-            let other = Slot::ALL.iter().find(|s| s.names().0 == other).map_or(other, |s| self.t(s.names().1));
-            ui.label("");
-            ui::status(ui, Tone::Warning, &self.t("shortcut_shared").replace("{key}", &l.key(&hk)).replace("{other}", other));
-            ui.end_row();
-        }
-    }
-
-    fn tab_shortcuts(&mut self, ui: &mut egui::Ui) {
-        ui::section(ui, self.t("keys_read"));
-        grid(ui, "keys_read", |ui| {
-            self.hotkey_row(ui, Slot::Quick, Some(self.t("reads_the_name_printed_at_the_top")));
-            self.hotkey_row(ui, Slot::Hover, Some(self.t("hover_hint")));
-            self.hotkey_row(ui, Slot::Inspect, None);
-        });
-        ui::section(ui, self.t("keys_show"));
-        grid(ui, "keys_show", |ui| {
-            self.hotkey_row(ui, Slot::ToggleAmmo, None);
-            self.hotkey_row(ui, Slot::ToggleMap, Some(self.t("map_key_hint")));
-            self.hotkey_row(ui, Slot::ToggleStash, Some(self.t("stash_prices_hint")));
-            self.hotkey_row(ui, Slot::SortStash, Some(self.t("stash_sort_hint")));
-            self.hotkey_row(ui, Slot::StashKeys, Some(self.t("stash_keys_hint")));
-            self.hotkey_row(ui, Slot::OpenWiki, Some(self.t("wiki_hint")));
-            label_help(ui, self.t("wiki_quest_language"), self.t("wiki_quest_language_hint"));
-            let auto = self.t("same_as_rublens");
-            language_combo(ui, "wiki_lang", &mut self.edit.wiki.quest_language, auto, &crate::i18n::available());
-            ui.end_row();
-        });
-        ui::section(ui, self.t("keys_offer"));
-        grid(ui, "keys_offer", |ui| {
-            self.hotkey_row(ui, Slot::CopyPrice, Some(self.t("price_copy_hint")));
-            label_help(ui, self.t("price_copy_step"), self.t("price_copy_step_hint"));
-            ui.add(egui::DragValue::new(&mut self.edit.price_copy.step).range(0..=100_000).speed(10.0).suffix(" ₽"));
-            ui.end_row();
-        });
-        ui::section(ui, self.t("keys_report"));
-        grid(ui, "keys_report", |ui| {
-            self.hotkey_row(ui, Slot::Report, Some(self.t("report_item_hint")));
-            label_help(ui, self.t("report_address"), self.t("report_address_hint"));
-            let mut text = self.reports.take().unwrap_or_else(|| self.edit.report.url.clone());
-            let field = ui.add(ui::field(&mut text));
-            if field.lost_focus() {
-                self.edit.report.url = text;
-                self.edit.validate();
-            } else if field.has_focus() {
-                self.reports = Some(text);
-            }
-            ui.end_row();
-        });
-        ui::section(ui, self.t("keys_toggle"));
-        grid(ui, "keys_toggle", |ui| {
-            self.hotkey_row(ui, Slot::ToggleAuto, None);
-            self.hotkey_row(ui, Slot::ToggleMode, None);
-        });
-        ui.add_space(space::S);
-        let label = self.t("keys_active_only_while_the_game_is");
-        ui::switch(ui, &mut self.edit.scan.hotkeys_only_in_game, label);
     }
 
     /// Settings in use: the edited ones, completed by the tracker.
@@ -720,11 +606,11 @@ impl SettingsApp {
         grid(ui, "languages", |ui| {
             ui.label(self.t("rublens_language"));
             let auto = self.t("automatic_windows");
-            language_combo(ui, "ui_lang", &mut self.edit.general.ui_language, auto, &crate::i18n::available());
+            language_choice(ui, "ui_lang", &mut self.edit.general.ui_language, auto, &crate::i18n::available());
             ui.end_row();
             ui.label(self.t("game_language"));
             let auto = self.t("automatic_game_settings");
-            language_combo(ui, "game_lang", &mut self.edit.general.game_language, auto, &Locale::ALL);
+            language_choice(ui, "game_lang", &mut self.edit.general.game_language, auto, &Locale::ALL);
             ui.end_row();
         });
 
@@ -1076,17 +962,10 @@ fn pct_slider(ui: &mut egui::Ui, v: &mut f32, range: std::ops::RangeInclusive<u3
     }
 }
 
-fn language_combo(ui: &mut egui::Ui, id: &str, value: &mut LanguageSetting, auto: &str, choices: &[Locale]) {
-    let current = match value {
-        LanguageSetting::Auto => auto.to_owned(),
-        LanguageSetting::Fixed(l) => l.native_name().to_owned(),
-    };
-    ui::select(ui, id, &current, |ui| {
-        ui.selectable_value(value, LanguageSetting::Auto, auto);
-        for &l in choices {
-            ui.selectable_value(value, LanguageSetting::Fixed(l), l.native_name());
-        }
-    });
+fn language_choice(ui: &mut egui::Ui, id: &str, value: &mut LanguageSetting, auto: &str, languages: &[Locale]) {
+    let mut items = vec![(LanguageSetting::Auto, auto)];
+    items.extend(languages.iter().map(|&l| (LanguageSetting::Fixed(l), l.native_name())));
+    ui::choices(ui, id, value, &items);
 }
 
 fn mtime(path: &std::path::Path) -> Option<SystemTime> {
@@ -1168,6 +1047,7 @@ fn shots_of(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use egui::Vec2;
     use ts_core::NeedMode;
 
     /// Offscreen render for review: `RUBLENS_SHOTS=<dir> cargo test -p rublens
