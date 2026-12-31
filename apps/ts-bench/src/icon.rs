@@ -13,7 +13,7 @@ const SMALL_SIZES: [u32; 3] = [58, 87, 116];
 /// Large picture, on the last page: 100 % to 200 % scaling.
 const LARGE_SIZES: [(u32, u32); 3] = [(164, 314), (246, 471), (328, 628)];
 /// Background of the large picture (the one of the cards).
-const BACKGROUND: [u8; 3] = [0x0D, 0x0F, 0x10];
+const BACKGROUND: [u8; 3] = [0x10, 0x11, 0x11];
 
 pub fn write(out: &Path) -> Result<()> {
     let style = Style::default();

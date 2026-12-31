@@ -20,8 +20,7 @@ impl Color {
     }
 }
 
-/// Colors, those of the windows of the application (night blue, gold accent).
-/// The background stays darker: it lies over the game.
+/// Colors, those of the windows of the application.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Palette {
     pub background: Color,
@@ -40,16 +39,15 @@ pub struct Palette {
 impl Default for Palette {
     fn default() -> Self {
         Palette {
-            background: Color::hex(0x101A20),
-            border: Color::hex(0x425966),
-            title: Color::hex(0xFFFFFF),
-            text: Color::hex(0xE4E9EA),
-            muted: Color::hex(0x9AABB3),
-            best: Color::hex(0xF0B94E),
-            good: Color::hex(0x86C98A),
-            bad: Color::hex(0xE27C6C),
-            // Blue, far from the gold of sure reads and the red of errors.
-            uncertain: Color::hex(0x72A7E6),
+            background: Color::hex(0x101111),
+            border: Color::hex(0x232424),
+            title: Color::hex(0xF4F4F5),
+            text: Color::hex(0xF4F4F5),
+            muted: Color::hex(0x9C9C9D),
+            best: Color::hex(0xE3BD63),
+            good: Color::hex(0x59D499),
+            bad: Color::hex(0xFF6363),
+            uncertain: Color::hex(0x56C2FF),
             needed: Color::hex(0xC4B2F7),
         }
     }

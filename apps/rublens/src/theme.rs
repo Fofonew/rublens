@@ -299,6 +299,28 @@ mod tests {
     }
 
     #[test]
+    fn the_overlay_has_the_colors_of_the_windows() {
+        use color::*;
+        let p = ts_overlay::Palette::default();
+        let same = [
+            (p.background, PANEL),
+            (p.border, PANEL.blend(BORDER)),
+            (p.title, TEXT),
+            (p.text, TEXT),
+            (p.muted, TEXT_SECONDARY),
+            (p.best, ACCENT),
+            (p.good, SUCCESS),
+            (p.bad, ERROR),
+            (p.uncertain, INFO),
+        ];
+        for (overlay, window) in same {
+            let shown = [overlay.r, overlay.g, overlay.b].map(|v| (v * 255.0).round() as u8);
+            let wanted = [window.r(), window.g(), window.b()];
+            assert!(shown.iter().zip(wanted).all(|(a, b)| a.abs_diff(b) <= 1), "{shown:?} is not {wanted:?}");
+        }
+    }
+
+    #[test]
     fn embedded_fonts_have_the_weights_and_the_characters_used() {
         let ctx = egui::Context::default();
         apply(&ctx);
