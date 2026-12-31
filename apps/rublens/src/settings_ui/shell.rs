@@ -14,7 +14,7 @@ const MESSAGE_TIME: Duration = Duration::from_secs(6);
 
 const GROUPS: [(&str, &[Tab]); 3] = [
     ("group_player", &[Tab::Character]),
-    ("group_game", &[Tab::Scan, Tab::Display, Tab::Content, Tab::Ammo, Tab::Map]),
+    ("group_game", &[Tab::Scan, Tab::Display, Tab::Content, Tab::Stash, Tab::Ammo, Tab::Map]),
     ("group_application", &[Tab::Shortcuts, Tab::General]),
 ];
 
@@ -24,6 +24,7 @@ fn icon(tab: Tab) -> Icon {
         Tab::Scan => Icon::Target,
         Tab::Display => Icon::Card,
         Tab::Content => Icon::List,
+        Tab::Stash => Icon::Stash,
         Tab::Ammo => Icon::Round,
         Tab::Map => Icon::Map,
         Tab::Shortcuts => Icon::Keyboard,
@@ -128,6 +129,7 @@ impl SettingsApp {
                     Tab::Scan => self.tab_scan(ui),
                     Tab::Display => self.tab_display(ui),
                     Tab::Content => self.tab_content(ui),
+                    Tab::Stash => self.tab_stash(ui),
                     Tab::Ammo => self.tab_ammo(ui),
                     Tab::Map => self.tab_map(ui),
                     Tab::Shortcuts => self.tab_shortcuts(ui),

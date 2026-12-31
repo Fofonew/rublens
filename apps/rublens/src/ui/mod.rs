@@ -210,12 +210,17 @@ pub struct Segment<'a> {
     pub text: &'a str,
     pub selected: bool,
     pub automatic: bool,
+    pub tip: Option<&'a str>,
     pub min_width: f32,
 }
 
 impl<'a> Segment<'a> {
     pub fn new(text: &'a str, selected: bool) -> Self {
-        Segment { text, selected, automatic: false, min_width: 0.0 }
+        Segment { text, selected, automatic: false, tip: None, min_width: 0.0 }
+    }
+
+    pub fn tip(self, tip: &'a str) -> Self {
+        Segment { tip: Some(tip), ..self }
     }
 
     pub fn automatic(self, min_width: f32) -> Self {
@@ -230,7 +235,9 @@ pub fn segments(ui: &mut Ui, items: &[Segment]) -> Option<usize> {
         ui.spacing_mut().item_spacing.x = 0.0;
         ui.horizontal(|ui| {
             for (i, item) in items.iter().enumerate() {
-                if segment(ui, item).clicked() {
+                let r = segment(ui, item);
+                let r = if let Some(text) = item.tip { tip(r, text) } else { r };
+                if r.clicked() {
                     clicked = Some(i);
                 }
             }

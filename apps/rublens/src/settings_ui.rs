@@ -19,14 +19,16 @@ use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant, SystemTime};
 use ts_config::{AppPaths, ConfigStore, DisplayMode, Hotkey, LanguageSetting, MAX_BAND_TEXT, MarkerStyle, Settings};
 use ts_core::progress::SeenTraders;
-use ts_core::{AmmoVerdict, Catalog, FleaReference, GameMode, Locale, NeedMode};
+use ts_core::{AmmoVerdict, Catalog, GameMode, Locale};
 use ts_data::{TrackerError, TrackerState};
 use ts_overlay::{Card, external};
 
 mod character;
+mod content;
 mod display;
 mod scan;
 mod shell;
+mod stash;
 
 /// Window title, in the interface language: the window is also found by it.
 fn title(locale: Locale) -> &'static str {
@@ -99,6 +101,7 @@ enum Tab {
     Scan,
     Display,
     Content,
+    Stash,
     Ammo,
     Map,
     Shortcuts,
@@ -107,11 +110,12 @@ enum Tab {
 
 impl Tab {
     /// In order, with the key of their name.
-    const ALL: [(Tab, &str); 8] = [
+    const ALL: [(Tab, &str); 9] = [
         (Tab::Character, "tab_character"),
         (Tab::Scan, "tab_scan"),
         (Tab::Display, "tab_display"),
         (Tab::Content, "tab_content"),
+        (Tab::Stash, "tab_stash"),
         (Tab::Ammo, "tab_ammo"),
         (Tab::Map, "tab_map"),
         (Tab::Shortcuts, "tab_shortcuts"),
@@ -606,121 +610,6 @@ impl SettingsApp {
         ui.add_space(space::S);
         let label = self.t("keys_active_only_while_the_game_is");
         ui::switch(ui, &mut self.edit.scan.hotkeys_only_in_game, label);
-    }
-
-    fn tab_content(&mut self, ui: &mut egui::Ui) {
-        let l = labels::for_locale(self.ui_locale());
-        let texts = self.texts();
-        let t = |key: &str| texts.get(&format!("settings.{key}"));
-        let s = self.resolved();
-        let available = s.advice_available();
-
-        ui::section(ui, t("rows_shown"));
-        let f = &mut self.edit.overlay.fields;
-        ui::switch_if(ui, available, &mut f.advice, t("advice_sell_on_the_flea_or_to_a"));
-        if !available {
-            ui.indent("advice_off", |ui| ui::hint(ui, t("set_the_intelligence_center_level")));
-        }
-        ui::switch(ui, &mut f.flea_recent, t("recent_flea_price"));
-        ui::switch(ui, &mut f.avg24h, t("24_h_average"));
-        ui::switch(ui, &mut f.change_48h, t("48_h_trend"));
-        ui::switch(ui, &mut f.best_trader, t("best_trader"));
-        ui::switch(ui, &mut f.per_slot, t("price_per_slot"));
-        ui::switch(ui, &mut f.flea_fee, t("flea_fee"));
-        ui::switch(ui, &mut f.subtitle, t("subtitle_short_name_size_mode"));
-        ui::switch(ui, &mut f.freshness, t("price_age"));
-
-        ui::section(ui, t("flea_or_trader"));
-        ui::hint(ui, t("the_flea_is_advised_when_after_the"));
-        grid(ui, "sell", |ui| {
-            ui.label(t("flea_pays_at_least"));
-            let mut pct = self.edit.sell.min_gain_percent.round() as u32;
-            if ui.add(ui::Slider::new(&mut pct, 0..=100, " %").typed_up_to(1000)).changed() {
-                self.edit.sell.min_gain_percent = pct.min(1000) as f32;
-            }
-            ui.end_row();
-            label_help(ui, t("and_at_least"), t("0_no_minimum"));
-            ui.add(egui::DragValue::new(&mut self.edit.sell.min_gain_rub).range(0..=10_000_000).speed(250.0).suffix(" ₽"));
-            ui.end_row();
-            ui.label(t("flea_price_used"));
-            let refs = [
-                (FleaReference::Last, t("last_low_price_recent")),
-                (FleaReference::Average, t("24_h_average")),
-                (FleaReference::Lowest, t("the_lower_of_both_cautious")),
-            ];
-            let current = refs.iter().find(|(r, _)| *r == self.edit.sell.flea_reference).map_or("", |(_, n)| *n);
-            ui::select(ui, "flea_ref", current, |ui| {
-                for (r, n) in refs {
-                    ui.selectable_value(&mut self.edit.sell.flea_reference, r, n);
-                }
-            });
-            ui.end_row();
-            let ic3 = s.fees.intel_center_level.is_some_and(|l| l >= 3);
-            label_help(ui, t("level_3_reduction"), t("fee_computed_with_the_game_formula"));
-            ui.horizontal(|ui| {
-                ui.add_enabled(ic3, ui::Slider::new(&mut self.edit.fees.intel_center_discount_percent, 0..=100, " %"));
-                if ic3 {
-                    let total = f64::from(self.edit.fees.intel_center_discount_percent)
-                        * (1.0 + f64::from(s.character().hideout_management_level) * 0.01);
-                    let total = decimals(total, l.decimal_comma);
-                    ui.label(t("effective_reduction").replace("{}", &total));
-                }
-            });
-            ui.end_row();
-        });
-
-        ui::section(ui, t("needs_title"));
-        ui::hint(ui, t("needs_hint"));
-        let mode = self.edit.general.game_mode;
-        let shared = &mut self.edit.needs;
-        let needs = &mut self.edit.progress.mode_mut(mode).needs;
-        grid(ui, "needs", |ui| {
-            for (name, value) in [(l.need_hideout, &mut needs.hideout), (l.need_quests, &mut needs.quests)] {
-                ui.label(format!("{name} ({})", l.game_mode(mode)));
-                ui.horizontal(|ui| {
-                    ui.selectable_value(value, NeedMode::Tracker, t("needs_tracker")).on_hover_text(t("needs_tracker_hint"));
-                    ui.selectable_value(value, NeedMode::Always, t("needs_always")).on_hover_text(t("needs_always_hint"));
-                    ui.selectable_value(value, NeedMode::Off, t("needs_off"));
-                });
-                ui.end_row();
-            }
-        });
-        let shown = needs.hideout != NeedMode::Off || needs.quests != NeedMode::Off;
-        let follows = needs.hideout == NeedMode::Tracker || needs.quests == NeedMode::Tracker;
-        if follows && self.tracker.progress.is_none() {
-            ui::hint(ui, t("needs_no_tracker"));
-        }
-        ui.horizontal(|ui| {
-            ui::switch_if(ui, shown, &mut shared.found_in_raid, t("needs_fir"));
-            ui::help(ui, t("needs_fir_hint"));
-        });
-        ui.horizontal(|ui| {
-            ui::switch_if(ui, follows, &mut shared.band, t("needs_band"));
-            ui::help(ui, t("needs_band_hint"));
-        });
-        ui.add_enabled_ui(shown, |ui| {
-            grid(ui, "needs_lines", |ui| {
-                ui.label(t("needs_lines"));
-                ui.add(ui::Slider::new(&mut shared.lines, ts_config::settings::NEED_LINES, ""));
-                ui.end_row();
-            });
-        });
-
-        ui::section(ui, t("stash_prices"));
-        ui::hint(ui, t("stash_prices_hint"));
-        grid(ui, "stash", |ui| {
-            ui.label(t("stash_size"));
-            pct_slider(ui, &mut self.edit.stash.size, 70..=160);
-            ui.end_row();
-        });
-        ui::switch_if(ui, shown, &mut shared.labels, t("needs_labels"));
-        let judged = self.edit.overlay.fields.ammo_keep;
-        ui::switch_if(ui, judged, &mut self.edit.overlay.ammo.labels, t("band_labels"));
-        ui::section(ui, t("stash_sort"));
-        ui::hint(ui, t("stash_sort_hint"));
-        ui::switch(ui, &mut self.edit.stash.sell_mods, t("stash_sell_mods"));
-        ui::switch(ui, &mut self.edit.stash.remember, t("stash_remember"));
-        ui::hint(ui, t("stash_remember_hint"));
     }
 
     /// Settings in use: the edited ones, completed by the tracker.
@@ -1392,6 +1281,7 @@ fn shots_of(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ts_core::NeedMode;
 
     /// Offscreen render for review: `RUBLENS_SHOTS=<dir> cargo test -p rublens
     /// review_shots -- --ignored`. Level unset, so the warning shows.
@@ -1433,6 +1323,7 @@ mod tests {
             (Tab::Display, DisplayMode::Card, "card.png"),
             (Tab::Display, DisplayMode::Panel, "panel.png"),
             (Tab::Content, DisplayMode::Card, "content.png"),
+            (Tab::Stash, DisplayMode::Card, "stash.png"),
             (Tab::Ammo, DisplayMode::Card, "ammo.png"),
             (Tab::Map, DisplayMode::Card, "map.png"),
             (Tab::Shortcuts, DisplayMode::Card, "shortcuts.png"),

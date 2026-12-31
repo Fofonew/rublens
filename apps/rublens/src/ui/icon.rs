@@ -7,6 +7,7 @@ pub enum Icon {
     Target,
     Card,
     List,
+    Stash,
     Round,
     Map,
     Keyboard,
@@ -24,11 +25,12 @@ pub enum Icon {
 
 impl Icon {
     #[cfg(any(debug_assertions, test))]
-    pub const ALL: [Icon; 17] = [
+    pub const ALL: [Icon; 18] = [
         Icon::Person,
         Icon::Target,
         Icon::Card,
         Icon::List,
+        Icon::Stash,
         Icon::Round,
         Icon::Map,
         Icon::Keyboard,
@@ -76,6 +78,7 @@ fn parts(icon: Icon) -> &'static [Part] {
             Dot(2.75, 8.0),
             Dot(2.75, 12.0),
         ],
+        Icon::Stash => &[Frame(2.0, 3.0, 14.0, 13.0), Line(&[(2.0, 7.0), (14.0, 7.0)]), Line(&[(6.75, 9.5), (9.25, 9.5)])],
         Icon::Round => &[
             Line(&[(5.5, 7.0), (5.75, 4.75), (6.75, 2.75), (8.0, 1.5), (9.25, 2.75), (10.25, 4.75), (10.5, 7.0)]),
             Closed(&[(5.5, 7.0), (10.5, 7.0), (10.5, 14.0), (5.5, 14.0)]),
