@@ -107,22 +107,23 @@ impl SettingsApp {
                         }
                     }
                 }
-                ui::follow_focus(ui);
+                ui::follow_focus(ui, "pages");
             });
         });
     }
 
     fn content(&mut self, ui: &mut Ui) {
+        let tab = self.tab;
         let frame = egui::Frame::new().fill(color::WINDOW).inner_margin(Margin::symmetric(space::XL as i8, 0));
         egui::CentralPanel::default().frame(frame).show(ui, |ui| {
-            egui::ScrollArea::vertical().id_salt(("settings_scroll", self.tab)).auto_shrink([false, true]).show(ui, |ui| {
+            egui::ScrollArea::vertical().id_salt(("settings_scroll", tab)).auto_shrink([false, true]).show(ui, |ui| {
                 ui.set_max_width(ui.available_width().min(size::CONTENT));
                 ui.add_space(space::L);
-                if self.tab != Tab::Character && !self.resolved().advice_available() && !self.waits_for_tracker() {
+                if tab != Tab::Character && !self.resolved().advice_available() && !self.waits_for_tracker() {
                     self.level_notice(ui);
                     ui.add_space(space::S);
                 }
-                ui.vertical(|ui| match self.tab {
+                ui.vertical(|ui| match tab {
                     Tab::Character => self.tab_character(ui),
                     Tab::Scan => self.tab_scan(ui),
                     Tab::Card => self.tab_card(ui),
@@ -133,7 +134,7 @@ impl SettingsApp {
                     Tab::General => self.tab_general(ui),
                 });
                 ui.add_space(space::XL);
-                ui::follow_focus(ui);
+                ui::follow_focus(ui, "preview");
             });
         });
     }
@@ -146,8 +147,9 @@ impl SettingsApp {
     }
 
     fn preview_side(&mut self, ui: &mut Ui) {
-        let most = if ui.available_width() < NARROW { *PREVIEW_WIDTH.start() + space::XL } else { *PREVIEW_WIDTH.end() };
-        let shown = egui::Panel::right("preview")
+        let narrow = ui.available_width() < NARROW;
+        let most = if narrow { *PREVIEW_WIDTH.start() + space::XL } else { *PREVIEW_WIDTH.end() };
+        let shown = egui::Panel::right(if narrow { "preview_narrow" } else { "preview" })
             .resizable(true)
             .default_size(self.preview_width)
             .size_range(*PREVIEW_WIDTH.start()..=most)
@@ -156,10 +158,10 @@ impl SettingsApp {
                 egui::ScrollArea::vertical().id_salt("preview_scroll").auto_shrink(false).show(ui, |ui| {
                     ui.add_space(space::L);
                     self.preview_panel(ui);
-                    ui::follow_focus(ui);
+                    ui::follow_focus(ui, "content");
                 });
             });
-        if most == *PREVIEW_WIDTH.end() {
+        if !narrow {
             self.preview_width = shown.response.rect.width();
         }
     }

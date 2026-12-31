@@ -576,8 +576,8 @@ pub fn toast(ctx: &egui::Context, tone: Tone, text: &str) {
     );
 }
 
-pub fn follow_focus(ui: &Ui) {
-    let last = egui::Id::unique("followed focus");
+pub fn follow_focus(ui: &Ui, area: &str) {
+    let last = egui::Id::unique(("followed focus", area));
     let focused = ui.memory(|m| m.focused());
     if ui.data_mut(|d| std::mem::replace(d.get_temp_mut_or_default::<Option<egui::Id>>(last), focused)) == focused {
         return;
@@ -585,6 +585,7 @@ pub fn follow_focus(ui: &Ui) {
     let by_keyboard = ui.memory(|m| m.focused_via().is_some_and(|d| d != egui::FocusDirection::None));
     if let Some(r) = focused.filter(|_| by_keyboard).and_then(|id| ui.ctx().read_response(id))
         && ui.min_rect().contains_rect(r.rect)
+        && (!r.interact_rect.is_positive() || ui.clip_rect().intersects(r.interact_rect))
         && !ui.clip_rect().shrink(space::XL).contains_rect(r.rect)
     {
         ui.scroll_to_rect(r.rect.expand(space::XL), None);

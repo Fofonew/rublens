@@ -206,7 +206,7 @@ struct SettingsApp {
     band: AmmoVerdict,
     /// Items, loaded when the ammo tab opens.
     catalog: Option<Catalog>,
-    items_reading: Option<Receiver<Result<Catalog, String>>>,
+    items_reading: Option<(GameMode, Receiver<Result<Catalog, String>>)>,
     items_failed: bool,
     items_mode: GameMode,
     folders: Folders,
@@ -308,18 +308,22 @@ impl SettingsApp {
     fn update(&mut self, ui: &egui::Ui) {
         self.handle_capture(ui);
         self.follow_items(ui.ctx());
-        self.folders.follow(&self.edit);
+        if matches!(self.tab, Tab::Map | Tab::General) {
+            self.folders.follow(&self.edit);
+        }
         if self.tab.has_preview() {
             self.refresh_preview(ui.ctx());
         }
     }
 
     fn follow_items(&mut self, ctx: &egui::Context) {
-        if let Some(read) = self.items_reading.as_ref().and_then(|r| r.try_recv().ok()) {
-            self.items_reading = None;
-            self.take_items(read);
-        }
         let mode = self.edit.general.game_mode;
+        if let Some((of, read)) = self.items_reading.as_ref().and_then(|(of, r)| Some((*of, r.try_recv().ok()?))) {
+            self.items_reading = None;
+            if of == mode {
+                self.take_items(read);
+            }
+        }
         if self.items_mode != mode {
             self.items_mode = mode;
             self.items_failed = false;
@@ -344,7 +348,7 @@ impl SettingsApp {
             return;
         }
         let (tx, rx) = channel();
-        self.items_reading = Some(rx);
+        self.items_reading = Some((self.edit.general.game_mode, rx));
         let ctx = ctx.clone();
         std::thread::spawn(move || {
             let _ = tx.send(read());
@@ -1920,6 +1924,72 @@ mod tests {
             }
         }
         assert!(cut.is_empty(), "cut: {cut:#?}");
+    }
+
+    #[test]
+    fn set_it_leads_to_the_level_even_after_a_scroll() {
+        let dir = TempDir::new("set-it");
+        let mut app = app(dir.path());
+        let ctx = egui::Context::default();
+        theme::apply(&ctx);
+        app.edit.general.ui_language = LanguageSetting::Fixed(Locale::En);
+        app.edit.progress.pvp.intel_center_level = None;
+        app.tab = Tab::Character;
+        let run = |app: &mut SettingsApp, events| {
+            let screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(MIN_SIZE[0], MIN_SIZE[1])));
+            let mut out = ctx.run_ui(egui::RawInput { screen_rect, events, focused: true, ..Default::default() }, |ui| app.draw(ui));
+            out.textures_delta.clear();
+            let shown = |text: &str| {
+                out.shapes.iter().find_map(|s| match &s.shape {
+                    egui::Shape::Text(t) if t.galley.text() == text && s.clip_rect.contains(t.visual_bounding_rect().center()) => {
+                        Some(t.visual_bounding_rect().center())
+                    }
+                    _ => None,
+                })
+            };
+            (shown("Intelligence Center"), shown("Set it"))
+        };
+        let middle = egui::Pos2::new(480.0, 300.0);
+        assert!((0..3).map(|_| run(&mut app, vec![]).0).last().unwrap().is_some());
+        let wheel = egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: Vec2::new(0.0, -900.0),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers: egui::Modifiers::NONE,
+        };
+        run(&mut app, vec![egui::Event::PointerMoved(middle), wheel]);
+        assert!((0..60).map(|_| run(&mut app, vec![]).0).last().unwrap().is_none(), "scrolled away");
+        app.open(Tab::Scan);
+        let at = (0..3).map(|_| run(&mut app, vec![]).1).last().unwrap().expect("the warning");
+        let press = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        run(&mut app, vec![egui::Event::PointerMoved(at)]);
+        run(&mut app, vec![press(true)]);
+        run(&mut app, vec![press(false)]);
+        assert_eq!(app.tab, Tab::Character);
+        assert!((0..60).map(|_| run(&mut app, vec![]).0).last().unwrap().is_some());
+    }
+
+    #[test]
+    fn a_narrow_window_does_not_lose_the_width_of_the_preview() {
+        let dir = TempDir::new("preview-width");
+        let mut app = app(dir.path());
+        app.tab = Tab::Card;
+        app.preview_width = 460.0;
+        let ctx = egui::Context::default();
+        for width in [1400.0, MIN_SIZE[0], 1400.0] {
+            let screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(width, 800.0)));
+            for _ in 0..3 {
+                let mut out = ctx.run_ui(egui::RawInput { screen_rect, ..Default::default() }, |ui| app.draw(ui));
+                out.textures_delta.clear();
+            }
+        }
+        assert!((app.preview_width - 460.0).abs() < 1.0, "{}", app.preview_width);
     }
 
     #[test]

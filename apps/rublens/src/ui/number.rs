@@ -55,7 +55,7 @@ impl<N: Numeric> Slider<'_, N> {
             let presses = |key| ui.input(|i| i.num_presses(key)) as f64;
             let moved = presses(Key::ArrowRight) - presses(Key::ArrowLeft);
             if moved != 0.0 {
-                value = (before + moved * self.step).clamp(low, high);
+                value = (before + moved * self.step).clamp(low, high.max(self.typed_up_to.to_f64()));
             }
         }
         if value != before {

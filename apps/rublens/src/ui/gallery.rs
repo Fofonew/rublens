@@ -50,7 +50,7 @@ impl Gallery {
                         icon_button(ui, icon, &format!("{icon:?}"));
                     }
                 });
-                follow_focus(ui);
+                follow_focus(ui, "gallery");
             });
         });
         if self.dialog {
@@ -238,6 +238,47 @@ mod tests {
             run(vec![]);
         }
         assert!(egui::Popup::is_any_open(&ctx), "the focus went back to the list");
+    }
+
+    #[test]
+    fn an_arrow_keeps_a_value_typed_beyond_the_rail() {
+        let ctx = egui::Context::default();
+        theme::apply(&ctx);
+        let mut value = 500u32;
+        for events in [vec![], press(Key::Tab), vec![], press(Key::ArrowLeft)] {
+            frame(&ctx, events, |ui| drop(ui.add(Slider::new(&mut value, 0..=100, " %").typed_up_to(1000))));
+        }
+        assert_eq!(value, 499);
+    }
+
+    #[test]
+    fn going_back_with_the_keyboard_scrolls_too() {
+        let ctx = egui::Context::default();
+        theme::apply(&ctx);
+        let run = |events| {
+            let mut seen = false;
+            frame(&ctx, events, |ui| {
+                for id in ["left", "right"] {
+                    egui::ScrollArea::vertical().id_salt(id).max_height(200.0).show(ui, |ui| {
+                        for i in 0..if id == "left" { 1 } else { 40 } {
+                            let r = button(ui, &format!("{id} {i}"));
+                            seen |= r.has_focus() && ui.clip_rect().contains_rect(r.rect);
+                        }
+                        follow_focus(ui, id);
+                    });
+                }
+            });
+            seen
+        };
+        let mut back = press(Key::Tab);
+        if let Event::Key { modifiers, .. } = &mut back[0] {
+            *modifiers = Modifiers::SHIFT;
+        }
+        run(vec![]);
+        for step in 0..65 {
+            run(if step < 35 { press(Key::Tab) } else { back.clone() });
+            assert!((0..40).fold(None, |_, _| Some(run(vec![]))).unwrap(), "step {step}");
+        }
     }
 
     #[test]
