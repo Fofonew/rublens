@@ -1,5 +1,6 @@
 use super::{SettingsApp, decimals};
 use crate::labels;
+use crate::theme::space;
 use crate::ui::{self, Segment, Slider};
 use eframe::egui::Ui;
 use ts_core::{FleaReference, NeedMode};
@@ -24,6 +25,7 @@ impl SettingsApp {
             ui.add_enabled_ui(available, |ui| ui::option(ui, &mut f.advice, t("advice_sell_on_the_flea_or_to_a"), None));
             if let Some(missing) = missing {
                 ui::hint(ui, missing);
+                ui.add_space(space::S);
             }
             for (on, key) in [
                 (&mut f.flea_recent, "recent_flea_price"),
@@ -93,6 +95,7 @@ impl SettingsApp {
             let follows = needs.hideout == NeedMode::Tracker || needs.quests == NeedMode::Tracker;
             if follows && self.tracker.progress.is_none() {
                 ui::hint(ui, t("needs_no_tracker"));
+                ui.add_space(space::S);
             }
             ui.add_enabled_ui(shown, |ui| {
                 ui::setting(ui, t("needs_lines"), None, |ui| {

@@ -150,7 +150,7 @@ impl SettingsApp {
 
     fn preview_side(&mut self, ui: &mut Ui) {
         let narrow = ui.available_width() < NARROW;
-        let most = if narrow { *PREVIEW_WIDTH.start() + space::XL } else { *PREVIEW_WIDTH.end() };
+        let most = if narrow { *PREVIEW_WIDTH.start() } else { *PREVIEW_WIDTH.end() };
         let shown = egui::Panel::right(if narrow { "preview_narrow" } else { "preview" })
             .resizable(true)
             .default_size(self.preview_width)

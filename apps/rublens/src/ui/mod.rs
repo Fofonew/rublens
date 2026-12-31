@@ -406,7 +406,7 @@ pub fn field(text: &mut String) -> egui::TextEdit<'_> {
     let margin = Margin::symmetric(space::S as i8, 0);
     egui::TextEdit::singleline(text)
         .margin(margin)
-        .desired_width(size::FIELD - 2.0 * space::S)
+        .desired_width(size::FIELD)
         .min_size(Vec2::new(0.0, size::CONTROL))
         .align(Align2::LEFT_CENTER)
 }

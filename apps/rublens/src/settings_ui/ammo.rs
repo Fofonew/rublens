@@ -5,7 +5,7 @@ use eframe::egui::Ui;
 use ts_config::MAX_BAND_TEXT;
 use ts_core::AmmoVerdict;
 
-const TEXT_WIDTH: f32 = 280.0;
+const TEXT_WIDTH: f32 = 320.0;
 
 impl SettingsApp {
     pub(super) fn tab_ammo(&mut self, ui: &mut Ui) {
@@ -45,7 +45,8 @@ impl SettingsApp {
                 ui,
                 |ui| (ui::switch(ui, show, name).changed(), *show),
                 |ui, (turned, shown)| {
-                    let field = ui::field(text).hint_text(default).char_limit(MAX_BAND_TEXT).desired_width(TEXT_WIDTH);
+                    let field =
+                        ui::field(text).hint_text(default).char_limit(MAX_BAND_TEXT).desired_width(TEXT_WIDTH.min(ui.available_width()));
                     let field = ui.add_enabled(shown, field).on_hover_text(t("band_text_hint"));
                     turned || field.has_focus()
                 },
