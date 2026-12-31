@@ -86,6 +86,7 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 
 [Files]
 Source: "{#AppExe}"; DestDir: "{app}"; DestName: "rublens.exe"; Flags: ignoreversion
+Source: "..\apps\rublens\assets\fonts\*.txt"; DestDir: "{app}\licenses"; Flags: ignoreversion
 
 [Icons]
 Name: "{autoprograms}\{#AppName}"; Filename: "{app}\rublens.exe"

@@ -21,6 +21,8 @@ mod report_ui;
 mod settings_ui;
 mod snapshot;
 mod stash;
+mod theme;
+mod ui;
 mod ui_kit;
 mod update;
 mod window_place;
@@ -92,6 +94,9 @@ struct Cli {
     /// anything.
     #[arg(long, value_name = "FOLDER", hide = true)]
     readme_images: Option<std::path::PathBuf>,
+    #[cfg(debug_assertions)]
+    #[arg(long, hide = true)]
+    gallery: bool,
 }
 
 /// "2560x1440".
@@ -107,6 +112,11 @@ fn main() -> ExitCode {
         return quit_running();
     }
     ts_platform::dpi::init_per_monitor_v2();
+
+    #[cfg(debug_assertions)]
+    if cli.gallery {
+        return ui::gallery::run().map_or_else(|e| fatal(&format!("{e:#}")), |()| ExitCode::SUCCESS);
+    }
 
     let paths = match AppPaths::resolve_migrating().and_then(|p| p.ensure_dirs().map(|_| p)) {
         Ok(p) => p,

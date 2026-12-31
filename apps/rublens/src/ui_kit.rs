@@ -105,26 +105,6 @@ pub fn switch(ui: &mut egui::Ui, on: &mut bool, text: impl Into<egui::WidgetText
     ui.add(Switch::new(on, text))
 }
 
-/// Page in the menu on the side: its name, and what it holds.
-pub fn page(ui: &mut egui::Ui, open: bool, name: &str, about: &str) -> egui::Response {
-    let (rect, r) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 46.0), egui::Sense::click());
-    r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, open, name));
-    let lit = r.hovered() || r.has_focus();
-    let p = ui.painter();
-    if open {
-        p.rect(rect, RADIUS, GOLD.gamma_multiply(0.12), Stroke::new(1.0, GOLD.gamma_multiply(0.45)), egui::StrokeKind::Inside);
-        let line = egui::Rect::from_min_size(rect.min + egui::vec2(0.0, RADIUS), egui::vec2(2.5, rect.height() - 2.0 * RADIUS));
-        p.rect_filled(line, 0.0, GOLD);
-    } else if lit {
-        p.rect_filled(rect, RADIUS, PANEL);
-    }
-    let at = |y| egui::pos2(rect.left() + 12.0, rect.top() + y);
-    let color = if open || lit { Color32::WHITE } else { TEXT };
-    p.text(at(15.0), egui::Align2::LEFT_CENTER, name, display(14.0), color);
-    p.text(at(32.0), egui::Align2::LEFT_CENTER, about, egui::FontId::proportional(11.5), MUTED);
-    r.on_hover_cursor(egui::CursorIcon::PointingHand)
-}
-
 /// Background of a panel, with its colored line at the top.
 pub fn panel_shape(rect: egui::Rect, accent: Color32) -> egui::Shape {
     let line = egui::Rect::from_min_size(rect.min + egui::vec2(RADIUS, 0.0), egui::vec2(rect.width() - 2.0 * RADIUS, 2.0));
@@ -132,61 +112,6 @@ pub fn panel_shape(rect: egui::Rect, accent: Color32) -> egui::Shape {
         egui::epaint::RectShape::new(rect, RADIUS, PANEL, Stroke::new(1.0, BORDER), egui::StrokeKind::Inside).into(),
         egui::Shape::rect_filled(line, 0.0, accent),
     ])
-}
-
-/// Panels one under the other, each opened by [`section`].
-#[derive(Clone, Copy)]
-struct Sections {
-    x: egui::Rangef,
-    /// Place kept for the background of the last panel, and its top.
-    open: Option<(egui::layers::ShapeIdx, f32)>,
-    count: usize,
-}
-
-/// Room between the edge of a panel and its content.
-const PADDING: f32 = 14.0;
-
-fn sections_id() -> egui::Id {
-    egui::Id::unique("sections")
-}
-
-/// Runs `content`, whose [`section`]s become panels.
-pub fn sections(ui: &mut egui::Ui, content: impl FnOnce(&mut egui::Ui)) {
-    let margin = egui::Margin::symmetric(PADDING as i8, 0);
-    egui::Frame::new().inner_margin(margin).show(ui, |ui| {
-        let state = Sections { x: ui.max_rect().x_range().expand(PADDING), open: None, count: 0 };
-        ui.data_mut(|d| d.insert_temp(sections_id(), state));
-        content(ui);
-        close_section(ui);
-        ui.data_mut(|d| d.remove::<Sections>(sections_id()));
-    });
-}
-
-/// Ends the panel in progress: its height is known now.
-fn close_section(ui: &mut egui::Ui) -> Option<Sections> {
-    const ACCENTS: [Color32; 3] = [GOLD, BLUE, CORAL];
-    let mut state = ui.data(|d| d.get_temp::<Sections>(sections_id()))?;
-    if let Some((shape, top)) = state.open.take() {
-        let bottom = ui.min_rect().bottom() + PADDING * 0.8;
-        let rect = egui::Rect::from_x_y_ranges(state.x, top..=bottom);
-        ui.painter().set(shape, panel_shape(rect, ACCENTS[(state.count - 1) % ACCENTS.len()]));
-        ui.add_space(PADDING * 0.8);
-    }
-    Some(state)
-}
-
-/// Title of a group of settings, in a panel of its own inside [`sections`].
-pub fn section(ui: &mut egui::Ui, title: &str) {
-    let state = close_section(ui);
-    ui.add_space(12.0);
-    if let Some(mut state) = state {
-        state.open = Some((ui.painter().add(egui::Shape::Noop), ui.cursor().top()));
-        state.count += 1;
-        ui.data_mut(|d| d.insert_temp(sections_id(), state));
-        ui.add_space(PADDING * 0.8);
-    }
-    ui.label(egui::RichText::new(title).font(display(17.0)).color(Color32::WHITE));
-    ui.add_space(4.0);
 }
 
 /// Icon of the windows (title bar, taskbar): the one of the notification area.

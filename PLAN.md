@@ -923,3 +923,15 @@ Service that receives them, on a home server behind a reverse proxy that does th
 
 The application only talks to an `https` address (`report.url`). The service refuses any unknown field, limits each
 sender, and never writes an address (the access log of the proxy is turned off). See `server/README.md`.
+
+## Redesign of the windows (2026-12-31)
+
+Rules and values are in `DESIGN.md`; the code is in `theme.rs` (values) and `ui/` (components). `ui_kit.rs` stays
+until the last window is redone. One window at a time: settings (frame and Character page) first, then the other
+settings pages, the ammo chart, the reports, the raid map, and the colors of the overlay last.
+
+- egui is kept. It has no tabular figures and no blur; neither is needed, as the numbers use Geist Mono.
+- The fonts are embedded (1 MB) so that every PC shows the same thing.
+- The items are read by a thread when the settings open: the window no longer waits for them.
+- The components are seen in every state with `rublens --gallery`, in debug builds only.
+- Ctrl+K palette: not kept for now.

@@ -296,6 +296,8 @@ The conditions of the extracts were checked against the [Escape from Tarkov wiki
 
 The icons of the map are [Material Design Icons](https://pictogrammers.com/library/mdi/) by Pictogrammers, under the [Apache 2.0](https://www.apache.org/licenses/LICENSE-2.0) license.
 
+The fonts of the windows are [Inter](https://github.com/rsms/inter) and [Geist Mono](https://github.com/vercel/geist-font), under the [SIL Open Font License 1.1](apps/rublens/assets/fonts).
+
 The map images are not part of this repository. They are drawn by Shebuka and the tarkov.dev contributors, under [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/) with additional terms ([tarkov-dev-svg-maps](https://github.com/the-hideout/tarkov-dev-svg-maps)).
 
 Rublens is an independent tool, not affiliated with Battlestate Games.
