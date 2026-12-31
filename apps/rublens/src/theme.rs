@@ -23,6 +23,15 @@ pub mod color {
     pub const BACKDROP: Color32 = Color32::from_rgba_unmultiplied_const(0, 0, 0, 160);
 }
 
+pub mod data {
+    use eframe::egui::Color32;
+
+    pub const SERIES: [Color32; ts_config::settings::MAX_AMMO_CALIBERS] =
+        [Color32::from_rgb(0x33, 0x8C, 0xED), Color32::from_rgb(0xE7, 0x66, 0x24), Color32::from_rgb(0x00, 0xA8, 0x88)];
+    pub const NEUTRAL: Color32 = Color32::from_rgb(0x9A, 0x9C, 0x96);
+    pub const BACKGROUND: Color32 = Color32::from_rgba_unmultiplied_const(0x9A, 0x9C, 0x96, 64);
+}
+
 pub mod space {
     pub const XS: f32 = 4.0;
     pub const S: f32 = 8.0;
@@ -34,6 +43,7 @@ pub mod space {
 pub mod size {
     pub const CONTROL: f32 = 28.0;
     pub const ROW: f32 = 32.0;
+    pub const ROW_DENSE: f32 = 24.0;
     pub const TOOLBAR: f32 = 44.0;
     pub const ICON: f32 = 16.0;
     pub const KEYCAP: f32 = 20.0;
@@ -229,6 +239,9 @@ mod tests {
             }
         }
         assert!(contrast(ON_ACCENT, ACCENT) >= 4.5);
+        for ink in data::SERIES {
+            assert!(contrast(ink, WINDOW) >= 3.0 && contrast(ink, PANEL.blend(SELECTION)) >= 3.0, "{ink:?}");
+        }
     }
 
     #[test]

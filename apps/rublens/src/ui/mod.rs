@@ -306,6 +306,22 @@ pub fn tabs<T: Copy + PartialEq>(ui: &mut Ui, value: &mut T, items: &[(T, &str)]
     });
 }
 
+pub fn focus_mark(ui: &Ui, rect: Rect, r: &Response) {
+    focus_ring(ui, rect.shrink(size::MARK), radius::CONTROL, Look::of(ui, r));
+}
+
+pub fn row_ground(ui: &Ui, rect: Rect, r: &Response, selected: bool) {
+    let look = Look::of(ui, r);
+    let base = if selected { color::SELECTION } else { Color32::TRANSPARENT };
+    ui.painter().rect_filled(rect, radius::CONTROL, surface(ui, r, look, base));
+    if selected {
+        let corner = radius::CONTROL.min(rect.height() / 4.0);
+        let line = Vec2::new(size::MARK, rect.height() - 2.0 * corner);
+        ui.painter().rect_filled(Rect::from_min_size(rect.left_top() + Vec2::new(0.0, corner), line), 0.0, color::ACCENT);
+    }
+    focus_ring(ui, rect.shrink(size::MARK), radius::CONTROL, look);
+}
+
 pub struct Row<'a> {
     text: &'a str,
     icon: Option<Icon>,
@@ -344,16 +360,7 @@ impl Widget for Row<'_> {
         let width = ui.available_width().max(galley.size().x + around);
         let (rect, r) = ui.allocate_exact_size(Vec2::new(width, size::ROW), Sense::click());
         r.widget_info(|| WidgetInfo::selected(self.role, ui.is_enabled(), self.selected, self.text));
-        let look = Look::of(ui, &r);
-        let base = if self.selected { color::SELECTION } else { Color32::TRANSPARENT };
-        ui.painter().rect_filled(rect, radius::CONTROL, surface(ui, &r, look, base));
-        if self.selected {
-            let mark = Rect::from_min_size(
-                rect.left_top() + Vec2::new(0.0, radius::CONTROL),
-                Vec2::new(size::MARK, rect.height() - 2.0 * radius::CONTROL),
-            );
-            ui.painter().rect_filled(mark, 0.0, color::ACCENT);
-        }
+        row_ground(ui, rect, &r, self.selected);
         let mut x = rect.left() + space::M;
         if let Some(shape) = self.icon {
             let ink = if self.selected { color::ACCENT } else { color::TEXT_SECONDARY };
@@ -365,7 +372,6 @@ impl Widget for Row<'_> {
             let left = rect.right() - space::M - value.size().x;
             paint_line(ui, value, Pos2::new(left, rect.center().y), color::TEXT_SECONDARY);
         }
-        focus_ring(ui, rect.shrink(size::MARK), radius::CONTROL, look);
         r
     }
 }

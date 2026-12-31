@@ -5,8 +5,6 @@ use eframe::egui::{self, Color32, Stroke};
 use ts_config::Hotkey;
 
 pub const GOLD: Color32 = Color32::from_rgb(0xF0, 0xB9, 0x4E);
-pub const BLUE: Color32 = Color32::from_rgb(0x4C, 0x9B, 0xDB);
-pub const CORAL: Color32 = Color32::from_rgb(0xE8, 0x70, 0x5C);
 pub const GREEN: Color32 = Color32::from_rgb(0x5A, 0xCB, 0x7C);
 pub const WARNING: Color32 = Color32::from_rgb(0xF0, 0xA0, 0x50);
 pub const TEXT: Color32 = Color32::from_rgb(0xE4, 0xE9, 0xEA);

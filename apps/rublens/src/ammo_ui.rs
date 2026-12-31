@@ -8,10 +8,10 @@
 
 use crate::i18n::Texts;
 use crate::labels;
-use crate::ui_kit::{self, BAR, BORDER, FIELD, GOLD, GROUND, MUTED, PANEL, TEXT, event_hotkey};
+use crate::theme;
 use crate::window_place::PlaceKeeper;
 use anyhow::{Context, Result, anyhow};
-use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Vec2};
+use eframe::egui::{self, Pos2, Rect, Vec2};
 use std::sync::Arc;
 use std::time::Duration;
 use ts_config::settings::MAX_AMMO_CALIBERS;
@@ -19,19 +19,14 @@ use ts_config::{AppPaths, ConfigStore, Hotkey};
 use ts_core::ammo::{self, AmmoStats, MAX_ARMOR_CLASS, PENETRATION_PER_CLASS};
 use ts_core::{Catalog, Locale, text::normalize};
 
+mod view;
+
 /// Size of the layout in points; the window is scaled to the game screen.
 const LAYOUT: Vec2 = Vec2::new(1180.0, 720.0);
 /// Above this many rounds found, their names would cover the chart.
 const MAX_NAMED: usize = 60;
 /// Largest share of the screen width taken by the window.
 const MAX_WIDTH: f32 = 0.96;
-
-const GRID: Color32 = Color32::from_rgb(0x2C, 0x3E, 0x49);
-const NEUTRAL: Color32 = Color32::from_rgb(0x9A, 0x9C, 0x96);
-/// One color and one shape per compared caliber. These three pass the
-/// all-pairs color-blindness checks on this background; a fourth would not.
-const SERIES: [Color32; MAX_AMMO_CALIBERS] =
-    [Color32::from_rgb(0x33, 0x8C, 0xED), Color32::from_rgb(0xE7, 0x66, 0x24), Color32::from_rgb(0x00, 0xA8, 0x88)];
 
 fn title(locale: Locale) -> &'static str {
     labels::for_locale(locale).ammo_title
@@ -79,7 +74,7 @@ pub fn run(paths: AppPaths) -> Result<()> {
         title,
         options,
         Box::new(move |cc| {
-            ui_kit::apply(&cc.egui_ctx);
+            theme::apply(&cc.egui_ctx);
             // Physical pixels, whatever the scaling of the screen.
             if !ts_platform::system::place_own_window(title, rect, hide_from_captures) {
                 tracing::warn!("ammo chart: window not placed on the game screen");
@@ -349,6 +344,13 @@ impl AmmoApp {
         (0..self.rounds.len()).filter(|&i| self.is_shown(i)).collect()
     }
 
+    fn rounds_found(&self, caliber: &Caliber) -> usize {
+        match &self.found {
+            Some(found) => self.rounds.iter().zip(found).filter(|(r, found)| **found && r.caliber == caliber.code).count(),
+            None => caliber.rounds,
+        }
+    }
+
     /// Place of a caliber in the list on the left.
     fn caliber_rank(&self, code: &str) -> usize {
         self.calibers.iter().position(|c| c.code == code).unwrap_or(usize::MAX)
@@ -374,327 +376,6 @@ impl AmmoApp {
         });
         v
     }
-
-    /// Draws the window; `true` if it must close.
-    fn draw(&mut self, ui: &mut egui::Ui) -> bool {
-        // A shortcut that is a letter is written in the search, once clicked.
-        let field = ui.scope_id().with("search");
-        let writing = self.toggle.as_ref().is_some_and(writes_text) && ui.memory(|m| m.has_focus(field));
-        let (escape, toggled) = ui.input(|i| {
-            let escape = i.events.iter().any(|ev| matches!(ev, egui::Event::Key { key: egui::Key::Escape, pressed: true, .. }));
-            (escape, self.toggle.is_some() && !writing && i.events.iter().any(|ev| event_hotkey(ev) == self.toggle))
-        });
-        let mut close = toggled || (escape && self.search.is_empty());
-        if escape && !close {
-            self.set_search(String::new());
-        }
-        let full = ui.max_rect();
-        ui.painter().rect_stroke(full, 0.0, Stroke::new(1.0, BORDER), StrokeKind::Inside);
-
-        let header = Rect::from_min_size(full.min, Vec2::new(full.width(), 44.0));
-        close |= self.header(ui, header);
-        if !self.rounds.is_empty() {
-            let left = full.right() - 20.0 - 392.0 - 9.0;
-            self.search_field(
-                ui,
-                field,
-                Rect::from_min_max(Pos2::new(left, header.top() + 8.0), Pos2::new(left + 226.0, header.bottom() - 8.0)),
-            );
-        }
-        let body = Rect::from_min_max(Pos2::new(full.left() + 22.0, header.bottom() + 20.0), full.max - Vec2::splat(20.0));
-        if self.rounds.is_empty() {
-            ui.painter().text(body.center(), Align2::CENTER_CENTER, self.t("no_data"), FontId::proportional(16.0), MUTED);
-            return close;
-        }
-        let calibers = Rect::from_min_size(body.min, Vec2::new(138.0, body.height()));
-        let table = Rect::from_min_max(Pos2::new(body.right() - 392.0, body.top()), body.max);
-        let chart = Rect::from_min_max(Pos2::new(calibers.right() + 26.0, body.top()), Pos2::new(table.left() - 26.0, body.bottom()));
-
-        for (rect, accent) in [(calibers, ui_kit::GOLD), (chart, ui_kit::BLUE), (table, ui_kit::CORAL)] {
-            ui.painter().add(ui_kit::panel_shape(rect.expand(9.0), accent));
-        }
-        let hovered = self.hovered.take();
-        let mut clicked = None;
-        self.caliber_list(ui, calibers, &mut clicked);
-        self.chart(ui, chart, hovered, &mut clicked);
-        self.table(ui, table, hovered);
-        if self.hovered != hovered {
-            ui.ctx().request_repaint();
-        }
-        if let Some(code) = clicked {
-            // Shows what was clicked rather than what was searched.
-            self.set_search(String::new());
-            self.select(code.as_deref());
-        }
-        close
-    }
-
-    /// Title, how to close, close button. Dragging it moves the window.
-    fn header(&self, ui: &mut egui::Ui, rect: Rect) -> bool {
-        let drag = ui.interact(rect, ui.scope_id().with("drag"), Sense::click_and_drag());
-        if drag.drag_started() {
-            ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
-        }
-        let p = ui.painter();
-        p.rect_filled(rect.shrink(1.0), 0.0, BAR);
-        let y = rect.center().y;
-        let t = p.text(Pos2::new(rect.left() + 14.0, y), Align2::LEFT_CENTER, self.t("title"), ui_kit::display(18.0), GOLD);
-        p.text(Pos2::new(t.right() + 14.0, y + 1.0), Align2::LEFT_CENTER, self.t("hint"), FontId::proportional(13.0), MUTED);
-        let button = Rect::from_center_size(Pos2::new(rect.right() - 24.0, y), Vec2::splat(28.0));
-        let r = ui.interact(button, ui.scope_id().with("close"), Sense::click());
-        let color = if r.hovered() { Color32::WHITE } else { MUTED };
-        let (c, d) = (button.center(), 5.5);
-        ui.painter().line_segment([c + Vec2::new(-d, -d), c + Vec2::new(d, d)], Stroke::new(1.6, color));
-        ui.painter().line_segment([c + Vec2::new(d, -d), c + Vec2::new(-d, d)], Stroke::new(1.6, color));
-        let keys = match &self.toggle {
-            Some(h) => self.t("close_with").replace("{}", &self.labels.key(h)),
-            None => self.t("close_with_esc").to_owned(),
-        };
-        ui.painter().text(Pos2::new(button.left() - 8.0, y + 1.0), Align2::RIGHT_CENTER, keys, FontId::proportional(13.0), MUTED);
-        r.clicked()
-    }
-
-    /// Has the keyboard from the start: typing is enough.
-    fn search_field(&mut self, ui: &mut egui::Ui, id: egui::Id, rect: Rect) {
-        let clear = Rect::from_center_size(Pos2::new(rect.right() - 14.0, rect.center().y), Vec2::splat(20.0));
-        let mut search = self.search.clone();
-        let margin = egui::Margin { left: 8, right: 26, top: 0, bottom: 0 };
-        let field = egui::TextEdit::singleline(&mut search)
-            .id(id)
-            .hint_text(self.t("search"))
-            .font(FontId::proportional(14.0))
-            .margin(margin)
-            .align(egui::Align2::LEFT_CENTER)
-            .char_limit(40);
-        let field = ui.put(rect, field);
-        if !self.toggle.as_ref().is_some_and(writes_text) && ui.memory(|m| m.focused().is_none()) {
-            field.request_focus();
-        }
-        if !search.is_empty() {
-            let r = ui.interact(clear, id.with("clear"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-            let stroke = Stroke::new(1.4, if r.hovered() { Color32::WHITE } else { MUTED });
-            let (c, d) = (clear.center(), 4.0);
-            ui.painter().line_segment([c + Vec2::new(-d, -d), c + Vec2::new(d, d)], stroke);
-            ui.painter().line_segment([c + Vec2::new(d, -d), c + Vec2::new(-d, d)], stroke);
-            if r.clicked() {
-                search.clear();
-            }
-        }
-        if search != self.search {
-            self.set_search(search);
-            ui.ctx().request_repaint();
-        }
-    }
-
-    fn caliber_list(&self, ui: &mut egui::Ui, rect: Rect, clicked: &mut Option<Option<String>>) {
-        let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(rect).id_salt("calibers"));
-        ui.spacing_mut().item_spacing.y = 0.0;
-        // Every caliber fits without scrolling, down to a readable height.
-        let rows = self.calibers.len() + 1;
-        let h = (rect.height() / rows as f32).clamp(19.0, 26.0);
-        egui::ScrollArea::vertical().id_salt("calibers_scroll").auto_shrink(false).show(&mut ui, |ui| {
-            if caliber_row(ui, h, self.t("all_calibers"), None, None, self.found.is_none() && self.selected.0.is_empty()).clicked() {
-                *clicked = Some(None);
-            }
-            for c in &self.calibers {
-                let slot = self.selected.slot(&c.code);
-                let rounds = match &self.found {
-                    Some(found) => self.rounds.iter().zip(found).filter(|(r, found)| **found && r.caliber == c.code).count(),
-                    None => c.rounds,
-                };
-                if caliber_row(ui, h, &c.label, Some(rounds), slot, slot.is_some()).clicked() {
-                    *clicked = Some(Some(c.code.clone()));
-                }
-            }
-        });
-    }
-
-    fn chart(&mut self, ui: &mut egui::Ui, rect: Rect, highlighted: Option<usize>, clicked: &mut Option<Option<String>>) {
-        let plot = Rect::from_min_max(rect.min + Vec2::new(34.0, 22.0), rect.max - Vec2::new(14.0, 40.0));
-        let shown = self.shown();
-        // One scale for every search: the points stay in place while typing.
-        let scaled = |i: &usize| self.found.is_some() || self.is_shown(*i);
-        let axes = Axes::new(plot, (0..self.rounds.len()).filter(scaled).map(|i| &self.rounds[i].stats));
-        let painter = ui.painter().with_clip_rect(rect);
-        let small = FontId::proportional(12.0);
-
-        // Armor classes: penetration levels, named on the right.
-        for class in 1..=MAX_ARMOR_CLASS {
-            let y = axes.y((class * PENETRATION_PER_CLASS) as f32);
-            painter.hline(plot.x_range(), y, Stroke::new(1.0, GRID));
-            let label = self.t("class_n").replace("{}", &class.to_string());
-            painter.text(Pos2::new(plot.right(), y - 2.0), Align2::RIGHT_BOTTOM, label, small.clone(), MUTED);
-        }
-        for v in ticks(axes.y_range.1) {
-            painter.text(Pos2::new(plot.left() - 8.0, axes.y(v)), Align2::RIGHT_CENTER, format!("{v:.0}"), small.clone(), MUTED);
-        }
-        for v in ticks(axes.x_range.1) {
-            let x = axes.x(v);
-            painter.vline(x, plot.y_range(), Stroke::new(1.0, GRID.gamma_multiply(0.6)));
-            painter.text(Pos2::new(x, plot.bottom() + 6.0), Align2::CENTER_TOP, format!("{v:.0}"), small.clone(), MUTED);
-        }
-        painter.line_segment([plot.left_bottom(), plot.right_bottom()], Stroke::new(1.0, BORDER));
-        painter.text(rect.left_top(), Align2::LEFT_TOP, self.t("penetration"), small.clone(), TEXT);
-        painter.text(Pos2::new(plot.right(), rect.bottom()), Align2::RIGHT_BOTTOM, self.t("damage"), small.clone(), TEXT);
-
-        // The other rounds stay as a faint background.
-        let back = painter.with_clip_rect(plot.expand(4.0));
-        for i in (0..self.rounds.len()).filter(|&i| !self.is_shown(i)) {
-            back.circle_filled(axes.pos(&self.rounds[i].stats), 2.0, NEUTRAL.gamma_multiply(0.22));
-        }
-        let points: Vec<Pos2> = shown.iter().map(|&i| axes.pos(&self.rounds[i].stats)).collect();
-        for (&i, &p) in shown.iter().zip(&points) {
-            marker(&painter, p, self.selected.slot(&self.rounds[i].caliber));
-        }
-        let named = if self.found.is_some() { shown.len() <= MAX_NAMED } else { !self.selected.0.is_empty() };
-        if named {
-            let mut placed = Placed::new(rect, &points);
-            for (&i, &p) in shown.iter().zip(&points) {
-                let galley = painter.layout_no_wrap(self.rounds[i].short_name.clone(), small.clone(), TEXT);
-                if let Some(at) = placed.label(p, galley.size()) {
-                    painter.galley(at.min, galley, TEXT);
-                }
-            }
-        }
-
-        // Nearest round under the cursor; a click selects its caliber.
-        let response = ui.interact(rect, ui.scope_id().with("chart"), Sense::click());
-        if let Some(cursor) = response.hover_pos() {
-            let nearest = shown
-                .iter()
-                .zip(&points)
-                .map(|(&i, p)| (i, p.distance(cursor)))
-                .filter(|(_, d)| *d <= 14.0)
-                .min_by(|a, b| a.1.total_cmp(&b.1));
-            if let Some((i, _)) = nearest {
-                self.hovered = Some(i);
-                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                if response.clicked() {
-                    *clicked = Some(Some(self.rounds[i].caliber.clone()));
-                }
-            }
-        }
-        if let Some(i) = self.hovered.or(highlighted)
-            && let Some(k) = shown.iter().position(|&s| s == i)
-        {
-            painter.circle_stroke(points[k], 9.0, Stroke::new(1.6, GOLD));
-            self.details(&painter, rect, points[k], &self.rounds[i]);
-        }
-    }
-
-    /// Statistics of the highlighted round, next to its point.
-    fn details(&self, painter: &egui::Painter, bounds: Rect, at: Pos2, r: &Round) {
-        let l = self.labels;
-        let s = &r.stats;
-        let lines = [
-            l.pair(self.t("damage"), &damage(s)),
-            l.pair(self.t("penetration"), &s.penetration.to_string()),
-            l.pair(self.t("armor_class"), &armor_class(s)),
-            l.pair(self.t("armor_damage"), &format!("{} %", s.armor_damage)),
-            l.pair(self.t("fragmentation"), &percent(s.fragmentation)),
-            l.pair(self.t("speed"), &format!("{} m/s", s.speed)),
-        ];
-        let mut job = egui::text::LayoutJob::default();
-        job.wrap.max_width = 260.0;
-        let format = |size: f32, color: Color32| egui::TextFormat { font_id: FontId::proportional(size), color, ..Default::default() };
-        job.append(&r.name, 0.0, format(14.0, GOLD));
-        job.append(&format!("\n{}", ammo::caliber_label(&r.caliber)), 0.0, format(12.0, MUTED));
-        for line in lines {
-            job.append(&format!("\n{line}"), 0.0, format(13.0, TEXT));
-        }
-        let galley = painter.layout_job(job);
-        let size = galley.size() + Vec2::new(20.0, 16.0);
-        let x = if at.x + 16.0 + size.x <= bounds.right() { at.x + 16.0 } else { at.x - 16.0 - size.x };
-        let y = (at.y - size.y / 2.0).clamp(bounds.top(), (bounds.bottom() - size.y).max(bounds.top()));
-        let frame = Rect::from_min_size(Pos2::new(x.max(bounds.left()), y), size);
-        painter.rect(frame, 3.0, FIELD, Stroke::new(1.0, BORDER), StrokeKind::Inside);
-        painter.galley(frame.min + Vec2::new(10.0, 8.0), galley, TEXT);
-    }
-
-    fn table(&mut self, ui: &mut egui::Ui, rect: Rect, highlighted: Option<usize>) {
-        const ROW: f32 = 23.0;
-        let header = Rect::from_min_size(rect.min, Vec2::new(rect.width(), ROW));
-        let columns = if self.found.is_some() || self.selected.0.is_empty() { Column::ALL_CALIBERS } else { Column::COMPARED };
-        let mut x = rect.left() + 8.0;
-        for (column, key, width) in columns {
-            let cell = Rect::from_min_size(Pos2::new(x, header.top()), Vec2::new(width, ROW));
-            x += width;
-            let r = ui.interact(cell, ui.scope_id().with(("column", key)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-            if r.clicked() {
-                // Statistics start from the highest, texts from A.
-                self.sort = if self.sort.0 == column { (column, !self.sort.1) } else { (column, !column.is_text()) };
-            }
-            let color = if self.sort.0 == column {
-                GOLD
-            } else if r.hovered() {
-                TEXT
-            } else {
-                MUTED
-            };
-            let (at, align) = cell_anchor(column, cell);
-            ui.painter().text(at, align, self.t(key), FontId::proportional(12.5), color);
-        }
-        ui.painter().hline(rect.x_range(), header.bottom(), Stroke::new(1.0, BORDER));
-
-        let order = self.table_order();
-        let body = Rect::from_min_max(Pos2::new(rect.left(), header.bottom() + 2.0), rect.max);
-        if order.is_empty() {
-            ui.painter().text(
-                body.center_top() + Vec2::new(0.0, 24.0),
-                Align2::CENTER_TOP,
-                self.t("not_found"),
-                FontId::proportional(13.5),
-                MUTED,
-            );
-        }
-        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(body).id_salt("rounds"));
-        child.spacing_mut().item_spacing.y = 0.0;
-        let mut hovered = None;
-        egui::ScrollArea::vertical().id_salt("rounds_scroll").auto_shrink(false).show_rows(&mut child, ROW, order.len(), |ui, range| {
-            for &i in &order[range] {
-                let r = &self.rounds[i];
-                let (row, response) = ui.allocate_exact_size(Vec2::new(rect.width(), ROW), Sense::hover());
-                if response.hovered() {
-                    hovered = Some(i);
-                }
-                if highlighted == Some(i) || response.hovered() {
-                    ui.painter().rect_filled(row, 2.0, GOLD.gamma_multiply(0.14));
-                }
-                let mut x = row.left() + 8.0;
-                for (column, _, width) in columns {
-                    let cell = Rect::from_min_size(Pos2::new(x, row.top()), Vec2::new(width, ROW));
-                    x += width;
-                    let s = &r.stats;
-                    let text = match column {
-                        Column::Name => r.short_name.clone(),
-                        Column::Caliber => ammo::caliber_label(&r.caliber).to_owned(),
-                        Column::Damage => damage(s),
-                        Column::Penetration => s.penetration.to_string(),
-                        Column::Class => armor_class(s),
-                        Column::Armor => format!("{} %", s.armor_damage),
-                        Column::Fragmentation => percent(s.fragmentation),
-                    };
-                    let (at, align) = cell_anchor(column, cell);
-                    let slot = self.selected.slot(&r.caliber).filter(|_| column == Column::Name);
-                    let at = if slot.is_some() { at + Vec2::new(16.0, 0.0) } else { at };
-                    if slot.is_some() {
-                        marker(ui.painter(), Pos2::new(cell.left() + 5.0, cell.center().y), slot);
-                    }
-                    let color = if column == Column::Caliber { MUTED } else { TEXT };
-                    let painter = ui.painter().with_clip_rect(cell.intersect(ui.clip_rect()));
-                    painter.text(at, align, text, FontId::proportional(13.5), color);
-                }
-            }
-        });
-        if hovered.is_some() {
-            self.hovered = hovered;
-        }
-    }
-}
-
-/// Text anchor of a table cell: texts on the left, numbers on the right.
-fn cell_anchor(column: Column, cell: Rect) -> (Pos2, Align2) {
-    if column.is_text() { (cell.left_center(), Align2::LEFT_CENTER) } else { (cell.right_center(), Align2::RIGHT_CENTER) }
 }
 
 /// "8 × 39" for buckshot: the damage of each projectile.
@@ -716,51 +397,6 @@ fn caliber_order(label: &str) -> (bool, f32, String) {
     let number: String = label.chars().take_while(|c| c.is_ascii_digit() || *c == '.').collect();
     let value = number.parse::<f32>().unwrap_or(f32::MAX);
     (label.contains('/'), if label.starts_with('.') { value * 25.4 } else { value }, label.to_owned())
-}
-
-fn caliber_row(ui: &mut egui::Ui, height: f32, label: &str, rounds: Option<usize>, slot: Option<usize>, active: bool) -> egui::Response {
-    let (row, response) = ui.allocate_exact_size(Vec2::new(ui.available_width(), height), Sense::click());
-    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
-    let p = ui.painter();
-    if active || response.hovered() {
-        p.rect_filled(row, 3.0, GOLD.gamma_multiply(if active { 0.14 } else { 0.07 }));
-    }
-    if slot.is_some() {
-        marker(p, Pos2::new(row.left() + 11.0, row.center().y), slot);
-    }
-    // Nothing found by the search in this caliber.
-    let color = if rounds == Some(0) {
-        MUTED.gamma_multiply(0.5)
-    } else if active {
-        Color32::WHITE
-    } else {
-        TEXT
-    };
-    p.text(Pos2::new(row.left() + 22.0, row.center().y), Align2::LEFT_CENTER, label, FontId::proportional(13.5), color);
-    if let Some(n) = rounds.filter(|n| *n > 0) {
-        p.text(Pos2::new(row.right() - 6.0, row.center().y), Align2::RIGHT_CENTER, n.to_string(), FontId::proportional(12.0), MUTED);
-    }
-    response
-}
-
-/// Point of a round: color **and** shape of its caliber, neutral when no
-/// caliber is selected. The dark ring separates points that overlap.
-fn marker(painter: &egui::Painter, p: Pos2, slot: Option<usize>) {
-    let ring = Stroke::new(1.5, PANEL);
-    let polygon = |points: &[(f32, f32)], color| {
-        let points = points.iter().map(|&(x, y)| p + Vec2::new(x, y)).collect();
-        painter.add(Shape::convex_polygon(points, color, ring));
-    };
-    match slot {
-        Some(0) => {
-            painter.circle(p, 5.0, SERIES[0], ring);
-        }
-        Some(1) => polygon(&[(0.0, -6.5), (6.5, 0.0), (0.0, 6.5), (-6.5, 0.0)], SERIES[1]),
-        Some(n) => polygon(&[(0.0, -6.0), (6.0, 4.8), (-6.0, 4.8)], SERIES[n.min(SERIES.len() - 1)]),
-        None => {
-            painter.circle(p, 4.0, NEUTRAL, ring);
-        }
-    }
 }
 
 /// Scales of the chart, fitted to the rounds shown.
@@ -853,10 +489,10 @@ pub fn readme_shot(paths: &AppPaths, dir: &std::path::Path) -> Result<()> {
 fn shot(app: &mut AmmoApp, file: &std::path::Path) -> Result<()> {
     const SCALE: f32 = 2.0;
     let ctx = egui::Context::default();
-    ui_kit::apply(&ctx);
+    theme::apply(&ctx);
     let size = LAYOUT * SCALE;
     let hovered = app.hovered;
-    let canvas = crate::snapshot::Snapshot::new(ctx).render((size.x as u32, size.y as u32), SCALE, GROUND, |ui| {
+    let canvas = crate::snapshot::Snapshot::new(ctx).render((size.x as u32, size.y as u32), SCALE, theme::color::WINDOW, |ui| {
         app.hovered = hovered;
         app.draw(ui);
     });
@@ -952,7 +588,7 @@ mod tests {
         let ctx = egui::Context::default();
         frame(&ctx, &mut a, vec![]);
         // First caliber, under "All calibers".
-        let pos = Pos2::new(60.0, 44.0 + 20.0 + 26.0 + 8.0);
+        let pos = Pos2::new(60.0, 44.0 + 4.0 + 28.0);
         let button =
             |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
         frame(&ctx, &mut a, vec![egui::Event::PointerMoved(pos)]);
