@@ -12,8 +12,8 @@ use ts_core::{FleaMarket, GameMode, Item, Locale, Trader};
 /// old files that lack them). 3: wiki pages, for the same reason. 4: traders
 /// who sell the rounds, content of the ammo packs. 5: what the traders pay at
 /// each level, standard version of the weapons. 6: what each trader level asks
-/// for, reputation given by the quests.
-pub const FORMAT_VERSION: u32 = 6;
+/// for, reputation given by the quests. 7: which quest items are handed over.
+pub const FORMAT_VERSION: u32 = 7;
 
 /// A remote resource.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

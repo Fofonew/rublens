@@ -424,6 +424,7 @@ impl RawObjective {
             items,
             count,
             found_in_raid: self.found_in_raid.unwrap_or(false),
+            handed_over: self.kind == "giveItem",
         })
     }
 }
@@ -439,7 +440,7 @@ impl RawQuest {
             }
         }
         let keys = self.needed_keys.unwrap_or_default().into_iter().map(|k| k.keys).filter(|k| !k.is_empty());
-        needs.extend(keys.map(|items| QuestNeed { objective: None, items, count: 1, found_in_raid: false }));
+        needs.extend(keys.map(|items| QuestNeed { objective: None, items, count: 1, found_in_raid: false, handed_over: false }));
         Quest {
             id: self.id,
             name: String::new(),
@@ -689,6 +690,7 @@ mod tests {
             needs,
             [(Some("g"), "a", 3, true), (Some("w"), "gun", 1, false), (Some("m"), "marker", 1, false), (None, "k", 1, false)]
         );
+        assert_eq!(q.needs.iter().map(|n| n.handed_over).collect::<Vec<_>>(), [true, false, false, false]);
         assert_eq!((q.wiki_page.as_deref(), q.faction.as_deref(), q.min_level), (Some("Supplies"), None, 5));
         assert_eq!(quests.iter().find(|q| q.id == "side").unwrap().faction.as_deref(), Some("BEAR"));
 

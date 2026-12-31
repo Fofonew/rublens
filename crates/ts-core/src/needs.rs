@@ -19,6 +19,10 @@ pub struct QuestNeed {
     pub items: Vec<String>,
     pub count: u32,
     pub found_in_raid: bool,
+    /// Given to the trader. The others are placed or used in raid: once done,
+    /// they are gone.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub handed_over: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -84,7 +88,8 @@ pub enum NeedMode {
     Off,
     /// Every quest or level, done or not.
     Always,
-    /// Only what is left to do, from the tracker. Everything without it.
+    /// Only the quests and levels left to do, from the tracker. Everything
+    /// without it.
     #[default]
     Tracker,
 }
@@ -94,16 +99,20 @@ pub enum NeedMode {
 pub struct Want {
     /// Quest, or station and level.
     pub name: String,
-    pub left: u32,
+    /// How many it takes, those already gathered included: they are to be kept
+    /// until the level is built or the quest done.
+    pub count: u32,
+    /// How many of them the tracker says are gathered.
+    pub gathered: u32,
     /// How many of them must be found in raid.
     pub in_raid: u32,
     /// Key to open a door: never handed over.
     pub key: bool,
 }
 
-/// Total to gather; the keys are not counted.
+/// How many to keep in all; the keys are not counted.
 pub fn total(wants: &[Want]) -> u32 {
-    wants.iter().filter(|w| !w.key).map(|w| w.left).sum()
+    wants.iter().filter(|w| !w.key).map(|w| w.count).sum()
 }
 
 impl Needs {
@@ -138,15 +147,13 @@ impl Needs {
         let done = progress.filter(|_| mode == NeedMode::Tracker);
         let uses = self.by_level.get(item).filter(|_| mode != NeedMode::Off).into_iter().flatten();
         let mut found: Vec<(u8, Want)> = uses
-            .filter_map(|&(l, n)| {
-                let (level, need) = (&self.hideout[l], &self.hideout[l].needs[n]);
-                let left = match done {
-                    Some(p) if p.modules.contains(&level.id) => 0,
-                    Some(p) => p.parts.left(&need.id, need.count),
-                    None => need.count,
-                };
+            .map(|&(l, n)| (&self.hideout[l], &self.hideout[l].needs[n]))
+            .filter(|(level, need)| need.count > 0 && !done.is_some_and(|p| p.modules.contains(&level.id)))
+            .map(|(level, need)| {
+                let count = need.count;
+                let gathered = done.map_or(0, |p| count - p.parts.left(&need.id, count));
                 let name = format!("{} {}", level.station, level.level);
-                (left > 0).then_some((level.level, Want { name, left, in_raid: if need.found_in_raid { left } else { 0 }, key: false }))
+                (level.level, Want { name, count, gathered, in_raid: if need.found_in_raid { count } else { 0 }, key: false })
             })
             .collect();
         found.sort_by(|a, b| (a.0, &a.1.name).cmp(&(b.0, &b.1.name)));
@@ -187,25 +194,30 @@ impl Needs {
                 (Some(id), Some(p)) => p.objectives.left(id, need.count),
                 _ => need.count,
             };
-            if left == 0 {
+            // What was placed or used is gone. What is to hand over is still
+            // in the stash, as far as the tracker can tell.
+            let count = if need.handed_over { need.count } else { left };
+            if count == 0 {
                 continue;
             }
-            let in_raid = if need.found_in_raid { left } else { 0 };
+            let gathered = count - left;
+            let in_raid = if need.found_in_raid { count } else { 0 };
             match quests.iter_mut().find(|(i, _)| *i == q) {
-                Some((_, w)) if w.key => *w = Want { left, in_raid, key, ..w.clone() },
+                Some((_, w)) if w.key => *w = Want { count, gathered, in_raid, key, ..w.clone() },
                 Some((_, w)) if !key => {
-                    w.left += left;
+                    w.count += count;
+                    w.gathered += gathered;
                     w.in_raid += in_raid;
                 }
                 Some(_) => {}
-                None => quests.push((q, Want { name: quest.display_name(), left, in_raid, key })),
+                None => quests.push((q, Want { name: quest.display_name(), count, gathered, in_raid, key })),
             }
         }
         quests.sort_by(|a, b| (self.quests[a.0].min_level, &a.1.name).cmp(&(self.quests[b.0].min_level, &b.1.name)));
         let mut out: Vec<Want> = Vec::new();
         for (_, w) in quests {
             match out.iter_mut().find(|o| o.name == w.name) {
-                Some(same) if same.left < w.left => *same = w,
+                Some(same) if same.count < w.count => *same = w,
                 Some(_) => {}
                 None => out.push(w),
             }
@@ -225,6 +237,7 @@ mod tests {
             items: items.iter().map(|&i| i.into()).collect(),
             count,
             found_in_raid: objective.is_some(),
+            handed_over: false,
         }
     }
 
@@ -259,7 +272,7 @@ mod tests {
     }
 
     fn told(wants: &[Want]) -> Vec<(&str, u32)> {
-        wants.iter().map(|w| (w.name.as_str(), w.left)).collect()
+        wants.iter().map(|w| (w.name.as_str(), w.count)).collect()
     }
 
     #[test]
@@ -280,6 +293,42 @@ mod tests {
     }
 
     #[test]
+    fn what_is_gathered_is_kept_until_the_level_or_the_quest_is_done() {
+        let give = |id: &str, count| QuestNeed { handed_over: true, ..need(Some(id), &["kit"], count) };
+        let level = |id: &str, level, count, found_in_raid| HideoutLevel {
+            id: id.into(),
+            station: "Vents".into(),
+            level,
+            needs: vec![LevelNeed { id: format!("{id}-0"), item: "kit".into(), count, found_in_raid }],
+            ..HideoutLevel::default()
+        };
+        let n = Needs::new(
+            vec![
+                quest("q", "Give", 1, vec![give("g", 5), need(Some("placed"), &["kit"], 2)]),
+                quest("r", "Place", 2, vec![need(Some("p"), &["kit"], 3)]),
+            ],
+            vec![level("v-1", 1, 1, true), level("v-2", 2, 2, false)],
+        );
+        let mut p = Progress {
+            parts: Counts { done: ["v-1-0".to_owned(), "v-2-0".to_owned()].into(), ..Counts::default() },
+            objectives: Counts { done: ["placed".to_owned()].into(), counts: [("g".to_owned(), 4), ("p".to_owned(), 1)].into() },
+            ..Progress::default()
+        };
+        let told = |wants: Vec<Want>| -> Vec<_> { wants.into_iter().map(|w| (w.name, w.gathered, w.count, w.in_raid)).collect() };
+        let line = |name: &str, gathered, count, in_raid| (name.to_owned(), gathered, count, in_raid);
+        let hideout = |p: &Progress| told(n.for_hideout("kit", NeedMode::Tracker, Some(p)));
+        let quests = |p: &Progress| told(n.for_quests("kit", NeedMode::Tracker, Some(p), &BTreeMap::new()));
+        assert_eq!(hideout(&p), [line("Vents 1", 1, 1, 1), line("Vents 2", 2, 2, 0)]);
+        // What was placed is gone, what is to hand over is not.
+        assert_eq!(quests(&p), [line("Give", 4, 5, 5), line("Place", 0, 2, 2)]);
+        p.objectives.done.extend(["g".to_owned(), "p".to_owned()]);
+        assert_eq!(quests(&p), [line("Give", 5, 5, 5)]);
+        p.modules.insert("v-1".into());
+        p.quests.insert("q".into());
+        assert_eq!((hideout(&p), quests(&p)), (vec![line("Vents 2", 2, 2, 0)], vec![]));
+    }
+
+    #[test]
     fn the_tracker_leaves_what_is_not_done() {
         let (n, by_hand) = (needs(), BTreeMap::new());
         let p = Progress {
@@ -290,7 +339,7 @@ mod tests {
             faction: Some("USEC".into()),
             ..Progress::default()
         };
-        assert_eq!(told(&n.for_hideout("bolts", NeedMode::Tracker, Some(&p))), [("Vents 2", 2)]);
+        assert_eq!(told(&n.for_hideout("bolts", NeedMode::Tracker, Some(&p))), [("Vents 2", 6)]);
         assert_eq!(told(&n.for_quests("bolts", NeedMode::Tracker, Some(&p), &by_hand)), [("Late", 3)]);
         assert!(n.for_quests("key", NeedMode::Tracker, Some(&p), &by_hand).is_empty());
         // Not followed: the tracker changes nothing.

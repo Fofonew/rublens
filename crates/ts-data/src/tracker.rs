@@ -612,7 +612,7 @@ mod tests {
     }
 
     /// Real call: `RUBLENS_TRACKER_TOKEN=<token> cargo test -p ts-data
-    /// real_progress -- --ignored --nocapture`. Prints what is left, by item.
+    /// real_progress -- --ignored --nocapture`. Prints how many to keep, by item.
     #[test]
     #[ignore = "network, needs a token"]
     fn real_progress() {
@@ -654,7 +654,7 @@ mod tests {
                     total(&catalog.needs().for_quests(&item.id, m, p, &Default::default())),
                 )
             };
-            println!("{name}: hideout, quests: all {:?}, left {:?}", count(NeedMode::Always), count(NeedMode::Tracker));
+            println!("{name}: hideout, quests: all {:?}, to keep {:?}", count(NeedMode::Always), count(NeedMode::Tracker));
         }
     }
 

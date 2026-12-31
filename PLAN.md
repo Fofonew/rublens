@@ -626,7 +626,9 @@ Wanted: know at a glance whether an item is still needed, before selling it.
 
 **Without a token** everything shows, and the settings say so.
 
-**Checked** on real progress (2026-12-28). Seasonal character, 5 quests done: 53 bolts left of 63, 4 Salewa kits of 7. PvP character, 245 quests done: no spark plug left of 25, 31 CPU fans of 60 for the hideout.
+**Items already gathered** (0.21.1). Once ticked on TarkovTracker, an item lost its lines, and the "what to sell" view offered to sell it while the hideout still needed it. Seen on the sewing kit: three ticked, for two levels not built. A need now lasts until the level is built or the quest done. The number told is the whole amount to keep, and what the player has is what they ticked, plus the rest of the stash seen: an item serves only once. When an objective takes any of several items, the tracker does not say which: each of them shows its progress. The tracker does not tell an item set aside from one handed over, so a quest item ticked is kept until the quest is done: keeping one too many costs less than selling one too many. Items placed or used in raid are gone once done, and are left out. The stored data now says which ones are handed over (cache format 7).
+
+**Checked** on real progress (2026-12-28, when the items already gathered were left out). Seasonal character, 5 quests done: 53 bolts left of 63, 4 Salewa kits of 7. PvP character, 245 quests done: no spark plug left of 25, 31 CPU fans of 60 for the hideout.
 
 **Cache.** The stored progress has a format number. A file from an older version is asked for again in full, else the tracker would answer "not modified" and the new fields would stay empty.
 

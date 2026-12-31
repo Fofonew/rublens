@@ -60,7 +60,7 @@ F6 shows on every item of the stash, a container or a backpack where to sell it 
 - "Hover": several items share this name and look alike, at different prices. The tooltip tells them apart.
 - A price followed by "?": the item has a twin, at about the same price.
 
-Shift+F6 sorts the items instead, with a frame on each: red to sell, with the price; yellow for a quest; blue for the hideout; green for the rest (weapons, gear, medicine, keys). "3/10" means three in the stash out of ten to gather.
+Shift+F6 sorts the items instead, with a frame on each: red to sell, with the price; yellow for a quest; blue for the hideout; green for the rest (weapons, gear, medicine, keys). "3/10" means that you have three of the ten to keep.
 
 Rublens remembers what the stash holds: open it and scroll through it once, out of raid. The cards then tell how many you already have. When every use wants items found in raid, only those are counted. The content of the containers is not, nor are the items whose name is not certain. All of it stays on your computer, and a setting turns it off.
 
@@ -78,7 +78,7 @@ In the offer window or the flea list, point at a price and press Ctrl+C. Rublens
 
 ### Items to keep for the hideout and the quests
 
-The card tells what an item is still needed for: a house for the hideout, an exclamation mark for the quests. Each hideout level and each quest has its line, with how many it takes. "4/15" means that the stash holds four of the fifteen. The Content tab sets how many lines show, and the last one adds up the others. A short mark follows:
+The card tells what an item is still needed for: a house for the hideout, an exclamation mark for the quests. Each hideout level and each quest has its line, with how many it takes. "4/15" means that you have four of the fifteen, seen in the stash or ticked on TarkovTracker. The band at the top adds them up: "Keep · 3 / 3" means that three must stay in the stash, and that you have them. The Content tab sets how many lines show, and the last one adds up the others. A short mark follows:
 
 - **FIR**: all of them must be found in raid. **2 FIR**: only two of them.
 - **not FIR**: bought ones will do.
@@ -87,7 +87,7 @@ This mark can be turned off in the Content tab of the settings. A key that opens
 
 The same icons show next to the prices on the items (F6).
 
-With a [TarkovTracker](https://tarkovtracker.org/settings#api) token, the quests done, the hideout levels built and the items already handed over are left out. The token goes in the Character tab of the settings. The Content tab has a choice for the hideout and for the quests:
+With a [TarkovTracker](https://tarkovtracker.org/settings#api) token, the quests done and the hideout levels built are left out. The items you ticked there as gathered still show, as "3/3", until the level is built or the quest done. Those already placed or used in raid are left out. The token goes in the Character tab of the settings. The Content tab has a choice for the hideout and for the quests:
 
 - **What is left**: follows your progress. Until it is read, everything shows.
 - **Everything**: what the whole game asks for, whatever your progress.

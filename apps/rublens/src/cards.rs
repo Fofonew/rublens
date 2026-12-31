@@ -55,19 +55,26 @@ impl Wanted {
     /// found in raid, the others do not.
     fn stock(&self, wants: &[&[Want]]) -> Option<u32> {
         let sum = |f: fn(&Want) -> u32| wants.iter().copied().flatten().filter(|w| !w.key).map(f).sum::<u32>();
-        let (left, in_raid) = (sum(|w| w.left), sum(|w| w.in_raid));
-        let have = self.have.filter(|_| left > 0)?;
-        Some(if in_raid == left { have.found_in_raid } else { have.total })
+        let (count, in_raid) = (sum(|w| w.count), sum(|w| w.in_raid));
+        let have = self.have.filter(|_| count > 0)?;
+        Some(if in_raid == count { have.found_in_raid } else { have.total })
     }
 
-    /// "3/10": in the stash, out of what is left to gather. "×10" when the
-    /// stash is not known.
+    /// How many the player has: seen in the stash, or gathered according to the
+    /// tracker, which also knows those the stash was not seen with.
+    fn held(&self, wants: &[&[Want]]) -> Option<u32> {
+        let gathered: u32 = wants.iter().copied().flatten().map(|w| w.gathered).sum();
+        self.stock(wants).max((gathered > 0).then_some(gathered))
+    }
+
+    /// "3/10": those the player has, out of what is to be kept. "×10" when
+    /// nothing tells how many they have.
     pub fn progress(&self) -> String {
-        let left = ts_core::needs::total(&self.quests) + ts_core::needs::total(&self.hideout);
-        match self.stock(&[&self.quests, &self.hideout]) {
-            _ if left == 0 => String::new(),
-            Some(have) => format!("{}/{}", compact(u64::from(have), '.'), compact(u64::from(left), '.')),
-            None => format!("×{}", compact(u64::from(left), '.')),
+        let count = ts_core::needs::total(&self.quests) + ts_core::needs::total(&self.hideout);
+        match self.held(&[&self.quests, &self.hideout]) {
+            _ if count == 0 => String::new(),
+            Some(have) => format!("{}/{}", compact(u64::from(have), '.'), compact(u64::from(count), '.')),
+            None => format!("×{}", compact(u64::from(count), '.')),
         }
     }
 
@@ -83,30 +90,31 @@ fn keep(w: &Wanted, l: &Labels) -> Option<String> {
     if !w.band || (hideout.is_empty() && quests.is_empty()) {
         return None;
     }
-    let left = ts_core::needs::total(hideout) + ts_core::needs::total(quests);
+    let total = ts_core::needs::total(hideout) + ts_core::needs::total(quests);
     let count = |n: u32| group_thousands(u64::from(n));
-    Some(match w.stock(&[hideout, quests]) {
-        _ if left == 0 => l.need_keep.to_owned(),
-        Some(have) if have >= left => format!("{} · {} / {}", l.need_enough, count(have), count(left)),
-        Some(have) => format!("{} · {} / {}", l.need_keep, count(have), count(left)),
-        None => format!("{} · ×{}", l.need_keep, count(left)),
+    // "Enough in the stash" is only said of what was seen there.
+    let enough = w.stock(&[hideout, quests]).is_some_and(|have| have >= total);
+    Some(match w.held(&[hideout, quests]) {
+        _ if total == 0 => l.need_keep.to_owned(),
+        Some(have) => format!("{} · {} / {}", if enough { l.need_enough } else { l.need_keep }, count(have), count(total)),
+        None => format!("{} · ×{}", l.need_keep, count(total)),
     })
 }
 
-/// One line per hideout level and per quest: "⌂ Vents 2  3/5", or "×5" when the
-/// stash is not known. The last line adds up those left out.
+/// One line per hideout level and per quest: "⌂ Vents 2  3/5", or "×5" when
+/// nothing tells how many the player has. The last line adds up those left out.
 fn uses(w: &Wanted, l: &Labels) -> Vec<Row> {
     let shares = w.have.map(|have| shares(have, &w.hideout, &w.quests));
     let share = |i: usize| shares.as_ref().map(|s| s[i]);
-    let amount = |got: Option<u32>, left: u32| {
-        let left = group_thousands(u64::from(left));
-        got.map_or_else(|| format!("×{left}"), |got| format!("{}/{left}", group_thousands(u64::from(got))))
+    let amount = |got: Option<u32>, count: u32| {
+        let count = group_thousands(u64::from(count));
+        got.map_or_else(|| format!("×{count}"), |got| format!("{}/{count}", group_thousands(u64::from(got))))
     };
     let all: Vec<(Icon, &Want, Option<u32>)> = std::iter::repeat_n(Icon::Hideout, w.hideout.len())
         .chain(std::iter::repeat_n(Icon::Quest, w.quests.len()))
         .zip(w.hideout.iter().chain(&w.quests))
         .enumerate()
-        .map(|(i, (icon, want))| (icon, want, share(i)))
+        .map(|(i, (icon, want))| (icon, want, share(i).or((want.gathered > 0).then_some(want.gathered))))
         .collect();
     // Room for both kinds.
     let levels = w.hideout.len().min(w.lines.saturating_sub(w.quests.len()).max(w.lines / 2));
@@ -115,47 +123,63 @@ fn uses(w: &Wanted, l: &Labels) -> Vec<Row> {
     let mut rows: Vec<Row> = shown
         .into_iter()
         .map(|(_, (icon, want, got))| {
-            let value = if want.key { l.need_key.to_owned() } else { amount(got, want.left) };
+            let value = if want.key { l.need_key.to_owned() } else { amount(got, want.count) };
             let row = Row::new(&want.name, value).icon(icon);
             // A key is never handed over.
             match want.in_raid {
                 _ if !w.fir || want.key => row,
                 0 => row.badge(l.need_not_fir, Accent::Muted),
-                n if n == want.left => row.badge(l.need_fir, Accent::Best),
+                n if n == want.count => row.badge(l.need_fir, Accent::Best),
                 n => row.badge(format!("{n} {}", l.need_fir), Accent::Best),
             }
         })
         .collect();
     if !others.is_empty() {
         let wants = || others.iter().map(|(_, o)| o).filter(|(_, want, _)| !want.key);
-        let left: u32 = wants().map(|(_, want, _)| want.left).sum();
-        let got = wants().map(|(_, _, got)| *got).sum();
-        let value = if left > 0 { amount(got, left) } else { String::new() };
+        let count: u32 = wants().map(|(_, want, _)| want.count).sum();
+        let got = wants().filter_map(|(_, _, got)| *got).reduce(|a, b| a + b);
+        let value = if count > 0 { amount(got, count) } else { String::new() };
         rows.push(Row::new(l.need_more.replace("{}", &others.len().to_string()), value));
     }
     rows
 }
 
-/// What the stash already gives to each level, then to each quest, the first
-/// ones first. What must be found in raid takes only such items, and the other
-/// uses leave them for it as long as they can.
+/// How many each level, then each quest, has: what the tracker says is gathered,
+/// then the rest of the stash, the first ones first. What must be found in raid
+/// takes only such items, and the other uses leave them for it as long as they
+/// can.
 fn shares(have: Owned, hideout: &[Want], quests: &[Want]) -> Vec<u32> {
-    let wants: Vec<&Want> = hideout.iter().chain(quests).filter(|w| !w.key).collect();
+    let wants: Vec<&Want> = hideout.iter().chain(quests).collect();
     let mut found = have.found_in_raid.min(have.total);
-    let mut shares: Vec<u32> = Vec::new();
+    let mut others = have.total - found;
+    let mut take = |from_found: bool, n: u32| {
+        let pool = if from_found { &mut found } else { &mut others };
+        let got = n.min(*pool);
+        *pool -= got;
+        got
+    };
+    // Gathered: those to find in raid, and the others.
+    let gathered = |w: &Want| (w.gathered.min(w.in_raid), w.gathered.saturating_sub(w.in_raid));
+    let mut shares: Vec<u32> = wants.iter().map(|w| w.gathered).collect();
+    // The items already gathered are in the stash too: they serve only once.
+    let mut unseen: Vec<u32> = Vec::new();
     for w in &wants {
-        let got = w.in_raid.min(found);
-        found -= got;
-        shares.push(got);
+        let (in_raid, any) = gathered(w);
+        take(true, in_raid);
+        unseen.push(any - take(false, any));
     }
-    let mut rest = have.total - shares.iter().sum::<u32>();
-    for (w, share) in wants.iter().zip(&mut shares) {
-        let got = (w.left - w.in_raid).min(rest);
-        rest -= got;
-        *share += got;
+    for (w, share) in wants.iter().zip(&mut shares).filter(|(w, _)| !w.key) {
+        *share += take(true, w.in_raid - gathered(w).0);
     }
-    let mut shares = shares.into_iter();
-    hideout.iter().chain(quests).map(|w| if w.key { 0 } else { shares.next().unwrap_or(0) }).collect()
+    for n in unseen {
+        take(true, n);
+    }
+    for (w, share) in wants.iter().zip(&mut shares).filter(|(w, _)| !w.key) {
+        let missing = w.count - w.in_raid - gathered(w).1;
+        let got = take(false, missing);
+        *share += got + take(true, missing - got);
+    }
+    shares
 }
 
 /// Price card of an identified item.
@@ -1128,7 +1152,7 @@ pub(crate) mod tests {
     }
 
     fn needed_for_all() -> Wanted {
-        let want = |name: &str, left, in_raid| Want { name: name.into(), left, in_raid, key: false };
+        let want = |name: &str, count, in_raid| Want { name: name.into(), count, gathered: 0, in_raid, key: false };
         Wanted {
             hideout: vec![want("Vents 2", 5, 0), want("Bitcoin Farm 1", 15, 0), want("Bitcoin Farm 2", 15, 0)],
             quests: vec![want("Semiconductor Crisis", 2, 2), want("Half-Empty", 10, 10)],
@@ -1196,6 +1220,47 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn what_the_tracker_says_is_gathered_still_shows() {
+        let l = crate::labels::for_locale(ts_core::Locale::En);
+        let want = |name: &str, gathered, count, in_raid| Want { name: name.into(), count, gathered, in_raid, key: false };
+        // A real case: every sewing kit gathered, no level built.
+        let kits = |total: Option<u32>| Wanted {
+            hideout: vec![want("Gear Rack 1", 1, 1, 1), want("Lavatory 2", 2, 2, 0)],
+            have: total.map(|total| Owned { total, found_in_raid: 0 }),
+            quests: Vec::new(),
+            ..needed_for_all()
+        };
+        let told = |w: &Wanted| (keep(w, l).unwrap_or_default(), uses(w, l).into_iter().map(|r| r.value).collect::<Vec<_>>(), w.progress());
+        let expected = |band: &str, progress: &str| (band.to_owned(), vec!["1/1".to_owned(), "2/2".to_owned()], progress.to_owned());
+        assert_eq!(told(&kits(None)), expected("Keep · 3 / 3", "3/3"));
+        // The stash was only seen in part, then holds more than needed.
+        assert_eq!(told(&kits(Some(1))), expected("Keep · 3 / 3", "3/3"));
+        assert_eq!(told(&kits(Some(6))), expected("Enough · 6 / 3", "6/3"));
+        // Nothing gathered for one of the lines left out: the others count.
+        let mut some = Wanted { lines: 1, ..kits(None) };
+        some.hideout.push(want("Vents 3", 0, 4, 0));
+        assert_eq!(uses(&some, l).last().map(|r| r.value.clone()), Some("2/6".into()));
+    }
+
+    #[test]
+    fn an_item_of_the_stash_serves_only_once() {
+        let want = |gathered, count, in_raid| Want { name: String::new(), count, gathered, in_raid, key: false };
+        let of = |total, found_in_raid, wants: &[Want]| shares(Owned { total, found_in_raid }, wants, &[]);
+        // The three of the stash are those ticked for the second level.
+        assert_eq!(of(3, 0, &[want(0, 3, 0), want(3, 3, 0)]), [0, 3]);
+        assert_eq!(of(5, 0, &[want(0, 3, 0), want(3, 3, 0)]), [2, 3]);
+        // Same for those found in raid, which the other uses leave alone.
+        assert_eq!(of(2, 2, &[want(0, 2, 2), want(2, 2, 2)]), [0, 2]);
+        assert_eq!(of(4, 2, &[want(2, 2, 0), want(0, 2, 2)]), [2, 2]);
+        assert_eq!(of(3, 3, &[want(1, 2, 0), want(0, 2, 2)]), [1, 2]);
+        // Ticked, but not seen in the stash.
+        assert_eq!(of(1, 0, &[want(2, 4, 0), want(0, 2, 0)]), [2, 0]);
+        // More than what is needed, and a key among them.
+        let key = Want { key: true, ..want(0, 1, 0) };
+        assert_eq!(of(9, 1, &[key, want(1, 2, 1), want(0, 3, 0)]), [0, 2, 3]);
+    }
+
+    #[test]
     fn only_loot_nobody_needs_is_to_sell() {
         let with = |flag| {
             let mut i = item();
@@ -1235,7 +1300,7 @@ pub(crate) mod tests {
 
     #[test]
     fn found_in_raid_is_said_only_for_those_that_must_be() {
-        let want = |left, in_raid| Want { name: "Q".into(), left, in_raid, key: false };
+        let want = |count, in_raid| Want { name: "Q".into(), count, gathered: 0, in_raid, key: false };
         let l = crate::labels::for_locale(ts_core::Locale::En);
         let badge = |fir, wants: &[Want]| uses(&Wanted { quests: wants.to_vec(), fir, lines: 4, ..Wanted::default() }, l).remove(0).badge;
         let told = |text: &str, accent| Some((text.to_owned(), accent));
