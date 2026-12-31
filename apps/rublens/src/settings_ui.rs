@@ -831,6 +831,7 @@ impl SettingsApp {
         let texts = self.texts();
         for (text, on) in [
             (texts.get("settings.map_auto_open"), &mut self.edit.map.auto_open),
+            (texts.get("settings.map_overview"), &mut self.edit.map.overview),
             (texts.get("settings.map_on_top"), &mut self.edit.map.on_top),
             (texts.get("settings.map_follow"), &mut self.edit.map.follow),
             (texts.get("settings.map_zoom"), &mut self.edit.map.zoom),
@@ -992,6 +993,9 @@ impl SettingsApp {
                     self.say(self.t("rublens_is_not_running"));
                 }
             });
+            let label = self.t("tracker_send");
+            ui_kit::switch(ui, &mut self.edit.progress.send_objectives, label);
+            hint(ui, self.t("tracker_send_hint"));
         }
         self.hideout(ui);
         self.trader_levels(ui);

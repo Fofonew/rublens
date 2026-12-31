@@ -2,7 +2,7 @@
 
 use anyhow::{Context, Result, anyhow};
 use eframe::egui::{Color32, ColorImage};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::time::Duration;
 use ts_core::{GameMode, Locale, Progress};
@@ -17,6 +17,8 @@ const EXTRACTS: &str = "extracts.json";
 const EXTRACT_RULES: &str = "extract-rules.json";
 /// Zoom level of the tiles: 8 × 8 of them, 16 MB on the graphics card.
 const TILE_ZOOM: u32 = 3;
+/// Enough for the small pictures.
+const SMALL_ZOOM: u32 = 1;
 /// Portraits and items hardly ever change.
 const PICTURES_FRESH: Duration = Duration::from_secs(30 * 24 * 3600);
 
@@ -37,7 +39,8 @@ pub struct Source {
     pub mode: GameMode,
     /// Language of the interface.
     pub locale: Locale,
-    /// `None`: the quests of the player are not known.
+    /// `None`: the quests of the player are not known. Without the objectives,
+    /// which change nothing to what is loaded.
     pub progress: Option<Progress>,
 }
 
@@ -65,6 +68,9 @@ pub struct Loaded {
     /// Name of every map, by key.
     pub all_names: HashMap<String, String>,
     pub quests: Vec<markers::Quest>,
+    /// Quests of every map that are not over, by key. Their places are not
+    /// those of the markers above.
+    pub by_map: BTreeMap<String, Vec<markers::Quest>>,
     /// The data could not be read: the image is alone.
     pub no_data: bool,
     /// Are the exits of the season all described?
@@ -81,7 +87,7 @@ impl Source {
         let files = self.files();
         let picture = match &meta.svg {
             Some(url) => drawing(&files, url).map(Picture::Drawing),
-            None => tiles(&files, meta, meta.tiles.as_deref().unwrap_or_default()).map(Picture::Tiles),
+            None => tiles(&files, meta, meta.tiles.as_deref().unwrap_or_default(), TILE_ZOOM).map(Picture::Tiles),
         };
         let size = match &picture {
             Ok(Picture::Drawing(m)) => m.size,
@@ -101,7 +107,8 @@ impl Source {
             tracing::info!("extracts without the definitions of the game: {e:#}");
         }
         let definitions = definitions.ok();
-        let data = self.data(&files, key, table, definitions.as_ref());
+        let mut by_map = BTreeMap::new();
+        let data = self.data(&files, key, table, definitions.as_ref(), &mut by_map);
         if let Err(e) = &data {
             tracing::warn!("markers of {key}: {e:#}");
         }
@@ -120,6 +127,7 @@ impl Source {
             markers,
             all_names,
             quests,
+            by_map,
             no_data,
             season_complete: table.season_complete,
         })
@@ -137,13 +145,55 @@ impl Source {
         read("webp").or_else(|_| read("jpg"))
     }
 
+    /// Small picture of a map, made once in a while.
+    pub fn small(&self, meta: &MapMeta) -> Result<ColorImage> {
+        let file = self.cache_dir.join("maps").join(format!("small_{}.png", meta.key));
+        let age = std::fs::metadata(&file).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok());
+        if age.is_some_and(|a| a < PICTURES_FRESH)
+            && let Ok(image) = std::fs::read(&file).and_then(|b| ts_capture::Frame::from_png(&b))
+        {
+            let size = [image.width as usize, image.height as usize];
+            return Ok(ColorImage::from_rgba_unmultiplied(size, &image.to_rgba()));
+        }
+        let files = self.files();
+        let image = match &meta.svg {
+            Some(url) => {
+                let floors: Vec<&str> = meta.floors.iter().filter_map(|f| f.svg.as_deref()).collect();
+                super::overview::small(&drawing(&files, url)?, &floors)
+            }
+            None => {
+                let tiles = tiles(&files, meta, meta.tiles.as_deref().unwrap_or_default(), SMALL_ZOOM)?;
+                let [l, t, r, b] = tiles.area;
+                let scale = [tiles.image.resolution()[0] as f32 / (r - l), tiles.image.resolution()[1] as f32 / (b - t)];
+                let [gl, gt, gr, gb] = ground(meta, &meta.projection([TILE_SIZE; 2]));
+                let area = [(gl - l) * scale[0], (gt - t) * scale[1], (gr - l) * scale[0], (gb - t) * scale[1]];
+                super::overview::smaller(&tiles.image, area)
+            }
+        };
+        let bgra = image.pixels().iter().flat_map(|c| c.to_srgba_unmultiplied()).collect::<Vec<u8>>();
+        let bgra = bgra.as_chunks::<4>().0.iter().flat_map(|[r, g, b, a]| [*b, *g, *r, *a]).collect();
+        let [width, height] = image.resolution().map(|v| v as u32);
+        let frame = ts_capture::Frame { width, height, origin: ts_platform::Point::new(0, 0), bgra };
+        if let Err(e) = frame.save_png(&file) {
+            tracing::debug!("small picture of {} not kept: {e}", meta.key);
+        }
+        Ok(image)
+    }
+
     /// Image of another floor, for the tiled maps.
     pub fn floor(&self, meta: &'static MapMeta, floor: usize) -> Result<TileImage> {
         let url = meta.floors.get(floor).and_then(|f| f.tiles.as_deref()).context("no image")?;
-        tiles(&self.files(), meta, url)
+        tiles(&self.files(), meta, url, TILE_ZOOM)
     }
 
-    fn data(&self, files: &FileCache, key: &str, table: &extracts::Table, definitions: Option<&extracts::Definitions>) -> Result<MapData> {
+    fn data(
+        &self,
+        files: &FileCache,
+        key: &str,
+        table: &extracts::Table,
+        definitions: Option<&extracts::Definitions>,
+        by_map: &mut BTreeMap<String, Vec<markers::Quest>>,
+    ) -> Result<MapData> {
         let mode = self.mode.api_path();
         let file = |name: &str| format!("{mode}_{name}.json");
         let get = |name: &str| files.get(&format!("{}/{mode}/{name}", self.base_url), &file(name));
@@ -199,6 +249,12 @@ impl Source {
                 let (quests, places) = markers::read_quests(&tasks, &map.id, &texts, self.progress.as_ref(), map.markers.len());
                 map.markers.extend(places);
                 map.quests = quests;
+                for m in meta::all() {
+                    let Some(id) = map.all_ids.get(&m.key) else { continue };
+                    let (mut quests, _) = markers::read_quests(&tasks, id, &texts, self.progress.as_ref(), 0);
+                    quests.retain(|q| !q.is_over());
+                    by_map.insert(m.key.clone(), quests);
+                }
             }
             Err(e) => tracing::warn!("quests: {e:#}"),
         }
@@ -267,8 +323,8 @@ fn ground(meta: &MapMeta, projection: &Projection) -> [f32; 4] {
 }
 
 /// Puts the tiles that cover the map side by side.
-fn tiles(files: &FileCache, meta: &MapMeta, url: &str) -> Result<TileImage> {
-    let count = 1u32 << TILE_ZOOM;
+fn tiles(files: &FileCache, meta: &MapMeta, url: &str, zoom: u32) -> Result<TileImage> {
+    let count = 1u32 << zoom;
     let units = meta.tile_size / count as f32;
     let area = ground(meta, &meta.projection([TILE_SIZE; 2]));
     let index = |v: f32, up: bool| {
@@ -284,9 +340,9 @@ fn tiles(files: &FileCache, meta: &MapMeta, url: &str) -> Result<TileImage> {
     let mut last = None;
     for y in y0..y1 {
         for x in x0..x1 {
-            let address = url.replace("{z}", &TILE_ZOOM.to_string()).replace("{x}", &x.to_string()).replace("{y}", &y.to_string());
+            let address = url.replace("{z}", &zoom.to_string()).replace("{x}", &x.to_string()).replace("{y}", &y.to_string());
             // Empty tiles are missing on the server.
-            let name = format!("{folder}_{TILE_ZOOM}_{x}_{y}.png");
+            let name = format!("{folder}_{zoom}_{x}_{y}.png");
             let tile = files.get(&address, &name).map_err(anyhow::Error::from);
             let tile = match tile.and_then(|bytes| Ok(readable(files, &name, ts_capture::Frame::from_png(&bytes))?)) {
                 Ok(tile) => tile,

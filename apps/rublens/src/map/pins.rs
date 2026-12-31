@@ -309,7 +309,9 @@ impl MapApp {
     /// Is a marker on the map, whatever its layer?
     pub(super) fn is_listed(&self, i: usize, m: &Marker) -> bool {
         let icons = self.settings.marker_style == ts_config::MarkerStyle::Icons;
-        m.quest.as_ref().is_none_or(|q| self.quests_on.contains(q)) && !(icons && self.spare_spawns.contains(&i))
+        m.quest.as_ref().is_none_or(|q| self.quests_on.contains(q))
+            && !self.finished.contains(&i)
+            && !(icons && self.spare_spawns.contains(&i))
     }
 
     /// An extract of both sides is drawn once.
@@ -326,7 +328,8 @@ impl MapApp {
         }
         let quest = self.quest_shown();
         let of_quest = |m: &Marker| quest.is_some() && m.quest.as_deref() == quest;
-        let own = map.markers.iter().enumerate().filter(|(_, m)| m.layer == layer && of_quest(m)).map(|(i, _)| i);
+        let own =
+            map.markers.iter().enumerate().filter(|(i, m)| m.layer == layer && of_quest(m) && !self.finished.contains(i)).map(|(i, _)| i);
         let mut apart: Vec<usize> = self.gathered(map, layer, zoom, own.collect()).into_iter().flatten().collect();
         let chosen = self.pinned.filter(|i| map.markers.get(*i).is_some_and(|m| m.layer == layer));
         // The chosen one last, over the others.
@@ -404,7 +407,7 @@ impl MapApp {
         // The areas first: they would dull the pins.
         for (i, m) in map.markers.iter().enumerate().filter(|(_, m)| on.contains(&m.layer)) {
             let ts_map::Shape::Area(corners) = &m.shape else { continue };
-            if !self.is_drawn(i, m) && !brought_out(m) {
+            if self.finished.contains(&i) || !self.is_drawn(i, m) && !brought_out(m) {
                 continue;
             }
             let line: Vec<Pos2> = corners.iter().map(|c| on_screen(*c)).collect();
@@ -471,6 +474,7 @@ mod tests {
             rules: Vec::new(),
             quest: None,
             task: None,
+            objective: None,
             shared: false,
             defined: false,
             optional: false,

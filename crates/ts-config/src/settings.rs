@@ -274,6 +274,9 @@ pub struct ProgressSettings {
     /// Reads the levels of the traders when the game shows them. They replace
     /// the ones set by hand.
     pub read_traders: bool,
+    /// Tells the tracker the objectives ticked on the raid map. Its token needs
+    /// the right to write.
+    pub send_objectives: bool,
     pub pvp: ModeProgress,
     pub pve: ModeProgress,
     pub season: ModeProgress,
@@ -285,6 +288,7 @@ impl Default for ProgressSettings {
             tracker_url: DEFAULT_TRACKER_URL.into(),
             refresh_interval_secs: 300,
             read_traders: true,
+            send_objectives: true,
             pvp: ModeProgress::default(),
             pve: ModeProgress::default(),
             season: ModeProgress::default(),
@@ -439,6 +443,8 @@ pub struct MapSettings {
     /// Map shown last: the window opens on it, and the keys of the stash stand
     /// out for it. Empty: none.
     pub shown: String,
+    /// Out of a raid, show every map with its quests above the map.
+    pub overview: bool,
     /// Center the map on the player at each screenshot.
     pub follow: bool,
     /// Zoom in on the player when the map is centered at a screenshot.
@@ -474,6 +480,7 @@ impl Default for MapSettings {
             standard_window: false,
             alt_tab: false,
             shown: String::new(),
+            overview: true,
             follow: true,
             zoom: true,
             place_names: true,

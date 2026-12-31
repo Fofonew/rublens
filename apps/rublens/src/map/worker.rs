@@ -85,6 +85,10 @@ impl Worker {
         std::thread::Builder::new().name("map-live".into()).spawn(move || {
             let ticker = tick(LOG_POLL);
             state.follow_game();
+            if state.raid.is_none() {
+                // Known from the start: the map opens on the overview.
+                state.say(Update::Raid(None));
+            }
             loop {
                 let squad = state.squad.as_ref().map_or_else(never, |(_, link)| link.events().clone());
                 select! {

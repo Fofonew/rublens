@@ -72,6 +72,8 @@ pub mod external {
     pub const QUIT: u32 = 4;
     /// Read the progress of the player again now.
     pub const REFRESH_PROGRESS: u32 = 5;
+    /// Objectives of quests were ticked on the map.
+    pub const STEPS_CHANGED: u32 = 6;
 }
 
 /// Entry of the notification icon menu.

@@ -24,6 +24,8 @@ pub enum Asked {
     Close,
     Wiki(String),
     Hide(String),
+    /// One more of an objective.
+    Done(String),
     /// A marker chosen in a list.
     Show(usize),
 }
@@ -179,19 +181,30 @@ impl MapApp {
             y += h + 4.0;
         }
         y += 4.0;
-        let half = (inner - 8.0) / 2.0;
+        let step = m.objective.as_ref().and_then(|o| quest.goals.iter().flat_map(|g| &g.steps).find(|s| s.id == *o));
+        let columns = if step.is_some() { 3.0 } else { 2.0 };
+        let column = (inner - 6.0 * (columns - 1.0)) / columns;
         // Apart from `ui`, which numbers its widgets: a card that comes or goes
         // would change those of the panels, and a field would lose the keyboard.
         let apart = egui::UiBuilder::new().layer_id(ui.layer_id()).max_rect(card).style(ui.style().clone());
         let ui = &mut egui::Ui::new(ui.ctx().clone(), ui.scope_id().with((name, "buttons")), apart);
-        let button = |ui: &mut egui::Ui, x: f32, key: &str, hint: &str| {
-            let rect = Rect::from_min_size(Pos2::new(x, y), Vec2::new(half, BUTTON));
-            ui.put(rect, egui::Button::new(RichText::new(self.t(key)).size(12.5))).on_hover_text(self.t(hint)).clicked()
+        let mut x = left;
+        let mut button = |ui: &mut egui::Ui, text: RichText, hint: &str| {
+            let rect = Rect::from_min_size(Pos2::new(x, y), Vec2::new(column, BUTTON));
+            x += column + 6.0;
+            ui.put(rect, egui::Button::new(text.size(12.5))).on_hover_text(self.t(hint)).clicked()
         };
-        if button(ui, left, "quest_wiki", "quest_wiki_hint") {
+        if let Some(step) = step {
+            let so_far = step.count - self.counts.left(&step.id, step.count);
+            let text = if step.count > 1 { format!("+1 ({so_far}/{})", step.count) } else { self.t("step_done").to_owned() };
+            if button(ui, RichText::new(text).color(GOLD), "step_done_hint") {
+                asked = Some(Asked::Done(step.id.clone()));
+            }
+        }
+        if button(ui, RichText::new(self.t("quest_wiki")), "quest_wiki_hint") {
             asked = Some(Asked::Wiki(quest.id.clone()));
         }
-        if button(ui, left + half + 8.0, "quest_hide", "quest_hide_hint") {
+        if button(ui, RichText::new(self.t("quest_hide")), "quest_hide_hint") {
             asked = Some(Asked::Hide(quest.id.clone()));
         }
         Some((card, asked))
@@ -354,6 +367,7 @@ impl MapApp {
                 self.hover_quest(None);
                 self.show_quest(&id, false);
             }
+            Asked::Done(objective) => self.say_one(&objective),
             Asked::Wiki(id) => {
                 let Some(quest) = self.map.as_ref().and_then(|m| m.quests.iter().find(|q| q.id == id)) else { return };
                 let page = ts_core::needs::Quest { name: quest.name.clone(), wiki_page: quest.wiki_page.clone(), ..Default::default() };

@@ -31,6 +31,7 @@ pub mod resource;
 pub mod service;
 pub mod snapshot;
 pub mod source;
+pub mod steps;
 pub mod tracker;
 pub mod wiki;
 

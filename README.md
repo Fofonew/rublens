@@ -154,7 +154,10 @@ A map opens when a raid loads, and closes when you are back in the menu. If you 
 - At each screenshot, the map centers on you and zooms in. Both can be turned off, in **Layers** or in the settings.
 - The settings can also remove the screenshots of a raid when it ends (off by default). They go to the Recycle Bin. Only those with a position are removed.
 - The Quests panel lists the quests of this map, with a search in the language of Rublens or in English. Your open quests are ticked from TarkovTracker. The others are below, with what locks them: tick any of them to show it too. Click a name to see where to go; the others step back. A click on any marker keeps its card open. The card of a quest shows the trader, what to do, the items and the keys. Its buttons open the wiki and take the quest off the map; tick it again in the panel to bring it back.
-- The Items panel lists what to take in the raid for the ticked quests of this map: items to leave or to use, markers and keys, with how many are still needed. Click one to see where it is used.
+- Out of a raid, every map is shown above the map, with how many of your quests have something left there and how many items they need. Click one to open it. The name of the map, at the top left, shows or hides them, in a raid too.
+- The **Plan** panel prepares the raid. First what to take for the ticked quests of this map: items to leave or to use, markers and keys, with how many your stash holds if Rublens has seen it. Then your quests: click one to see its steps. Click an item or a step to see where it goes.
+- Tick an objective once it is done, or press **+** when it takes several, for one of three MS2000 markers. It is no longer asked for, and its marker leaves the map. The card of a quest has the same button. A mistake can be taken back in the panel.
+- What you tick is kept on your computer. It is also sent to TarkovTracker if your token has the right to write. This can be turned off in the Character tab.
 - The pin at the top keeps the map over the other windows, or not. The button next to it minimizes the map to the taskbar.
 - F8 hides and shows the map. The map opens on the one shown last. The game keeps the focus: the map only takes the keyboard while you type a name or a code.
 - A setting, off by default, makes Alt+Tab go from the game to the map once F8 has shown it. For this, the game loses the focus for an instant when F8 shows the map.
@@ -185,12 +188,12 @@ Every change applies at once, without a restart. The preview shows the card at i
 
 | Tab | Content |
 |---|---|
-| Character | what each mode has its own: TarkovTracker token, hideout, trader levels, quests that unlock rounds |
+| Character | what each mode has its own: TarkovTracker token, sending of the ticked objectives, hideout, trader levels, quests that unlock rounds |
 | Scan | automatic scan (delay, sources, inspect windows, loading bar), comparison of the icons |
 | Card | card or panel, position, when the card goes, size, opacity, font, messages, screenshots |
 | Content | rows of the card, flea or trader advice, items to keep, price labels |
 | Ammo | rounds to keep, texts of the bands, size of the chart |
-| Raid map | opening, place names, look and size of the markers, screenshots folder, relay of the squad |
+| Raid map | opening, overview of the maps, place names, look and size of the markers, screenshots folder, relay of the squad |
 | Shortcuts | every key and mouse shortcut, step of the copied price |
 | General | languages, price refresh, updates, folder of the game, files, reset |
 
@@ -254,7 +257,7 @@ To install updates only with a click, clear "Download, then install at the next 
 - The quests of the map and the conditions of the extracts come from [TarkovTracker.org](https://tarkovtracker.org), without an account and at most once a day. The token is not part of these requests.
 - No account is needed. No personal data is sent, unless you join a squad: your name and your positions then go to your mates, encrypted, through the relay.
 - A report (Shift+F7) is only sent when you click "Send", in a window that shows all of it: a picture around the cursor, what was read there, the sizes of the screen and of the game, the languages, the game mode, the version and your comment. The service that receives it does not keep your address. Its code is in `server/`.
-- If you enter a TarkovTracker token, it is sent to TarkovTracker, and nowhere else, to read your progress.
+- If you enter a TarkovTracker token, it is sent to TarkovTracker, and nowhere else, to read your progress. If it has the right to write, the objectives you tick on the map are sent there too.
 - The app only reads the image of the game window, at the time of a scan, the game's log files to know the mode and the raid, and the names of its screenshots to place you on the map. It does not read the game's memory, injects nothing and never simulates a key.
 - Screen captures are not saved. The card is left out of screen captures, so that a read never sees it over the game's text. Untick "Hide the card from captures" to see it in your screenshots and streams.
 

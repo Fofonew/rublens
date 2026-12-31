@@ -765,7 +765,7 @@ Season 2 (2026-12-26) limits other extracts. Without the rules of tarkovtracker.
 - Close markers of the same layer become a number; a click lists them. The groups depend on the zoom only, so that nothing changes while the map is dragged or a quest is pointed at. An objective with several possible places counts once.
 - The card of a quest, in both styles, shows the trader, what to do, the items and the keys. Its buttons open the wiki and take the quest off the map. It stays while the cursor is on it.
 - Portraits and items come from the site of the item icons, when a card first shows them, and are kept 30 days.
-- Marking an objective as done is left out: the application only reads the tracker.
+- Marking an objective as done was left out until 0.21.0.
 
 **The elements of TarkovTracker (0.19.0).** The icons drawn by hand in 0.18.0 were not good enough, and two cards could cover each other. The user has the agreement of TarkovTracker.org to take the elements and the data of its map.
 
@@ -807,6 +807,21 @@ It only takes the topics that start with `rublens-`. Configuration: `server/rela
 **Map shown last (0.20.3).** The window always asked for Customs when it opened, and saved it as the map shown last, which the keys of the stash use too. It now opens on the saved one.
 
 **Alt+Tab to the map (0.20.3).** Windows sorts Alt+Tab by last use. The map is shown without the focus, so it was never used and stayed far in the list. With a setting, off by default as it is the only thing that takes the focus from the game, the map takes it for about 30 ms when the shortcut shows it over the game, then gives it back. Not tried in the game yet. It is done only if the game is in front, and only for the shortcut, never when a raid opens the map. The main program does it: Windows allows it to the one that received the key. When the game does not take the focus back at once, it is asked again through the thread of the map, and the map is hidden as a last resort. Not handled: the first F8 that starts the map, since its window comes too late. An Alt+Tab of our own was refused: it would change the choice of the player.
+
+**Overview, plan and ticked objectives (0.21.0).** Asked by the user, from Stashlight: every map with its quests, what to bring, and ticking one step or one of three markers, sent to the tracker.
+
+- *Local first.* A tick is written on the PC and counts at once, without a network or a token too. Only the main program talks to the tracker. It sends 3 s after the last click, so that three clicks on the same objective are one write: a free account has 100 a day.
+- *Who writes what.* The map writes `steps_<mode>.json`, the main program writes `steps-sent_<mode>.json`. One writer per file: no lock. A tick counts over what the tracker says until it says the same, or for 10 min once accepted.
+- *The site wins.* A tick remembers what the tracker said at the time. The progress is read again just before each sending: if it says something else since, it was changed on the site, and the tick is dropped instead of being written over it. This matters for ticks that wait for weeks, without a token able to write. Limit: two accounts cannot be told apart from one account with a new token, so ticks not sent yet go to the token of the mode, under the same rule.
+- *Replaced files.* While one program replaces a file, Windows may tell the other that it does not exist (327 reads out of a tight loop during 20,000 replacements). The read is tried again, and a file that cannot be read is never taken for an empty one.
+- *List of the quests.* A first version showed every step at once, with the number before the text: refused by the user, hard to read. Each quest is now one row with its progress, and a click shows its steps. The text of a step has the whole width, its number is under it, and a target at the right shows where it is. Several quests can be open, and none is at first.
+- *Nothing moves under the cursor.* What is done leaves the list once the cursor leaves the panel.
+- *Rights.* Writing needs a token with this right. Without it, the ticks stay on the PC and the panel says so. `progress.send_objectives` turns the sending off.
+- *Objectives without a place.* Kills, extractions and some items to place have a map but no position (162 kills in the season data). They were not shown; they are in the panel now. Objectives valid on any map are not: they would be on every list.
+- *Overview.* It replaces the menu of the maps. The order, most quests first, is fixed when it opens. It closes when a raid starts, and `map.overview` keeps it closed out of a raid too.
+- *Small pictures.* Made here from the drawings already in the cache, or from the tiles at a low zoom, then kept as PNG. Measured in a debug build: 80 to 220 ms each, 800 ms for one whose tiles had to be downloaded, 3 ms once kept. Pictures from a site were not needed.
+- *Stash.* The number held comes from the stash as Rublens last saw it. The secure container and the key tool are not in it, so a missing item may be there.
+- Not tried: a write to a real account, and the panel during a raid.
 
 **Mouse over a panel (0.15.2).** The background of the panels let the mouse through: the wheel scrolled the list of quests and zoomed the map behind. The panels now take the mouse.
 

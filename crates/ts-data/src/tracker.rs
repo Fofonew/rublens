@@ -4,15 +4,19 @@
 //! and stores what is useful in the cache folder, without the name of the
 //! player: it stays available offline, and the settings window, which is
 //! another process, shows it.
+//!
+//! The same thread tells the tracker the objectives ticked on the map (see
+//! [`crate::steps`]).
 
 use crate::raw::hundredths;
 use crate::source::HttpSource;
+use crate::steps::{self, Fate, Receipts};
 use crossbeam_channel::{Receiver, RecvTimeoutError, Sender, unbounded};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
-use ts_core::progress::MAX_TRADER_LEVEL;
+use ts_core::progress::{MAX_TRADER_LEVEL, Step};
 use ts_core::{Counts, GameMode, Progress};
 
 /// Station of the Intelligence Center: its levels are the modules
@@ -21,6 +25,11 @@ const INTEL_CENTER: &str = "5d484fdf654e7600691aadf8";
 /// What is kept of an answer. Increment it when more is: an unchanged answer
 /// would otherwise never fill the new fields.
 const STATE_FORMAT: u32 = 4;
+/// Clicks that follow each other are sent at once: the tracker takes 100
+/// writes a day.
+const QUIET: Duration = Duration::from_secs(3);
+/// Objectives without an answer before the others are left for later.
+const MAX_ERRORS: u32 = 3;
 /// Longest wait after failures.
 const MAX_BACKOFF: Duration = Duration::from_secs(3600);
 
@@ -120,6 +129,8 @@ pub struct TrackerConfig {
     pub base_url: String,
     pub interval: Duration,
     pub timeout: Duration,
+    /// Tell the tracker what is ticked on the map.
+    pub send: bool,
 }
 
 /// Least time between two reads asked for by hand.
@@ -128,6 +139,7 @@ const MIN_GAP: Duration = Duration::from_secs(15);
 enum Order {
     Config(TrackerConfig),
     Refresh,
+    Steps,
 }
 
 /// Reads the progress in the background. The thread sleeps while the active mode
@@ -163,6 +175,11 @@ impl TrackerService {
         let _ = self.tx.send(Order::Refresh);
     }
 
+    /// Objectives were ticked on the map.
+    pub fn steps_changed(&self) {
+        let _ = self.tx.send(Order::Steps);
+    }
+
     /// State after each read.
     pub fn events(&self) -> &Receiver<(GameMode, TrackerState)> {
         &self.events
@@ -175,6 +192,9 @@ fn worker(mut config: TrackerConfig, cache_dir: &Path, rx: &Receiver<Order>, eve
     let mut last: Option<Instant> = None;
     // Read the other tokens that failed again.
     let mut retry = false;
+    // Next sending: those left from the last time first.
+    let mut sending = Some(Instant::now());
+    let mut refused = 0;
     loop {
         // The active mode goes first.
         if config.token.is_none() || next > Instant::now() {
@@ -189,24 +209,67 @@ fn worker(mut config: TrackerConfig, cache_dir: &Path, rx: &Receiver<Order>, eve
         }
         let received = match &config.token {
             None => rx.recv().map_err(|_| RecvTimeoutError::Disconnected),
-            Some(_) => rx.recv_timeout(next.saturating_duration_since(Instant::now())),
+            Some(_) => {
+                let until = sending.filter(|_| config.send).map_or(next, |s| s.min(next));
+                rx.recv_timeout(until.saturating_duration_since(Instant::now()))
+            }
         };
         match received {
             Ok(Order::Refresh) => {
                 next = asked(next, last, Instant::now());
                 retry = true;
+                try_refused(cache_dir, config.mode);
+                (sending, refused) = (Some(Instant::now()), 0);
+                continue;
+            }
+            Ok(Order::Steps) => {
+                // A tracker that does not answer is left alone.
+                if refused == 0 {
+                    sending = Some(Instant::now() + QUIET);
+                }
                 continue;
             }
             Ok(Order::Config(new)) => {
+                if new.base_url != config.base_url {
+                    try_refused(cache_dir, new.mode);
+                }
                 config = new;
                 failures = 0;
                 next = Instant::now();
+                (sending, refused) = (Some(Instant::now()), 0);
                 continue;
             }
             Err(RecvTimeoutError::Disconnected) => return,
             Err(RecvTimeoutError::Timeout) => {}
         }
         let Some(token) = &config.token else { continue };
+        if config.send && sending.is_some_and(|s| s <= Instant::now()) {
+            // What the site says now comes first: it may have been changed
+            // there, or the token may be another one.
+            if unsent(cache_dir, config.mode) {
+                let Some(good) = read(&config, config.mode, token, cache_dir, events) else { return };
+                failures = if good { 0 } else { failures + 1 };
+                last = Some(Instant::now());
+                next = Instant::now() + delay(config.interval, failures);
+                if !good {
+                    let mut receipts = Receipts::load(cache_dir, config.mode);
+                    receipts.error = TrackerState::load(cache_dir, config.mode, Some(token)).error;
+                    keep(&receipts, cache_dir, config.mode);
+                    refused += 1;
+                    sending = Some(Instant::now() + delay(config.interval, refused - 1));
+                    continue;
+                }
+            }
+            let (sent, good) = send(&config, token, cache_dir);
+            refused = if good { 0 } else { refused + 1 };
+            sending = (!good).then(|| Instant::now() + delay(config.interval, refused - 1));
+            if sent {
+                next = asked(next, last, Instant::now());
+            }
+            if next > Instant::now() {
+                continue;
+            }
+        }
         let Some(good) = read(&config, config.mode, token, cache_dir, events) else { return };
         failures = if good { 0 } else { failures + 1 };
         last = Some(Instant::now());
@@ -218,6 +281,7 @@ fn worker(mut config: TrackerConfig, cache_dir: &Path, rx: &Receiver<Order>, eve
 /// nobody listens any more.
 fn read(config: &TrackerConfig, mode: GameMode, token: &str, cache_dir: &Path, events: &Sender<(GameMode, TrackerState)>) -> Option<bool> {
     let mut state = TrackerState::load(cache_dir, mode, Some(token));
+    let asked_at = ts_core::time::now_unix_ms();
     state.update(fetch(config, token, state.etag.as_deref()), ts_core::time::now_unix());
     match state.error {
         None => tracing::info!("TarkovTracker: progress read ({mode})"),
@@ -227,7 +291,102 @@ fn read(config: &TrackerConfig, mode: GameMode, token: &str, cache_dir: &Path, e
         tracing::warn!("progress not stored: {e}");
     }
     let good = state.error.is_none();
+    if let Some(progress) = state.progress.as_ref().filter(|_| good)
+        && let Some(steps) = steps::read(cache_dir, mode)
+    {
+        let mut receipts = Receipts::load(cache_dir, mode);
+        if receipts.settle(&steps, &progress.objectives, asked_at) {
+            keep(&receipts, cache_dir, mode);
+        }
+    }
     events.send((mode, state)).ok().map(|()| good)
+}
+
+fn keep(receipts: &Receipts, cache_dir: &Path, mode: GameMode) {
+    if let Err(e) = receipts.save(cache_dir, mode) {
+        tracing::warn!("receipts of the tracker not stored: {e}");
+    }
+}
+
+fn unsent(cache_dir: &Path, mode: GameMode) -> bool {
+    steps::read(cache_dir, mode).is_some_and(|s| !Receipts::load(cache_dir, mode).unsent(&s).is_empty())
+}
+
+fn try_refused(cache_dir: &Path, mode: GameMode) {
+    let mut receipts = Receipts::load(cache_dir, mode);
+    if receipts.forget_refused() {
+        keep(&receipts, cache_dir, mode);
+    }
+}
+
+/// Tells the tracker what was ticked since the last time. Whether it took
+/// something, and whether nothing is left.
+fn send(config: &TrackerConfig, token: &str, cache_dir: &Path) -> (bool, bool) {
+    let mut receipts = Receipts::load(cache_dir, config.mode);
+    let (mut sent, mut error, mut errors) = (false, None, 0);
+    let unsent = receipts.unsent(&steps::read(cache_dir, config.mode).unwrap_or_default());
+    if unsent.is_empty() && receipts.error.is_none() {
+        return (false, true);
+    }
+    for (id, step) in unsent {
+        match post(config, token, &id, &step) {
+            Ok(fate) => {
+                sent |= matches!(fate, Fate::Sent(_));
+                receipts.set(&id, &step, fate);
+                keep(&receipts, cache_dir, config.mode);
+            }
+            Err(e) => {
+                tracing::warn!("TarkovTracker: objectives not sent: {e:?} ({})", config.mode);
+                error = Some(e);
+                errors += 1;
+                // One it cannot take must not hold the others back.
+                if e != TrackerError::Unavailable || errors == MAX_ERRORS {
+                    break;
+                }
+            }
+        }
+    }
+    if sent {
+        tracing::info!("TarkovTracker: objectives sent ({})", config.mode);
+    }
+    if receipts.error != error {
+        receipts.error = error;
+        keep(&receipts, cache_dir, config.mode);
+    }
+    (sent, error.is_none())
+}
+
+fn body(step: &Step) -> String {
+    let state = if step.done { "completed" } else { "uncompleted" };
+    format!(r#"{{"state":"{state}","count":{}}}"#, step.count)
+}
+
+/// What an answer to a step means. An error is worth another try later.
+fn fate(status: u16, now: i64) -> Result<Fate, TrackerError> {
+    match status {
+        200..=299 => Ok(Fate::Sent(now)),
+        // Objective it does not know, or a value it does not take.
+        400 | 404 | 422 => Ok(Fate::Refused),
+        401 | 403 => Err(TrackerError::Token),
+        429 => Err(TrackerError::Quota),
+        // 409: no writing between two seasons.
+        _ => Err(TrackerError::Unavailable),
+    }
+}
+
+fn post(config: &TrackerConfig, token: &str, id: &str, step: &Step) -> Result<Fate, TrackerError> {
+    // It goes in the address.
+    if id.is_empty() || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
+        return Ok(Fate::Refused);
+    }
+    let url = format!("{}/progress/task/objective/{id}", config.base_url);
+    let agent = HttpSource::agent(config.timeout, &crate::default_user_agent());
+    let request = agent.post(&url).header("Authorization", format!("Bearer {token}")).header("Content-Type", "application/json");
+    let answer = request.send(body(step)).map_err(|e| {
+        tracing::debug!("TarkovTracker: {e}");
+        TrackerError::Unavailable
+    })?;
+    fate(answer.status().as_u16(), ts_core::time::now_unix())
 }
 
 /// Time of the next read once one is asked for: now, but not in a burst.
@@ -438,8 +597,15 @@ mod tests {
     fn refused_token() {
         let secs = Duration::from_secs;
         let base_url = "https://api.tarkovtracker.org".to_owned();
-        let config =
-            TrackerConfig { mode: GameMode::Regular, token: None, others: vec![], base_url, interval: secs(300), timeout: secs(15) };
+        let config = TrackerConfig {
+            mode: GameMode::Regular,
+            token: None,
+            others: vec![],
+            base_url,
+            interval: secs(300),
+            timeout: secs(15),
+            send: false,
+        };
         assert_eq!(fetch(&config, "PVP_not_a_real_token", None), Answer::Failed(TrackerError::Token));
         let nowhere = TrackerConfig { base_url: "https://localhost:9".into(), ..config };
         assert_eq!(fetch(&nowhere, "PVP_x", None), Answer::Failed(TrackerError::Unavailable));
@@ -461,6 +627,7 @@ mod tests {
             base_url: "https://api.tarkovtracker.org".into(),
             interval: secs(300),
             timeout: secs(15),
+            send: false,
         };
         let Answer::Progress(progress, ..) = fetch(&config, &token, None) else { panic!("no progress") };
         println!(
@@ -503,6 +670,7 @@ mod tests {
             base_url: "https://127.0.0.1:9".into(),
             interval: secs(300),
             timeout: secs(5),
+            send: false,
         };
         let service = TrackerService::start(config, dir.clone());
         let next = |wait| service.events().recv_timeout(wait).ok().map(|(mode, state)| (mode, state.error));
@@ -512,6 +680,41 @@ mod tests {
         assert_eq!(next(Duration::from_millis(300)), None, "not in a loop");
         service.refresh_now();
         assert_eq!([next(secs(20)), next(secs(20))], both, "again when asked for");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn what_is_ticked_is_told_and_kept_when_nobody_answers() {
+        let step = |count, done| Step::new(count, done, 1, None, (0, false));
+        assert_eq!(body(&step(3, true)), r#"{"state":"completed","count":3}"#);
+        assert_eq!(body(&step(1, false)), r#"{"state":"uncompleted","count":1}"#);
+        assert_eq!([200, 400, 404].map(|s| fate(s, 5)), [Ok(Fate::Sent(5)), Ok(Fate::Refused), Ok(Fate::Refused)]);
+        let errors = [TrackerError::Token, TrackerError::Unavailable, TrackerError::Quota, TrackerError::Unavailable];
+        assert_eq!([403, 409, 429, 500].map(|s| fate(s, 5)), errors.map(Err), "tried again");
+
+        let dir = std::env::temp_dir().join(format!("ts-tracker-send-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mode = GameMode::Regular;
+        let config = TrackerConfig {
+            mode,
+            token: Some("PVP_a".into()),
+            others: vec![],
+            base_url: "https://127.0.0.1:9".into(),
+            interval: Duration::from_secs(300),
+            timeout: Duration::from_secs(5),
+            send: true,
+        };
+        assert_eq!(send(&config, "PVP_a", &dir), (false, true), "nothing to say");
+        let mut steps = ts_core::progress::Steps::from([("o1".into(), step(1, true)), ("../x".into(), Step { at: 0, ..step(1, true) })]);
+        steps::write(&dir, mode, &mut steps).unwrap();
+        assert_eq!(send(&config, "PVP_a", &dir), (false, false));
+        let receipts = Receipts::load(&dir, mode);
+        assert_eq!(receipts.error, Some(TrackerError::Unavailable));
+        assert_eq!(receipts.unsent(&steps).iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(), ["o1"], "the other is no identifier");
+        assert_eq!(steps::unsettled(&dir, mode).len(), 2, "both count for the player");
+        assert!(unsent(&dir, mode) && !unsent(&dir, GameMode::Pve));
+        try_refused(&dir, mode);
+        assert_eq!(Receipts::load(&dir, mode).unsent(&steps).len(), 2, "asked again by hand");
         let _ = std::fs::remove_dir_all(dir);
     }
 

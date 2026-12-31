@@ -874,6 +874,10 @@ impl App {
             OverlayEvent::External(external::PREVIEW) => self.show_preview(),
             OverlayEvent::External(external::CHECK_UPDATE) => self.check_update(true),
             OverlayEvent::External(external::REFRESH_PROGRESS) => self.tracker.refresh_now(),
+            OverlayEvent::External(external::STEPS_CHANGED) => {
+                self.follow_progress();
+                self.tracker.steps_changed();
+            }
             OverlayEvent::External(external::QUIT) => self.quit = true,
             OverlayEvent::External(_) => {}
         }
@@ -891,8 +895,16 @@ impl App {
     fn on_progress(&mut self, mode: GameMode, state: TrackerState) {
         // The mode or the token may have changed since the read.
         let config = tracker_config(&self.settings);
-        if mode == config.mode && state.is_from(config.token.as_deref()) && state.progress != self.progress {
-            self.use_progress(&self.store.get(), state.progress);
+        if mode == config.mode && state.is_from(config.token.as_deref()) {
+            self.follow_progress();
+        }
+    }
+
+    /// Takes what the tracker says and what was ticked on the map.
+    fn follow_progress(&mut self) {
+        let progress = tracked_progress(&self.settings, &self.paths);
+        if progress != self.progress {
+            self.use_progress(&self.store.get(), progress);
         }
     }
 
@@ -2656,13 +2668,30 @@ fn tracker_config(s: &Settings) -> TrackerConfig {
         base_url: s.progress.tracker_url.clone(),
         interval: Duration::from_secs(s.progress.refresh_interval_secs),
         timeout: Duration::from_secs(s.data.request_timeout_secs),
+        send: s.progress.send_objectives,
     }
 }
 
-/// Last progress read from the tracker in the current mode.
+/// Last progress read from the tracker in the current mode, with what was
+/// ticked on the map since.
 pub fn tracked_progress(s: &Settings, paths: &AppPaths) -> Option<Progress> {
     let mode = s.general.game_mode;
-    TrackerState::load(&paths.cache_dir, mode, s.progress.mode(mode).token.token_for(mode)).progress
+    let steps = ts_data::steps::unsettled(&paths.cache_dir, mode);
+    let mut progress = TrackerState::load(&paths.cache_dir, mode, s.progress.mode(mode).token.token_for(mode)).progress;
+    if let Some(p) = &mut progress {
+        p.objectives.correct(&steps);
+    }
+    progress
+}
+
+/// File of what the stash of a mode holds.
+pub fn stash_file(paths: &AppPaths, mode: GameMode) -> PathBuf {
+    Remembered::file(&paths.cache_dir, mode)
+}
+
+/// How many of each item the stash holds, as far as it was seen.
+pub fn stash_owned(paths: &AppPaths, mode: GameMode) -> HashMap<String, Owned> {
+    Remembered::load(&paths.cache_dir, mode).owned
 }
 
 /// What the player can buy, for the verdict on the rounds.

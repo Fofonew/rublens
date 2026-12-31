@@ -6,14 +6,15 @@
 //! a raid. The window never takes the focus from the game, except to type a
 //! name or a code.
 
-mod bring;
 mod cards;
 mod details;
 mod icons;
 mod load;
+mod overview;
 mod paint;
 mod panels;
 mod pins;
+mod plan;
 mod view;
 mod views;
 mod worker;
@@ -29,7 +30,7 @@ use load::{Loaded, Picture, Source, TileImage};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::time::{Duration, Instant, SystemTime};
 use ts_config::{AppPaths, ConfigStore, MapSettings, Settings, WindowPlace};
-use ts_core::Locale;
+use ts_core::{Counts, GameMode, Locale};
 use ts_group::{Event, InviteCode, Mark, Roster, Status};
 use ts_map::{Layer, Vec3, meta};
 use ts_platform::game_logs::Raid;
@@ -152,6 +153,7 @@ pub fn run(paths: AppPaths) -> Result<()> {
             app.views = Views::load(paths.cache_dir.join("map-views.json"));
             app.window = window;
             app.anchor = Some(Anchor::new(place));
+            app.follow_player();
             app.join_saved();
             app.show_map(first_map(&settings.map));
             Ok(Box::new(Window(app)))
@@ -199,7 +201,11 @@ fn first_map(settings: &MapSettings) -> &str {
 }
 
 fn mtime(paths: &AppPaths) -> Option<SystemTime> {
-    std::fs::metadata(&paths.config_file).and_then(|m| m.modified()).ok()
+    mtime_of(&paths.config_file)
+}
+
+fn mtime_of(file: &std::path::Path) -> Option<SystemTime> {
+    std::fs::metadata(file).and_then(|m| m.modified()).ok()
 }
 
 /// The window: draws the map, and stops the worker when it closes.
@@ -225,8 +231,8 @@ impl eframe::App for Window {
 enum Panel {
     Layers,
     Quests,
-    /// What to bring for the quests.
-    Bring,
+    /// What to bring for the quests, and what is left to do.
+    Plan,
     Squad,
 }
 
@@ -250,6 +256,8 @@ enum Ready {
     Map(Box<Result<Loaded>>, u32),
     Floor(String, usize, Result<TileImage>),
     Picture(String, Result<egui::ColorImage>),
+    /// Small picture of a map.
+    Small(String, Result<egui::ColorImage>),
 }
 
 struct MapApp {
@@ -329,6 +337,34 @@ struct MapApp {
     /// Quests that are over, shown again until the window closes.
     quests_again: BTreeSet<String>,
     quest_search: String,
+    /// How far the player is in the objectives.
+    counts: Counts,
+    /// The same, as the tracker says.
+    told: Counts,
+    /// What was ticked last could not be written.
+    not_saved: bool,
+    /// What the Plan panel showed last.
+    plan_kept: Option<plan::Layout>,
+    /// Quests whose steps it shows.
+    plan_open: HashSet<String>,
+    /// Markers of what is done: they are not drawn.
+    finished: HashSet<usize>,
+    /// What the stash holds, as far as it was seen.
+    stash: HashMap<String, ts_scan::Owned>,
+    /// Why the tracker was not told of what is done.
+    send_error: Option<ts_data::TrackerError>,
+    /// Dates of the files all this comes from.
+    player_files: Option<(GameMode, Vec<Option<SystemTime>>)>,
+    /// Every map is shown above the map.
+    overview: bool,
+    /// Maps in the order of the overview.
+    order: Vec<String>,
+    small: HashMap<String, egui::TextureHandle>,
+    small_asked: bool,
+    /// The overview just opened by itself: its panel comes with it, and goes
+    /// with it unless the player chose one.
+    greet: bool,
+    greeted: bool,
     /// A text field is in use: the window needs the keyboard.
     typing: bool,
     /// The window had the keyboard at the last image.
@@ -392,6 +428,21 @@ impl MapApp {
             quests_on: HashSet::new(),
             quests_again: BTreeSet::new(),
             quest_search: String::new(),
+            counts: Counts::default(),
+            told: Counts::default(),
+            not_saved: false,
+            plan_kept: None,
+            plan_open: HashSet::new(),
+            finished: HashSet::new(),
+            stash: HashMap::new(),
+            send_error: None,
+            player_files: None,
+            overview: false,
+            order: Vec::new(),
+            small: HashMap::new(),
+            small_asked: false,
+            greet: false,
+            greeted: false,
             had_keyboard: false,
             typing: false,
             keyboard_of: None,
@@ -423,6 +474,10 @@ impl MapApp {
             return;
         }
         self.config_checked = Instant::now();
+        // The tracker answered, or the stash was seen.
+        if self.store.is_some() && self.follow_player() {
+            self.refresh_source();
+        }
         let now = mtime(&self.paths);
         let Some(store) = self.store.as_ref().filter(|_| now != self.config_mtime) else { return };
         self.config_mtime = now;
@@ -432,7 +487,13 @@ impl MapApp {
         }
         let relay = self.settings.squad.relay_url.clone();
         let saved = store.get();
+        let overview = saved.map.overview != self.settings.overview;
         self.settings = saved.map.clone();
+        // Another token may have been read already.
+        self.read_player();
+        if overview && self.raid.is_none() {
+            self.set_overview(self.settings.overview);
+        }
         if saved.general.game_dir != self.game_dir {
             self.game_dir.clone_from(&saved.general.game_dir);
             if let Some(w) = &self.worker {
@@ -455,7 +516,13 @@ impl MapApp {
         let now = source(&settings, &self.paths, locale);
         if now != self.source {
             self.texts = crate::i18n::texts(locale);
+            // Another character.
+            let other = now.mode != self.source.mode;
             self.source = now;
+            if other {
+                self.order.clear();
+                self.follow_player();
+            }
             self.load_wanted();
         }
     }
@@ -533,6 +600,15 @@ impl MapApp {
                 let texture = self.ctx.load_texture(&name, image, egui::TextureOptions::LINEAR);
                 self.pictures.insert(name, Some(texture));
             }
+            Ready::Small(key, Ok(image)) => {
+                let texture = self.ctx.load_texture(format!("small {key}"), image, egui::TextureOptions::LINEAR);
+                self.small.insert(key, texture);
+            }
+            Ready::Small(key, Err(e)) => {
+                tracing::info!("small picture of {key}: {e:#}");
+                // At the next opening.
+                self.small_asked = false;
+            }
             Ready::Picture(name, Err(e)) => tracing::info!("picture {name}: {e:#}"),
         }
     }
@@ -559,6 +635,8 @@ impl MapApp {
         }
         self.map = Some(loaded);
         self.choose_quests();
+        self.hide_finished();
+        self.sort_maps();
         if let Some((view, floor, quest)) = kept {
             (self.view, self.quest_chosen) = (view, quest);
             self.show_floor(floor);
@@ -622,6 +700,7 @@ impl MapApp {
                     self.me = None;
                     self.path.clear();
                     self.refresh_source();
+                    self.follow_overview();
                 }
                 if let Some(raid) = &self.raid {
                     match meta::key_of_game_name(&raid.map) {
@@ -788,7 +867,17 @@ impl MapApp {
             w.raise();
         }
         let header = Rect::from_min_size(full.min, Vec2::new(full.width(), panels::HEADER));
-        let body = Rect::from_min_max(header.left_bottom(), full.max);
+        let mut body = Rect::from_min_max(header.left_bottom(), full.max);
+        if self.overview {
+            let strip = Rect::from_min_size(body.min, Vec2::new(body.width(), overview::HEIGHT.min(body.height() / 2.0)));
+            self.overview_strip(ui, strip);
+            body.min.y = strip.bottom();
+        }
+        self.open_plan(full.width());
+        if self.panel != Some(Panel::Plan) {
+            self.plan_kept = None;
+        }
+        self.keep_whole(body.size());
         self.canvas(ui, body);
         if let Some((map, view)) = self.map.as_ref().zip(self.view) {
             let whole = self.canvas.screen.map(|s| View::fit(map_area(map), s.size()));
@@ -799,7 +888,7 @@ impl MapApp {
         match self.panel {
             Some(Panel::Layers) => self.layers_panel(ui, body),
             Some(Panel::Quests) => self.quests_panel(ui, body),
-            Some(Panel::Bring) => self.bring_panel(ui, body),
+            Some(Panel::Plan) => self.plan_panel(ui, body),
             Some(Panel::Squad) => self.squad_panel(ui, body),
             None => {}
         }
@@ -925,7 +1014,7 @@ fn source(settings: &Settings, paths: &AppPaths, locale: Locale) -> Source {
         timeout: Duration::from_secs(settings.data.request_timeout_secs),
         mode: general.game_mode,
         locale,
-        progress: crate::app::tracked_progress(settings, paths),
+        progress: crate::app::tracked_progress(settings, paths).map(|p| ts_core::Progress { objectives: Counts::default(), ..p }),
     }
 }
 
@@ -1088,7 +1177,7 @@ fn icons(paths: &AppPaths, locale: Locale, key: &str, open: &str, file: &std::pa
     let area = map_area(map);
     app.view = Some(View::at([(x + area.center().x) / 2.0, (y + area.center().y) / 2.0], 1.6 * 768.0 / area.height()));
     app.panel = match (open, key) {
-        ("bring" | "small", _) => Some(Panel::Bring),
+        ("bring" | "small", _) => Some(Panel::Plan),
         (_, "customs") => Some(Panel::Layers),
         _ => None,
     };
@@ -1160,6 +1249,79 @@ mod tests {
         }
     }
 
+    /// The overview and its panel with a real progress. `RUBLENS_CACHE`: copy
+    /// of a cache folder; `RUBLENS_DRAW`: maps to draw.
+    #[test]
+    #[ignore = "needs a cache folder, and images to look at"]
+    fn draw_the_overview() {
+        let cache = std::path::PathBuf::from(std::env::var("RUBLENS_CACHE").expect("RUBLENS_CACHE"));
+        let mode = GameMode::Season;
+        let progress = std::fs::read(ts_data::TrackerState::path(&cache, mode)).unwrap();
+        let progress = serde_json::from_slice::<ts_data::TrackerState>(&progress).unwrap().progress.unwrap();
+        let mut paths = AppPaths::under(&cache, true);
+        paths.cache_dir.clone_from(&cache);
+        let mut settings = Settings::default();
+        settings.general.game_mode = mode;
+        settings.map.marker_style = ts_config::MarkerStyle::Icons;
+        let keys = std::env::var("RUBLENS_DRAW").unwrap_or("customs".into());
+        // Closed, open with some steps done, and in a small window.
+        let looks = [("closed", 0, (3000, 1800)), ("open", 5, (3000, 1800)), ("small", 2, (1000, 1200))];
+        for (key, (look, open, size)) in keys.split(',').flat_map(|k| looks.map(|l| (k, l))) {
+            let ctx = egui::Context::default();
+            ui_kit::apply(&ctx);
+            let mut app = MapApp::new(&settings, &paths, Locale::Fr, ctx);
+            app.counts = progress.objectives.clone();
+            app.source.progress = Some(ts_core::Progress { objectives: Counts::default(), ..progress.clone() });
+            app.stash = crate::app::stash_owned(&paths, mode);
+            app.wanted = key.to_owned();
+            let loaded = app.source.load(key).unwrap();
+            app.take_map(loaded);
+            app.on_update(Update::Raid(None));
+            let mut smalls = Vec::new();
+            for m in meta::all() {
+                let started = Instant::now();
+                let small = app.source.small(m);
+                println!("{}: {:?}, small picture {} in {:?}", m.key, app.waiting(&m.key), small.is_ok(), started.elapsed());
+                smalls.push(Ready::Small(m.key.clone(), small));
+            }
+            let input = || egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(1500.0, 900.0))),
+                ..Default::default()
+            };
+            let ctx = app.ctx.clone();
+            let started = Instant::now();
+            for _ in 0..20 {
+                let mut output = ctx.run_ui(input(), |ui| {
+                    app.draw(ui);
+                });
+                output.textures_delta.clear();
+            }
+            println!("{key}: an image in {:?}", started.elapsed() / 20);
+            // The images above dropped their textures.
+            app.map = None;
+            let loaded = app.source.load(key).unwrap();
+            app.take_map(loaded);
+            for small in smalls {
+                app.on_ready(small);
+            }
+            let until = Instant::now() + Duration::from_secs(20);
+            while app.pictures.values().any(Option::is_none) && Instant::now() < until {
+                if let Ok(ready) = app.ready.1.recv_timeout(Duration::from_secs(5)) {
+                    app.on_ready(ready);
+                }
+            }
+            app.panel = Some(Panel::Plan);
+            let first: Vec<_> = app.to_do().take(open).cloned().collect();
+            for goal in first.iter().flat_map(|q| q.goals.iter().step_by(2)) {
+                let Some(step) = goal.steps.first() else { continue };
+                let count = step.count.div_ceil(3);
+                app.say_done(&[(step.id.clone(), count, count == step.count)]);
+            }
+            app.plan_open = first.into_iter().map(|q| q.id).collect();
+            shoot(app, size, &cache.join(format!("overview-{key}-{look}.png"))).unwrap();
+        }
+    }
+
     #[test]
     fn the_window_opens_beside_the_game() {
         let game = Some(MAIN.0);
@@ -1200,6 +1362,7 @@ mod tests {
             markers: Vec::new(),
             all_names: Default::default(),
             quests: Vec::new(),
+            by_map: Default::default(),
             no_data: false,
             season_complete: false,
         }
@@ -1314,8 +1477,14 @@ mod tests {
             trader: String::new(),
             trader_name: String::new(),
             wiki_page: None,
-            goals: vec![ts_map::markers::Goal { text: id.into(), optional: false, places, items: Vec::new(), keys: Vec::new() }],
-            bring: Vec::new(),
+            goals: vec![ts_map::markers::Goal {
+                text: id.into(),
+                optional: false,
+                places,
+                items: Vec::new(),
+                keys: Vec::new(),
+                steps: vec![ts_map::markers::Objective { id: format!("{id}-1"), count: 1, needs: Vec::new() }],
+            }],
         }
     }
 
@@ -1333,6 +1502,7 @@ mod tests {
             rules: Vec::new(),
             quest: Some(q.into()),
             task: None,
+            objective: None,
             shared: false,
             defined: false,
             optional: false,
@@ -1382,6 +1552,7 @@ mod tests {
             rules: Vec::new(),
             quest: q.map(str::to_owned),
             task: None,
+            objective: None,
             shared: false,
             defined: false,
             optional: false,
@@ -1437,28 +1608,112 @@ mod tests {
     #[test]
     fn the_items_to_bring_are_those_of_the_ticked_quests() {
         let mut app = with_icons(&[(Layer::Quest, Some("a"), 0.0), (Layer::Quest, Some("b"), 3.0)]);
-        let need = |name: &str, count, places| ts_map::markers::Need {
-            item: name.into(),
+        let need = |name: &str, places: &[usize]| ts_map::markers::Need {
+            items: vec![name.into()],
             name: name.into(),
             others: 0,
-            count,
+            count: 0,
             key: false,
-            places,
+            places: places.to_vec(),
+            picked_up: Vec::new(),
         };
+        let step = |id: &str, count, need| ts_map::markers::Objective { id: id.into(), count, needs: vec![need] };
         let map = app.map.as_mut().unwrap();
         map.quests = vec![quest("a", vec![0]), quest("b", vec![1]), quest("c", Vec::new())];
-        map.quests[0].bring = vec![need("chain", 3, vec![0]), need("beacon", 1, Vec::new())];
-        map.quests[1].bring = vec![need("water", 2, vec![1])];
-        let of = |app: &MapApp| app.to_bring().map(|q| q.id.clone()).collect::<Vec<_>>();
+        map.quests[0].goals[0].steps = vec![step("a-1", 3, need("beacon", &[0]))];
+        map.quests[1].goals[0].steps = vec![step("b-1", 1, need("beacon", &[1])), step("b-2", 2, need("water", &[1]))];
+        for (i, id) in ["a-1", "b-1"].into_iter().enumerate() {
+            map.markers[i].objective = Some(id.into());
+        }
+        let of = |app: &MapApp| {
+            plan::pack(app.to_do(), &app.counts).into_iter().map(|p| (p.need.name, p.need.count, p.quests.len())).collect::<Vec<_>>()
+        };
         app.quests_on = ["a", "b", "c"].map(str::to_owned).into();
-        assert_eq!((of(&app), app.bring_count()), (vec!["a".to_owned(), "b".into()], 3), "nothing for the last one");
+        assert_eq!(of(&app), [("beacon".to_owned(), 4, 2), ("water".into(), 2, 1)], "one entry for both quests");
+        // One of the three beacons is placed.
+        app.say_one("a-1");
+        assert_eq!((of(&app)[0].1, app.finished.len()), (3, 0));
+        app.pinned = Some(0);
+        app.say_one("a-1");
+        app.say_one("a-1");
+        assert_eq!((of(&app)[0].clone(), app.pinned), (("beacon".to_owned(), 1, 1), None), "done: it leaves the map with its card");
+        assert!(app.finished.contains(&0) && app.to_do().all(|q| q.id != "a"));
+        app.say_done(&[("a-1".into(), 2, false)]);
+        assert_eq!((of(&app)[0].1, app.finished.len()), (2, 0), "taken back");
+        // Under the cursor, what is done stays where it is.
+        let ids = |l: &plan::Layout| (l.to_do.join(" "), l.done.join(" "), l.pack.iter().map(|p| p.need.count).collect::<Vec<_>>());
+        app.plan_layout(false);
+        app.say_done(&[("a-1".into(), 3, true), ("b-2".into(), 2, true)]);
+        assert_eq!(ids(&app.plan_layout(true)), ("a b c".into(), "".into(), vec![1, 0]));
+        assert_eq!(ids(&app.plan_layout(false)), ("b c".into(), "a".into(), vec![1]));
+        app.say_done(&[("a-1".into(), 2, false), ("b-2".into(), 0, false)]);
         app.quests_on.remove("a");
-        assert_eq!((of(&app), app.bring_count()), (vec!["b".to_owned()], 1));
-        app.show_places("b", &[1]);
+        assert_eq!(of(&app)[0].1, 1);
+        app.show_places(Some("b".into()), &[1]);
         assert_eq!((app.quest_chosen.as_deref(), app.pinned), (Some("b"), None), "its places are framed, no card opens");
         assert_eq!(app.quest_shown(), Some("b"));
-        app.show_places("c", &[]);
+        app.show_places(Some("c".into()), &[]);
         assert_eq!(app.quest_shown(), None, "without a place, the others are not faded");
+    }
+
+    #[test]
+    fn a_quest_of_the_plan_opens_on_its_steps() {
+        let mut app = app();
+        let mut map = loaded("customs");
+        map.quests = vec![quest("a", vec![]), quest("b", vec![])];
+        app.take_map(map);
+        app.quests_on = ["a", "b"].map(str::to_owned).into();
+        app.panel = Some(Panel::Plan);
+        frames(&mut app, [vec![], vec![]]);
+        let row = |app: &mut MapApp, id: &str| {
+            // The place read is the one of the image before the last.
+            frames(app, [vec![]]);
+            app.ctx.read_response(plan::quest_id(id)).unwrap().rect
+        };
+        let (a, b) = (row(&mut app, "a"), row(&mut app, "b"));
+        click(&mut app, a.center());
+        assert!(app.plan_open.contains("a") && !app.plan_open.contains("b"));
+        assert_eq!(row(&mut app, "a"), a);
+        assert!(row(&mut app, "b").top() > b.top() + 15.0, "its steps are under it");
+        // Its box, on the first line under the name.
+        click(&mut app, a.left_bottom() + Vec2::new(19.0, 13.0));
+        assert!(app.counts.done.contains("a-1"));
+        click(&mut app, a.center());
+        assert!(app.plan_open.is_empty() && row(&mut app, "b") == b);
+    }
+
+    #[test]
+    fn the_overview_counts_what_is_left_on_each_map() {
+        let mut app = app();
+        let mut map = loaded("customs");
+        map.by_map = [("customs", vec![]), ("woods", vec![quest("a", vec![]), quest("b", vec![])]), ("reserve", vec![quest("b", vec![])])]
+            .map(|(k, q)| (k.to_owned(), q))
+            .into();
+        app.take_map(map);
+        app.on_update(Update::Raid(None));
+        frames(&mut app, [vec![]]);
+        assert!(app.overview && app.panel.is_none(), "too narrow for the panel");
+        let whole = |app: &MapApp| View::fit(map_area(app.map.as_ref().unwrap()), app.canvas.screen.unwrap().size());
+        assert_eq!(app.view, Some(whole(&app)), "whole in the room left by the overview");
+        assert_eq!(app.order[..2], ["woods", "reserve"], "the most to do first");
+        assert_eq!((app.waiting("woods").0, app.waiting("customs").0), (2, 0));
+        app.say_done(&[("b-1".into(), 1, true)]);
+        assert_eq!((app.waiting("woods").0, app.waiting("reserve").0), (1, 0), "done on every map");
+        // Second entry; the first one starts at 8.
+        click(&mut app, egui::pos2(8.0 + 116.0 + 50.0, panels::HEADER + 40.0));
+        assert_eq!(app.wanted, "reserve");
+        app.on_update(Update::Raid(Some(Raid { map: "Woods".into(), since: "10:00".into(), ..Raid::default() })));
+        assert!(!app.overview && app.wanted == "woods", "all the room for the map");
+        app.toggle_overview();
+        assert!(app.overview && app.settings.overview);
+        app.on_update(Update::Raid(None));
+        app.toggle_overview();
+        assert!(!app.settings.overview, "the choice is kept");
+        frames(&mut app, [vec![]]);
+        assert_eq!(app.view, Some(whole(&app)), "still whole once it is closed");
+        app.on_update(Update::Raid(Some(Raid { since: "11:00".into(), ..Raid::default() })));
+        app.on_update(Update::Raid(None));
+        assert!(!app.overview);
     }
 
     #[test]
@@ -1822,6 +2077,7 @@ mod tests {
             rules: vec![ts_map::Rule::Key("K".into()), ts_map::Rule::Coop],
             quest: quest.map(str::to_owned),
             task: None,
+            objective: None,
             shared: false,
             defined: false,
             optional: false,

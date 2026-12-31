@@ -509,7 +509,7 @@ impl MapApp {
                 let here = map.meta.floor_at(m.position) == self.floor;
                 // One quest brought out: the others step back.
                 let chosen = quest.is_some() && m.quest.as_deref() == quest;
-                if !chosen && !self.is_drawn(i, m) {
+                if self.finished.contains(&i) || !chosen && !self.is_drawn(i, m) {
                     continue;
                 }
                 let opacity = match quest {

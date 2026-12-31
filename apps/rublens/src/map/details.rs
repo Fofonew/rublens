@@ -135,14 +135,16 @@ impl MapApp {
     /// without a place would only fade the others.
     pub(super) fn quest_shown(&self) -> Option<&str> {
         let quest = self.quest_hovered.as_deref().or(self.quest_chosen.as_deref())?;
-        let placed = self.map.as_ref()?.markers.iter().any(|m| m.quest.as_deref() == Some(quest));
+        let mut markers = self.map.as_ref()?.markers.iter().enumerate();
+        let placed = markers.any(|(i, m)| m.quest.as_deref() == Some(quest) && !self.finished.contains(&i));
         placed.then_some(quest)
     }
 
     /// Brings the markers `places` in sight, on their floor if it is the same.
     pub(super) fn go_to_markers(&mut self, places: &[usize]) {
         let Some(map) = &self.map else { return };
-        let found: Vec<_> = places.iter().filter_map(|i| map.markers.get(*i)).map(|m| m.position).collect();
+        let found: Vec<_> =
+            places.iter().filter(|i| !self.finished.contains(i)).filter_map(|i| map.markers.get(*i)).map(|m| m.position).collect();
         let Some(first) = found.first() else { return };
         let floor = map.meta.floor_at(*first);
         let same = found.iter().all(|p| map.meta.floor_at(*p) == floor);
@@ -155,7 +157,8 @@ impl MapApp {
     pub(super) fn choose_quests(&mut self) {
         let chosen = self.settings.quests.get(self.source.mode.api_path());
         let on = |q: &&Quest| shown(q, chosen.and_then(|c| c.get(&q.id)).copied(), self.quests_again.contains(&q.id));
-        self.quests_on = self.map.iter().flat_map(|m| &m.quests).filter(on).map(|q| q.id.clone()).collect();
+        self.quests_on =
+            self.map.iter().flat_map(|m| m.quests.iter().chain(m.by_map.values().flatten())).filter(on).map(|q| q.id.clone()).collect();
     }
 
     /// A box ticked or not.
@@ -194,7 +197,8 @@ impl MapApp {
     /// Why a quest is not among those of the player.
     fn quest_note(&self, quest: &Quest) -> Option<String> {
         Some(match &quest.state {
-            QuestState::Unknown | QuestState::Open => return None,
+            QuestState::Unknown | QuestState::Open if quest.is_left(&self.counts) => return None,
+            QuestState::Unknown | QuestState::Open => self.t("quest_done_here").to_owned(),
             QuestState::Done => self.t("quest_done").to_owned(),
             QuestState::Closed => self.t("quest_closed").to_owned(),
             QuestState::Blocked { after, level, more } => {
@@ -224,7 +228,7 @@ impl MapApp {
             let hint = if self.source.progress.is_none() { "quests_need_token" } else { "quests_hint" };
             ui.label(RichText::new(self.t(hint)).color(MUTED).size(11.5));
             let (mine, others): (Vec<&Quest>, Vec<&Quest>) =
-                list.iter().filter(|q| matches(q, &words)).partition(|q| q.state == QuestState::Open);
+                list.iter().filter(|q| matches(q, &words)).partition(|q| q.state == QuestState::Open && q.is_left(&self.counts));
             if mine.is_empty() && others.is_empty() {
                 ui.add_space(6.0);
                 ui.label(RichText::new(self.t(if words.is_empty() { "no_quest" } else { "quest_not_found" })).color(MUTED).size(12.0));
@@ -263,9 +267,9 @@ impl MapApp {
                     }
                     for g in &q.goals {
                         let text = if g.text.is_empty() { self.layer_name(Layer::Quest) } else { &g.text };
-                        let row = ui.add(
-                            egui::Button::new(RichText::new(self.goal_text(text, g.optional)).color(MUTED).size(11.5)).frame(false).wrap(),
-                        );
+                        let text = RichText::new(self.goal_text(text, g.optional)).color(MUTED).size(11.5);
+                        let text = if !q.is_over() && g.is_done(&self.counts) { text.strikethrough() } else { text };
+                        let row = ui.add(egui::Button::new(text).frame(false).wrap());
                         if row.hovered() {
                             hovered = Some(q.id.clone());
                         }
@@ -323,7 +327,7 @@ impl MapApp {
 
 /// Panels of the bar, in order, with the key of their name.
 pub(super) const PANELS: [(Panel, &str); 4] =
-    [(Panel::Layers, "layers"), (Panel::Quests, "quests"), (Panel::Bring, "bring"), (Panel::Squad, "squad")];
+    [(Panel::Layers, "layers"), (Panel::Quests, "quests"), (Panel::Plan, "plan"), (Panel::Squad, "squad")];
 
 /// Room of a card beside `at`, on the side where there is some.
 pub(super) fn card_rect(at: egui::Pos2, size: Vec2, screen: Rect) -> Rect {
@@ -346,7 +350,6 @@ mod tests {
             trader_name: String::new(),
             wiki_page: None,
             goals: Vec::new(),
-            bring: Vec::new(),
         }
     }
 

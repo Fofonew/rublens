@@ -7,7 +7,7 @@ use crate::extracts::{self, Exit, Reader, Rule};
 use crate::{MapError, Vec3};
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use ts_core::Progress;
+use ts_core::{Counts, Progress};
 
 /// A layer the player can turn on and off.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -91,6 +91,8 @@ pub struct Marker {
     /// Quest of an objective, and what is to be done there.
     pub quest: Option<String>,
     pub task: Option<Task>,
+    /// Identifier of the objective; `None` when it cannot be done any more.
+    pub objective: Option<String>,
     /// Extract of both sides: it has a marker in each layer.
     pub shared: bool,
     /// Extract whose conditions are the ones the game defines.
@@ -139,6 +141,7 @@ impl Marker {
             rules: Vec::new(),
             quest: None,
             task: None,
+            objective: None,
             shared: false,
             defined: false,
             optional: false,
@@ -168,6 +171,8 @@ pub struct MapData {
     pub markers: Vec<Marker>,
     /// Name of every map, by key.
     pub all_names: HashMap<String, String>,
+    /// Identifier of every map, by key.
+    pub all_ids: HashMap<String, String>,
     pub quests: Vec<Quest>,
 }
 
@@ -284,6 +289,7 @@ pub fn read_map(
 ) -> Result<Option<MapData>, MapError> {
     let data = serde_json::from_slice::<MapsFile>(json)?.data;
     let text = |k: &str| names.get(k).cloned().unwrap_or_else(|| k.to_owned());
+    let all_ids = data.maps.values().map(|m| (m.normalized_name.clone(), m.id.clone())).collect();
     let all_names = data.maps.values().map(|m| (m.normalized_name.clone(), text(&m.name))).collect();
     // Some variants do not say whose their extracts are; the map they come from does.
     let base = data.maps.values().find(|m| m.normalized_name == extracts::base_map(key));
@@ -365,7 +371,7 @@ pub fn read_map(
     }
     markers.extend(bosses(map.bosses, |mob| named(&data.mobs, Some(mob))));
     let name = names.get(&map.name).cloned().unwrap_or_else(|| map.normalized_name.replace('-', " "));
-    Ok(Some(MapData { id: map.id, name, markers, all_names, quests: Vec::new() }))
+    Ok(Some(MapData { id: map.id, name, markers, all_names, all_ids, quests: Vec::new() }))
 }
 
 /// One marker per place and boss, at the middle of the points where it can
@@ -699,16 +705,53 @@ pub struct Quest {
     /// Name of the trader, empty if unknown.
     pub trader_name: String,
     pub wiki_page: Option<String>,
+    /// What there is to do on this map, done or not.
     pub goals: Vec<Goal>,
-    /// What to take in the raid for it.
-    pub bring: Vec<Need>,
+}
+
+impl Quest {
+    /// Done, failed or closed: nothing is left to do.
+    pub fn is_over(&self) -> bool {
+        matches!(self.state, QuestState::Done | QuestState::Closed)
+    }
+
+    /// Is something left to do on this map? What is optional only counts when
+    /// there is nothing else here.
+    pub fn is_left(&self, counts: &Counts) -> bool {
+        let optional = self.goals.iter().all(|g| g.optional);
+        !self.is_over() && self.goals.iter().any(|g| g.optional == optional && !g.is_done(counts))
+    }
+
+    /// What to take in the raid: what the objectives left need.
+    pub fn bring(&self, counts: &Counts) -> Vec<Need> {
+        let mut bring: Vec<Need> = Vec::new();
+        if !self.is_left(counts) {
+            return bring;
+        }
+        for step in self.goals.iter().flat_map(|g| &g.steps) {
+            let left = counts.left(&step.id, step.count);
+            // A quest item still to be picked up on this map is not brought.
+            let there = |n: &&Need| n.picked_up.iter().all(|id| counts.done.contains(id));
+            for need in step.needs.iter().filter(there).filter(|_| left > 0) {
+                let count = if need.key { 1 } else { left };
+                match bring.iter_mut().find(|n| n.is_same(need)) {
+                    Some(known) => {
+                        known.count = if known.key { 1 } else { known.count + count };
+                        known.places.extend(&need.places);
+                    }
+                    None => bring.push(Need { count, ..need.clone() }),
+                }
+            }
+        }
+        bring
+    }
 }
 
 /// Something a quest needs in the raid.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Need {
-    /// The first of the items that do.
-    pub item: String,
+    /// Items that do, one or the other.
+    pub items: Vec<String>,
     /// "A / B" when either does.
     pub name: String,
     /// How many others do too, when there are too many to name.
@@ -717,9 +760,18 @@ pub struct Need {
     pub key: bool,
     /// Markers where it is used.
     pub places: Vec<usize>,
+    /// Objectives that give it on this map: it is only brought once they are
+    /// done.
+    pub picked_up: Vec<String>,
 }
 
-/// An objective, with its markers.
+impl Need {
+    pub fn is_same(&self, other: &Need) -> bool {
+        (self.key, &self.items) == (other.key, &other.items)
+    }
+}
+
+/// Something to do, in the words of the game.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Goal {
     pub text: String,
@@ -730,6 +782,40 @@ pub struct Goal {
     pub items: Vec<(String, String)>,
     /// Keys to have, "A / B" when either opens.
     pub keys: Vec<String>,
+    /// Objectives with these words, usually one.
+    pub steps: Vec<Objective>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Objective {
+    pub id: String,
+    /// How many times: items to leave, targets to eliminate.
+    pub count: u32,
+    pub needs: Vec<Need>,
+}
+
+impl Goal {
+    pub fn needed(&self) -> u32 {
+        self.steps.iter().map(|s| s.count).sum()
+    }
+
+    pub fn so_far(&self, counts: &Counts) -> u32 {
+        self.steps.iter().map(|s| s.count - counts.left(&s.id, s.count)).sum()
+    }
+
+    pub fn is_done(&self, counts: &Counts) -> bool {
+        self.steps.iter().all(|s| counts.left(&s.id, s.count) == 0)
+    }
+
+    /// The objective one more or one less changes, and its new number.
+    pub fn one(&self, counts: &Counts, more: bool) -> Option<(&Objective, u32)> {
+        let so_far = |s: &Objective| s.count - counts.left(&s.id, s.count);
+        if more {
+            self.steps.iter().find(|s| so_far(s) < s.count).map(|s| (s, so_far(s) + 1))
+        } else {
+            self.steps.iter().rev().find(|s| so_far(s) > 0).map(|s| (s, so_far(s) - 1))
+        }
+    }
 }
 
 /// An objective that accepts more items than this names none of them.
@@ -746,9 +832,8 @@ pub struct QuestNames<'a> {
 }
 
 /// Quests of the map `map_id` with their markers: those that can be done now
-/// first, then by name. The quests of the other side are left out, and the
-/// objectives already done too. The markers in `goals` are counted from
-/// `first`.
+/// first, then by name. The quests of the other side are left out. The markers
+/// in `goals` are counted from `first`.
 pub fn read_quests(
     Tasks(tasks): &Tasks,
     map_id: &str,
@@ -777,11 +862,9 @@ pub fn read_quests(
         let name = names.shown.get(&task.name).cloned().unwrap_or_default();
         let mut search = format!("{name} {}", names.english.get(&task.name).map_or("", String::as_str));
         let (mut goals, mut markers): (Vec<Goal>, Vec<Marker>) = Default::default();
-        let mut bring: Vec<Need> = Vec::new();
         // A quest that is over is looked at whole.
         let over = matches!(state, QuestState::Done | QuestState::Closed);
-        let left = |id: &String| over || progress.is_none_or(|p| !p.objectives.done.contains(id));
-        for o in task.objectives.iter().filter(|o| left(&o.id)) {
+        for o in &task.objectives {
             let detail = names.shown.get(&o.description).cloned().unwrap_or_default();
             let optional = o.optional.unwrap_or_default();
             let before = markers.len();
@@ -792,6 +875,7 @@ pub fn read_quests(
                         detail: detail.clone(),
                         quest: Some(task.id.clone()),
                         task: Some(Task::of(&o.kind)),
+                        objective: (!over).then(|| o.id.clone()),
                         shared: false,
                         defined: false,
                         optional,
@@ -824,25 +908,19 @@ pub fn read_quests(
                 })
             };
             let here = !places.is_empty() || o.maps.iter().flatten().any(|m| m.0 == map_id);
-            let needs = if here && !over { needs(task, o, map_id, progress, &name) } else { Vec::new() };
-            if places.is_empty() && needs.is_empty() {
+            if !here {
                 continue;
             }
-            for need in needs {
-                let need = Need { places: places.clone().collect(), ..need };
-                match bring.iter_mut().find(|n| (n.key, &n.item, &n.name) == (need.key, &need.item, &need.name)) {
-                    Some(known) => {
-                        known.count = if known.key { 1 } else { known.count + need.count };
-                        known.places.extend(need.places);
-                    }
-                    None => bring.push(need),
-                }
-            }
-            // The same words for two objectives: one line.
-            match goals.iter_mut().find(|g| g.text == detail) {
+            let mut needs = needs(task, o, map_id, &name);
+            needs.iter_mut().for_each(|n| n.places = places.clone().collect());
+            let step = Objective { id: o.id.clone(), count: times(o), needs };
+            // The same words for two objectives: one line. No words at all tell
+            // nothing.
+            match goals.iter_mut().find(|g| !detail.is_empty() && g.text == detail) {
                 Some(known) => {
                     known.places.extend(places);
                     known.optional &= optional;
+                    known.steps.push(step);
                 }
                 None => {
                     search.push(' ');
@@ -851,11 +929,11 @@ pub fn read_quests(
                     let items = lists.chain(&o.quest_item).chain(&o.marker_item).filter_map(|id| Some((id.0.clone(), name(id)?))).collect();
                     let keys = o.required_keys.iter().flatten().map(|any| any.iter().filter_map(name).collect::<Vec<_>>().join(" / "));
                     let keys = keys.filter(|k| !k.is_empty()).collect();
-                    goals.push(Goal { text: detail, optional, places: places.collect(), items, keys });
+                    goals.push(Goal { text: detail, optional, places: places.collect(), items, keys, steps: vec![step] });
                 }
             }
         }
-        if !markers.is_empty() || !bring.is_empty() {
+        if !goals.is_empty() {
             let search = ts_core::text::normalize(&search);
             let quest = Quest {
                 id: task.id.clone(),
@@ -866,7 +944,6 @@ pub fn read_quests(
                 trader_name: names.traders.get(&format!("{} Nickname", task.trader.0)).cloned().unwrap_or_default(),
                 wiki_page: task.wiki_link.as_deref().and_then(ts_core::wiki::page_of),
                 goals,
-                bring,
             };
             found.push((quest, markers));
         }
@@ -880,9 +957,9 @@ pub fn read_quests(
     found.sort_by(|(a, _), (b, _)| (rank(a), &a.name, &a.id).cmp(&(rank(b), &b.name, &b.id)));
     let (mut quests, mut all) = (Vec::new(), Vec::new());
     for (mut quest, markers) in found {
-        let used = quest.bring.iter_mut().flat_map(|n| &mut n.places);
-        for place in quest.goals.iter_mut().flat_map(|g| &mut g.places).chain(used) {
-            *place += first + all.len();
+        for goal in &mut quest.goals {
+            let used = goal.steps.iter_mut().flat_map(|s| &mut s.needs).flat_map(|n| &mut n.places);
+            goal.places.iter_mut().chain(used).for_each(|place| *place += first + all.len());
         }
         all.extend(markers);
         quests.push(quest);
@@ -890,40 +967,41 @@ pub fn read_quests(
     (quests, all)
 }
 
+/// How many times an objective is to be done.
+fn times(o: &RawObjective) -> u32 {
+    o.count.map_or(1, |c| c.clamp(1.0, 1e6) as u32)
+}
+
 /// What an objective needs in the raid: the things to leave, to place or to
 /// use there, and the keys.
-fn needs(task: &RawTask, o: &RawObjective, map_id: &str, progress: Option<&Progress>, name: &dyn Fn(&Id) -> Option<String>) -> Vec<Need> {
-    // A quest item still to be picked up on this map is not brought.
-    let picked_up = |id: &Id| {
-        task.objectives.iter().any(|f| {
-            f.kind == "findQuestItem"
-                && f.quest_item.as_ref().is_some_and(|i| i.0 == id.0)
-                && f.maps.iter().flatten().any(|m| m.0 == map_id)
-                && progress.is_none_or(|p| !p.objectives.done.contains(&f.id))
-        })
+fn needs(task: &RawTask, o: &RawObjective, map_id: &str, name: &dyn Fn(&Id) -> Option<String>) -> Vec<Need> {
+    let gives = |f: &&RawObjective| {
+        f.kind == "findQuestItem"
+            && f.quest_item.as_ref().is_some_and(|i| o.quest_item.as_ref().is_some_and(|own| own.0 == i.0))
+            && f.maps.iter().flatten().any(|m| m.0 == map_id)
     };
-    let left = o.count.map_or(1, |c| c.clamp(1.0, 1e6) as u32);
-    let left = progress.map_or(left, |p| p.objectives.left(&o.id, left));
-    let mut choices: Vec<(bool, Vec<&Id>)> = Vec::new();
-    choices.push((false, o.marker_item.iter().collect()));
+    let mut choices: Vec<(bool, Vec<&Id>, Vec<String>)> = Vec::new();
+    choices.push((false, o.marker_item.iter().collect(), Vec::new()));
     if matches!(o.kind.as_str(), "plantItem" | "plantQuestItem" | "useItem") {
-        choices.push((false, o.items.iter().chain(&o.use_any).flatten().collect()));
-        choices.push((false, o.quest_item.iter().filter(|id| !picked_up(id)).collect()));
+        choices.push((false, o.items.iter().chain(&o.use_any).flatten().collect(), Vec::new()));
+        let picked_up = task.objectives.iter().filter(gives).map(|f| f.id.clone()).collect();
+        choices.push((false, o.quest_item.iter().collect(), picked_up));
     }
-    choices.extend(o.required_keys.iter().flatten().map(|any| (true, any.iter().collect())));
-    let need = |(key, ids): (bool, Vec<&Id>)| {
+    choices.extend(o.required_keys.iter().flatten().map(|any| (true, any.iter().collect(), Vec::new())));
+    let need = |(key, ids, picked_up): (bool, Vec<&Id>, Vec<String>)| {
         let known: Vec<(&Id, String)> = ids.into_iter().filter_map(|id| Some((id, name(id)?))).collect();
         let shown = if known.len() > MAX_ITEMS { 1 } else { known.len() };
-        Some(Need {
-            item: known.first()?.0.0.clone(),
+        (!known.is_empty()).then(|| Need {
+            items: known.iter().map(|(id, _)| id.0.clone()).collect(),
             name: known[..shown].iter().map(|(_, n)| n.as_str()).collect::<Vec<_>>().join(" / "),
             others: known.len() - shown,
-            count: if key { 1 } else { left },
+            count: if key { 1 } else { times(o) },
             key,
             places: Vec::new(),
+            picked_up,
         })
     };
-    choices.into_iter().filter_map(need).filter(|n| n.count > 0).collect()
+    choices.into_iter().filter_map(need).collect()
 }
 
 /// Where the player stands in the quests of the file.
@@ -1091,16 +1169,16 @@ mod tests {
         let traders = names(&[("T Nickname", "Skier")]);
         let texts = QuestNames { shown: &shown, english: &Names::new(), traders: &traders, item: &|id| Some(id.to_uppercase()) };
         let read = |p: &Progress| read_quests(&tasks, "M", &texts, Some(p), 10).0;
-        let of = |quests: &[Quest], id: &str| {
+        let of = |quests: &[Quest], id: &str, p: &Progress| {
             let quest = quests.iter().find(|q| q.id == id).unwrap();
-            quest.bring.iter().map(|n| (n.name.clone(), n.count, n.others, n.key, n.places.clone())).collect::<Vec<_>>()
+            quest.bring(&p.objectives).iter().map(|n| (n.name.clone(), n.count, n.others, n.key, n.places.clone())).collect::<Vec<_>>()
         };
         let mut p = Progress::default();
         let all = read(&p);
         let need = |name: &str, count, others, key, places: &[usize]| (name.to_owned(), count, others, key, places.to_vec());
         let keys = need("K1 / K2", 1, 0, true, &[]);
         assert_eq!(
-            of(&all, "A"),
+            of(&all, "A", &p),
             [need("CHAIN", 4, 0, false, &[10]), keys.clone(), need("A", 1, 3, false, &[])],
             "one line per item, the case is on the map"
         );
@@ -1114,10 +1192,10 @@ mod tests {
         p.objectives.done.extend(["2".to_owned(), "6".into()]);
         p.quests.extend(["X".to_owned(), "Z".into()]);
         let some = read(&p);
-        assert_eq!(of(&some, "A"), [need("CHAIN", 1, 0, false, &[10]), need("A", 1, 3, false, &[]), need("CASE", 1, 0, false, &[])]);
-        assert_eq!((state(&some, "B"), of(&some, "B")), (QuestState::Open, vec![need("FLARE", 1, 0, false, &[])]));
+        assert_eq!(of(&some, "A", &p), [need("CHAIN", 1, 0, false, &[10]), need("A", 1, 3, false, &[]), need("CASE", 1, 0, false, &[])]);
+        assert_eq!((state(&some, "B"), of(&some, "B", &p)), (QuestState::Open, vec![need("FLARE", 1, 0, false, &[])]));
         p.quests.insert("A".into());
-        assert!(read(&p).iter().find(|q| q.id == "A").unwrap().bring.is_empty(), "done");
+        assert!(of(&read(&p), "A", &p).is_empty(), "done");
         assert!(read_tracker_tasks(b"{}", objectives.as_bytes(), "pve").is_err());
     }
 
@@ -1137,7 +1215,10 @@ mod tests {
         let read = |p: &Progress| {
             let mut found: Vec<_> = read_quests(&tasks, "M", &texts, Some(p), 0).0;
             found.sort_by(|a, b| a.id.cmp(&b.id));
-            found.into_iter().map(|q| (q.id, q.state == QuestState::Open, q.bring[0].name.clone())).collect::<Vec<_>>()
+            found
+                .into_iter()
+                .map(|q| (q.id.clone(), q.state == QuestState::Open, q.bring(&p.objectives)[0].name.clone()))
+                .collect::<Vec<_>>()
         };
         let quest = |id: &str, open| (id.to_owned(), open, "Message".to_owned());
         p.quests.extend(["Y".to_owned(), "Z".into()]);
@@ -1207,7 +1288,7 @@ mod tests {
         assert_eq!(x, [1.0, 5.0, 50.0, 7.0], "two points of one object are one marker");
         assert!(list[0].search.contains("premiere first aller la"), "{}", list[0].search);
         p.objectives.done.insert("O2".into());
-        assert_eq!(quests(Some(&p)).0[0].goals.len(), 1, "objective done");
+        assert_eq!(quests(Some(&p)).0[0].goals.len(), 2, "what is done can be undone");
     }
 
     #[test]
@@ -1229,6 +1310,46 @@ mod tests {
         assert_eq!(q.goals[1].items, [("Q".to_owned(), "Folder".to_owned())]);
         assert!(q.goals[2].items.is_empty(), "too many to name");
         assert_eq!(markers.iter().map(|m| m.task.unwrap()).collect::<Vec<_>>(), [Task::Plant, Task::Find, Task::Act]);
+    }
+
+    #[test]
+    fn an_objective_without_a_place_is_still_to_do_here() {
+        let json = r#"{"data":{"tasks":{"T":{"id":"T","name":"n","objectives":[
+            {"id":"kill","description":"kill","type":"shoot","count":15,"maps":["M1"]},
+            {"id":"leave","description":"leave","type":"extract","maps":["M1","M2"]},
+            {"id":"give","description":"give","type":"giveItem","items":["I"],"count":2}]}}}}"#;
+        let texts = names(&[("kill", "Kill"), ("leave", "Leave"), ("give", "Give")]);
+        let texts = QuestNames { shown: &texts, english: &texts, traders: &texts, item: &|_| None };
+        let of = |map: &str| {
+            let (quests, markers) = read_quests(&read_tasks(json.as_bytes()).unwrap(), map, &texts, None, 0);
+            assert!(markers.is_empty());
+            quests.iter().flat_map(|q| &q.goals).map(|g| (g.text.clone(), g.needed())).collect::<Vec<_>>()
+        };
+        assert_eq!(of("M1"), [("Kill".to_owned(), 15), ("Leave".to_owned(), 1)], "nothing to hand over in the raid");
+        assert_eq!((of("M2").len(), of("M3").len()), (1, 0));
+    }
+
+    #[test]
+    fn a_goal_goes_one_by_one() {
+        let step = |id: &str, count| Objective { id: id.into(), count, needs: Vec::new() };
+        let goal = |optional, steps| Goal { text: "t".into(), optional, places: vec![], items: vec![], keys: vec![], steps };
+        let g = goal(false, vec![step("a", 1), step("b", 3)]);
+        let mut c = Counts::default();
+        assert!(g.one(&c, false).is_none());
+        let mut seen = Vec::new();
+        while let Some((s, count)) = g.one(&c, true) {
+            seen.push((s.id.clone(), count));
+            c.set(&s.id, count, count == s.count);
+        }
+        assert_eq!(seen, [("a", 1), ("b", 1), ("b", 2), ("b", 3)].map(|(id, n)| (id.to_owned(), n)));
+        assert!(g.is_done(&c) && (g.so_far(&c), g.needed()) == (4, 4));
+        assert_eq!(g.one(&c, false).map(|(s, n)| (s.id.as_str(), n)), Some(("b", 2)));
+        // The quest does without what is optional, unless it is all there is.
+        let mut quest = quests(None).0.remove(0);
+        quest.goals = vec![g, goal(true, vec![step("o", 1)])];
+        assert!(!quest.is_left(&c) && quest.is_left(&Counts::default()));
+        quest.goals.remove(0);
+        assert!(quest.is_left(&c));
     }
 
     #[test]

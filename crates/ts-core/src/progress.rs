@@ -84,7 +84,65 @@ impl Counts {
     pub fn left(&self, id: &str, needed: u32) -> u32 {
         if self.done.contains(id) { 0 } else { needed.saturating_sub(self.counts.get(id).copied().unwrap_or(0)) }
     }
+
+    pub fn state(&self, id: &str) -> State {
+        if self.done.contains(id) { (0, true) } else { (self.counts.get(id).copied().unwrap_or(0), false) }
+    }
+
+    /// Replaces what is known of one of them.
+    pub fn set(&mut self, id: &str, count: u32, done: bool) {
+        self.done.remove(id);
+        self.counts.remove(id);
+        if done {
+            self.done.insert(id.to_owned());
+        } else if count > 0 {
+            self.counts.insert(id.to_owned(), count);
+        }
+    }
+
+    /// With what the player said since the tracker was read.
+    pub fn correct(&mut self, steps: &Steps) {
+        for (id, step) in steps {
+            self.set(id, step.count, step.done);
+        }
+    }
 }
+
+/// How far the player says to be in an objective of a quest.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Step {
+    pub count: u32,
+    pub done: bool,
+    /// Date (Unix, ms): tells a choice from the one before.
+    pub at: i64,
+    /// What the tracker may still say without having been changed since:
+    /// what it said then, and the choices before this one.
+    #[serde(default)]
+    pub known: Vec<State>,
+}
+
+/// Number so far and whether it is done; no number once it is.
+pub type State = (u32, bool);
+
+impl Step {
+    pub fn state(&self) -> State {
+        (if self.done { 0 } else { self.count }, self.done)
+    }
+
+    /// Choice made at `now`, after `before`, while the tracker says `told`.
+    pub fn new(count: u32, done: bool, now: i64, before: Option<&Step>, told: State) -> Step {
+        let mut known = before.map(|b| b.known.clone()).unwrap_or_default();
+        for state in before.map(Step::state).into_iter().chain([told]) {
+            if !known.contains(&state) {
+                known.push(state);
+            }
+        }
+        Step { count, done, at: before.map_or(now, |b| now.max(b.at + 1)), known }
+    }
+}
+
+/// By objective identifier.
+pub type Steps = BTreeMap<String, Step>;
 
 /// Loyalty level by trader identifier, read on the screen of the game.
 pub type SeenTraders = BTreeMap<String, u8>;
@@ -186,6 +244,16 @@ mod tests {
         assert_eq!((level(&player(21, 6, &["a", "b", "c"])), level(&player(22, 6, &["a", "b", "c"]))), (Some(2), Some(3)));
         // A level set on the site is never lowered.
         assert_eq!(level(&Progress { traders: [("skier".to_owned(), 4)].into(), ..player(20, 6, &["a"]) }), Some(4));
+    }
+
+    #[test]
+    fn a_choice_of_the_player_replaces_what_the_tracker_said() {
+        let mut c = Counts { done: ["a".to_owned(), "b".into()].into(), counts: [("c".to_owned(), 2), ("d".to_owned(), 1)].into() };
+        let step = |count, done| Step::new(count, done, 1, None, (0, false));
+        let said = [("a", step(0, false)), ("b", step(1, false)), ("c", step(3, true)), ("d", step(0, false))];
+        c.correct(&said.map(|(id, s)| (id.to_owned(), s)).into());
+        assert_eq!([c.left("a", 1), c.left("b", 3), c.left("c", 3), c.left("d", 3)], [1, 2, 0, 3]);
+        assert_eq!((c.done.len(), c.counts.len()), (1, 1), "nothing is known twice");
     }
 
     #[test]

@@ -7,10 +7,10 @@ use eframe::egui::{self, Color32, Pos2, Rect, RichText, Sense, Stroke, Vec2};
 use std::time::{Duration, Instant};
 use ts_config::MarkerStyle;
 use ts_group::{InviteCode, Status};
-use ts_map::{Layer, meta};
+use ts_map::Layer;
 
 pub const HEADER: f32 = 32.0;
-const PANEL_WIDTH: f32 = 252.0;
+const PANEL_WIDTH: f32 = 288.0;
 /// Thickness of the edges that resize the window.
 const EDGE: f32 = 5.0;
 
@@ -117,15 +117,16 @@ impl MapApp {
             let squad =
                 if self.code.is_some() && wide { format!("{} ({})", self.t("squad"), mates + 1) } else { self.t("squad").to_owned() };
             ui.spacing_mut().item_spacing.x = 2.0;
+            let to_do = self.to_do().count();
             for (panel, key) in super::details::PANELS.into_iter().rev() {
-                let text = match (panel, self.bring_count()) {
+                let text = match (panel, to_do) {
                     (Panel::Squad, _) => squad.clone(),
-                    (Panel::Bring, 1..) if wide => format!("{} ({})", self.t(key), self.bring_count()),
+                    (Panel::Plan, 1..) if wide => format!("{} ({to_do})", self.t(key)),
                     _ => self.t(key).to_owned(),
                 };
                 let open = self.panel == Some(panel);
                 if ui_kit::tab(ui, open, &text, 13.5, HEADER).clicked() {
-                    self.panel = (!open).then_some(panel);
+                    (self.panel, self.greeted) = ((!open).then_some(panel), false);
                 }
             }
             if self.code.is_some() {
@@ -143,19 +144,10 @@ impl MapApp {
         };
         let rest = Rect::from_min_max(inner.min, Pos2::new(left - 6.0, inner.bottom()));
         let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(rest).layout(egui::Layout::left_to_right(egui::Align::Center)));
-        let mut chosen = None;
         let title = self.map.as_ref().map_or_else(|| self.map_name(&self.wanted), |m| m.name.clone());
-        let name = RichText::new(format!("{title} ⏷")).font(ui_kit::display(15.0)).color(GOLD);
-        egui::containers::menu::MenuButton::from_button(egui::Button::new(name).truncate()).ui(&mut ui, |ui| {
-            for m in meta::all() {
-                if ui.selectable_label(self.wanted == m.key, self.map_name(&m.key)).clicked() {
-                    chosen = Some(m.key.clone());
-                    ui.close();
-                }
-            }
-        });
-        if let Some(key) = chosen {
-            self.show_map(&key);
+        let name = RichText::new(format!("{title} {}", if self.overview { "⏶" } else { "⏷" })).font(ui_kit::display(15.0)).color(GOLD);
+        if ui.add(egui::Button::new(name).truncate()).on_hover_text(self.t("overview_hint")).clicked() {
+            self.toggle_overview();
         }
         closed
     }
@@ -187,9 +179,14 @@ impl MapApp {
         Rect::from_min_max(screen.min, Pos2::new(if covered { right } else { screen.right() }, screen.bottom()))
     }
 
-    pub(super) fn panel(ui: &mut egui::Ui, body: Rect, content: impl FnOnce(&mut egui::Ui)) {
+    /// Most a panel can cover.
+    pub(super) fn panel_place(body: Rect) -> Rect {
         let width = PANEL_WIDTH.min(body.width() - 16.0);
-        let rect = Rect::from_min_max(Pos2::new(body.right() - 8.0 - width, body.top() + 6.0), body.max - Vec2::splat(8.0));
+        Rect::from_min_max(Pos2::new(body.right() - 8.0 - width, body.top() + 6.0), body.max - Vec2::splat(8.0))
+    }
+
+    pub(super) fn panel(ui: &mut egui::Ui, body: Rect, content: impl FnOnce(&mut egui::Ui)) {
+        let rect = Self::panel_place(body);
         // The panel takes the mouse: the map behind neither zooms nor moves.
         let builder = egui::UiBuilder::new().max_rect(rect).id_salt("panel").sense(Sense::click_and_drag());
         let mut ui = ui.new_child(builder);
