@@ -17,13 +17,14 @@ use anyhow::{Result, anyhow};
 use eframe::egui::{self, RichText, Vec2};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant, SystemTime};
-use ts_config::{AppPaths, ConfigStore, Density, DisplayMode, Hotkey, LanguageSetting, MAX_BAND_TEXT, MarkerStyle, Settings, Side};
+use ts_config::{AppPaths, ConfigStore, DisplayMode, Hotkey, LanguageSetting, MAX_BAND_TEXT, MarkerStyle, Settings};
 use ts_core::progress::SeenTraders;
 use ts_core::{AmmoVerdict, Catalog, FleaReference, GameMode, Locale, NeedMode};
 use ts_data::{TrackerError, TrackerState};
 use ts_overlay::{Card, external};
 
 mod character;
+mod display;
 mod scan;
 mod shell;
 
@@ -96,7 +97,7 @@ enum Tab {
     /// The player, in the active mode. The others are shared by the modes.
     Character,
     Scan,
-    Card,
+    Display,
     Content,
     Ammo,
     Map,
@@ -109,7 +110,7 @@ impl Tab {
     const ALL: [(Tab, &str); 8] = [
         (Tab::Character, "tab_character"),
         (Tab::Scan, "tab_scan"),
-        (Tab::Card, "tab_card"),
+        (Tab::Display, "tab_display"),
         (Tab::Content, "tab_content"),
         (Tab::Ammo, "tab_ammo"),
         (Tab::Map, "tab_map"),
@@ -122,7 +123,7 @@ impl Tab {
     }
 
     fn has_preview(self) -> bool {
-        matches!(self, Tab::Character | Tab::Card | Tab::Content | Tab::Ammo)
+        matches!(self, Tab::Character | Tab::Display | Tab::Content | Tab::Ammo)
     }
 
     fn needs_items(self) -> bool {
@@ -605,124 +606,6 @@ impl SettingsApp {
         ui.add_space(space::S);
         let label = self.t("keys_active_only_while_the_game_is");
         ui::switch(ui, &mut self.edit.scan.hotkeys_only_in_game, label);
-    }
-
-    fn tab_card(&mut self, ui: &mut egui::Ui) {
-        let comma = labels::for_locale(self.ui_locale()).decimal_comma;
-        ui::section(ui, self.t("where_to_show_prices"));
-        let label = self.t("card_next_to_the_item");
-        ui.radio_value(&mut self.edit.overlay.display, DisplayMode::Card, label);
-        let label = self.t("fixed_panel_placed_where_you_want");
-        ui.radio_value(&mut self.edit.overlay.display, DisplayMode::Panel, label);
-
-        ui::section(ui, self.t("position"));
-        if self.edit.overlay.display == DisplayMode::Card {
-            grid(ui, "card", |ui| {
-                ui.label(self.t("side_item_or_tooltip"));
-                self.side_combo(ui, "tooltip_side", true);
-                ui.end_row();
-                ui.label(self.t("side_inspect_window"));
-                self.side_combo(ui, "inspect_side", false);
-                ui.end_row();
-                ui.label(self.t("gap"));
-                ui.add(ui::Slider::new(&mut self.edit.overlay.gap_px, 0..=40, " px"));
-                ui.end_row();
-            });
-            ui::section(ui, self.t("card_goes"));
-            ui::hint(ui, self.t("card_goes_hint"));
-            grid(ui, "card_goes", |ui| {
-                ui.label(self.t("display_time"));
-                secs_slider(ui, &mut self.edit.overlay.duration_ms, 0.5..=20.0, comma);
-                ui.end_row();
-                label_help(ui, self.t("hide_when_the_cursor_moves_away_by"), self.t("1080p_pixels_0_never"));
-                ui.add(ui::Slider::new(&mut self.edit.overlay.hide_on_move_px, 0..=600, " px"));
-                ui.end_row();
-                label_help(ui, self.t("tooltip_card_hide_at"), self.t("cursor_distance_in_1080p_pixels_the"));
-                ui.add(ui::Slider::new(&mut self.edit.scan.auto.leave_px, 16..=400, " px"));
-                ui.end_row();
-            });
-        } else {
-            ui::hint(ui, self.t("move_the_panel_in_the_preview_on_the"));
-            let mut unlocked = !self.edit.overlay.panel.locked;
-            if ui::switch(ui, &mut unlocked, self.t("movable_with_the_mouse_in_game")).changed() {
-                self.edit.overlay.panel.locked = !unlocked;
-            }
-            ui.add_space(space::S);
-            grid(ui, "panel", |ui| {
-                ui.label(self.t("corner"));
-                ui.horizontal(|ui| {
-                    for (label, x, y) in [("↖", 0.015, 0.02), ("↗", 0.985, 0.02), ("↙", 0.015, 0.98), ("↘", 0.985, 0.98), ("→", 0.985, 0.5)]
-                    {
-                        if ui::button(ui, label).clicked() {
-                            self.edit.overlay.panel.x = x;
-                            self.edit.overlay.panel.y = y;
-                        }
-                    }
-                });
-                ui.end_row();
-                ui.label(self.t("horizontal"));
-                pct_slider(ui, &mut self.edit.overlay.panel.x, 0..=100);
-                ui.end_row();
-                ui.label(self.t("vertical"));
-                pct_slider(ui, &mut self.edit.overlay.panel.y, 0..=100);
-                ui.end_row();
-            });
-        }
-
-        ui::section(ui, self.t("look"));
-        grid(ui, "look", |ui| {
-            label_help(ui, self.t("size"), self.t("on_top_of_the_game_ui_scale"));
-            pct_slider(ui, &mut self.edit.overlay.scale, 50..=300);
-            ui.end_row();
-            ui.label(self.t("background_opacity"));
-            pct_slider(ui, &mut self.edit.overlay.opacity, 20..=100);
-            ui.end_row();
-            ui.label(self.t("spacing"));
-            ui.horizontal(|ui| {
-                let label = self.t("comfortable");
-                ui.radio_value(&mut self.edit.overlay.density, Density::Comfortable, label);
-                let label = self.t("compact");
-                ui.radio_value(&mut self.edit.overlay.density, Density::Compact, label);
-            });
-            ui.end_row();
-            ui.label(self.t("font"));
-            // Other installed fonts can be set in config.toml.
-            let current = self.edit.overlay.font_family.clone();
-            ui::select(ui, "font", &current, |ui| {
-                for f in ["Segoe UI", "Segoe UI Semibold", "Bahnschrift", "Arial", "Verdana", "Tahoma", "Consolas"] {
-                    ui.selectable_value(&mut self.edit.overlay.font_family, f.to_owned(), f);
-                }
-            });
-            ui.end_row();
-        });
-
-        ui::section(ui, self.t("messages"));
-        grid(ui, "msg", |ui| {
-            ui.label(self.t("failure_message_time"));
-            secs_slider(ui, &mut self.edit.overlay.error_duration_ms, 0.3..=10.0, comma);
-            ui.end_row();
-            label_help(ui, self.t("screenshots"), self.t("keeps_reads_from_seeing_the_card"));
-            let label = self.t("hide_the_card_from_captures");
-            ui::switch(ui, &mut self.edit.overlay.hide_from_captures, label);
-            ui.end_row();
-        });
-    }
-
-    fn side_combo(&mut self, ui: &mut egui::Ui, id: &str, tooltip: bool) {
-        let names = [
-            (Side::Above, self.t("above")),
-            (Side::Below, self.t("below")),
-            (Side::Left, self.t("left")),
-            (Side::Right, self.t("right")),
-            (Side::Beside, self.t("left_or_right_most_room_at_the_top")),
-        ];
-        let value = if tooltip { &mut self.edit.overlay.tooltip_side } else { &mut self.edit.overlay.inspect_side };
-        let current = names.iter().find(|(s, _)| s == value).map_or("", |(_, n)| *n);
-        ui::select(ui, id, current, |ui| {
-            for (s, n) in names {
-                ui.selectable_value(value, s, n);
-            }
-        });
     }
 
     fn tab_content(&mut self, ui: &mut egui::Ui) {
@@ -1451,7 +1334,7 @@ fn shots(dir: &std::path::Path, intel_center_level: Option<u8>, ui: Locale, pref
         ui,
         prefix,
         WINDOW,
-        &[(Tab::Character, DisplayMode::Card, "settings-character.png"), (Tab::Card, DisplayMode::Panel, "settings-card.png")],
+        &[(Tab::Character, DisplayMode::Card, "settings-character.png"), (Tab::Display, DisplayMode::Panel, "settings-card.png")],
     )
 }
 
@@ -1547,8 +1430,8 @@ mod tests {
         let all = [
             (Tab::Character, DisplayMode::Card, "character.png"),
             (Tab::Scan, DisplayMode::Card, "scan.png"),
-            (Tab::Card, DisplayMode::Card, "card.png"),
-            (Tab::Card, DisplayMode::Panel, "panel.png"),
+            (Tab::Display, DisplayMode::Card, "card.png"),
+            (Tab::Display, DisplayMode::Panel, "panel.png"),
             (Tab::Content, DisplayMode::Card, "content.png"),
             (Tab::Ammo, DisplayMode::Card, "ammo.png"),
             (Tab::Map, DisplayMode::Card, "map.png"),
@@ -1944,7 +1827,7 @@ mod tests {
     fn a_narrow_window_does_not_lose_the_width_of_the_preview() {
         let dir = TempDir::new("preview-width");
         let mut app = app(dir.path());
-        app.tab = Tab::Card;
+        app.tab = Tab::Display;
         app.preview_width = 460.0;
         let ctx = egui::Context::default();
         for width in [1400.0, MIN_SIZE[0], 1400.0] {

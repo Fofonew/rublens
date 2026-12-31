@@ -14,7 +14,7 @@ const MESSAGE_TIME: Duration = Duration::from_secs(6);
 
 const GROUPS: [(&str, &[Tab]); 3] = [
     ("group_player", &[Tab::Character]),
-    ("group_game", &[Tab::Scan, Tab::Card, Tab::Content, Tab::Ammo, Tab::Map]),
+    ("group_game", &[Tab::Scan, Tab::Display, Tab::Content, Tab::Ammo, Tab::Map]),
     ("group_application", &[Tab::Shortcuts, Tab::General]),
 ];
 
@@ -22,7 +22,7 @@ fn icon(tab: Tab) -> Icon {
     match tab {
         Tab::Character => Icon::Person,
         Tab::Scan => Icon::Target,
-        Tab::Card => Icon::Card,
+        Tab::Display => Icon::Card,
         Tab::Content => Icon::List,
         Tab::Ammo => Icon::Round,
         Tab::Map => Icon::Map,
@@ -126,7 +126,7 @@ impl SettingsApp {
                 ui.vertical(|ui| match tab {
                     Tab::Character => self.tab_character(ui),
                     Tab::Scan => self.tab_scan(ui),
-                    Tab::Card => self.tab_card(ui),
+                    Tab::Display => self.tab_display(ui),
                     Tab::Content => self.tab_content(ui),
                     Tab::Ammo => self.tab_ammo(ui),
                     Tab::Map => self.tab_map(ui),
@@ -193,7 +193,7 @@ impl SettingsApp {
                 self.say(Tone::Warning, self.t("rublens_is_not_running"));
             }
         }
-        if self.tab == Tab::Card {
+        if self.tab == Tab::Display {
             ui::section(ui, self.t("position_on_screen"));
             self.placement_map(ui);
         }
