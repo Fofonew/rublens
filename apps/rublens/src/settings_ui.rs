@@ -17,12 +17,13 @@ use anyhow::{Result, anyhow};
 use eframe::egui::{self, RichText, Vec2};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant, SystemTime};
-use ts_config::{AppPaths, ConfigStore, DisplayMode, Hotkey, LanguageSetting, MAX_BAND_TEXT, MarkerStyle, Settings};
+use ts_config::{AppPaths, ConfigStore, DisplayMode, Hotkey, LanguageSetting, MarkerStyle, Settings};
 use ts_core::progress::SeenTraders;
 use ts_core::{AmmoVerdict, Catalog, GameMode, Locale};
 use ts_data::{TrackerError, TrackerState};
 use ts_overlay::{Card, external};
 
+mod ammo;
 mod character;
 mod content;
 mod display;
@@ -621,28 +622,6 @@ impl SettingsApp {
         mtime(&self.paths.cache_dir.join(ts_data::ResourceKey::Items(self.edit.general.game_mode).file_name()))
     }
 
-    fn tab_ammo(&mut self, ui: &mut egui::Ui) {
-        ui::section(ui, self.t("keep_title"));
-        ui::hint(ui, self.t("keep_hint"));
-        let tracked = self.tracker.progress.as_ref();
-        if self.catalog.as_ref().is_some_and(|c| crate::app::buyer(&self.edit, c, tracked, &self.seen_traders).is_none()) {
-            if ui::notice(ui, Tone::Warning, self.t("ammo_no_trader_level"), Some(self.t("set_it"))) {
-                self.open(Tab::Character);
-            }
-            ui.add_space(space::S);
-        }
-        let label = self.t("keep_show");
-        ui::switch(ui, &mut self.edit.overlay.fields.ammo_keep, label);
-        self.ammo_bands(ui);
-
-        ui::section(ui, self.t("ammo_chart"));
-        grid(ui, "ammo", |ui| {
-            label_help(ui, self.t("ammo_size"), self.t("ammo_size_hint"));
-            pct_slider(ui, &mut self.edit.ammo.size, 40..=100);
-            ui.end_row();
-        });
-    }
-
     fn tab_map(&mut self, ui: &mut egui::Ui) {
         ui::section(ui, self.t("raid_map"));
         ui::hint(ui, self.t("raid_map_hint"));
@@ -711,40 +690,6 @@ impl SettingsApp {
             }
             ui.end_row();
         });
-    }
-
-    /// What the card says of a round: its bands, their texts, and the rows.
-    fn ammo_bands(&mut self, ui: &mut egui::Ui) {
-        let l = labels::for_locale(self.ui_locale());
-        let names = [self.t("band_rare"), self.t("band_best"), self.t("band_skip")];
-        let seller = self.t("band_seller");
-        let (penetration, neighbors) = (self.t("band_penetration"), self.t("band_neighbors"));
-        let text_hint = self.t("band_text_hint");
-        let enabled = self.edit.overlay.fields.ammo_keep;
-        let ammo = &mut self.edit.overlay.ammo;
-        let band = &mut self.band;
-        ui.add_enabled_ui(enabled, |ui| {
-            egui::Grid::new("ammo_bands").num_columns(2).spacing([18.0, 6.0]).show(ui, |ui| {
-                let bands = [
-                    (&mut ammo.rare, AmmoVerdict::Rare, l.ammo_keep_rare),
-                    (&mut ammo.best, AmmoVerdict::BestOnSale, l.ammo_keep_best),
-                    (&mut ammo.skip, AmmoVerdict::Ordinary, l.ammo_skip),
-                ];
-                for ((b, verdict, default), name) in bands.into_iter().zip(names) {
-                    let check = ui::switch(ui, &mut b.show, name);
-                    let field = egui::TextEdit::singleline(&mut b.text).hint_text(default).char_limit(MAX_BAND_TEXT).desired_width(330.0);
-                    let field = ui.add_enabled(b.show, field).on_hover_text(text_hint);
-                    if check.changed() || field.has_focus() {
-                        *band = verdict;
-                    }
-                    ui.end_row();
-                }
-            });
-            ui::switch(ui, &mut ammo.penetration, penetration);
-            ui::switch_if(ui, ammo.penetration, &mut ammo.neighbors, neighbors);
-            ui::switch(ui, &mut ammo.seller, seller);
-        });
-        ui.add_space(space::S);
     }
 
     fn read_trackers(&mut self) {

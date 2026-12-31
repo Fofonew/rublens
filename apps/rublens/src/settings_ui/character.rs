@@ -83,7 +83,7 @@ impl SettingsApp {
         });
     }
 
-    fn items_missing(&mut self, ui: &mut Ui) {
+    pub(super) fn items_missing(&mut self, ui: &mut Ui) {
         if !self.items_failed {
             ui::placeholder(ui, Tone::Neutral, self.t("items_loading"), None);
         } else if ui::placeholder(ui, Tone::Error, self.t("items_failed"), Some(self.t("try_again"))) {
