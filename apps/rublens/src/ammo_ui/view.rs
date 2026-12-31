@@ -147,7 +147,7 @@ impl AmmoApp {
     }
 
     fn chart(&mut self, ui: &mut Ui, rect: Rect, highlighted: Option<usize>, clicked: &mut Option<Option<String>>) {
-        let plot = Rect::from_min_max(rect.min + Vec2::new(space::XL, space::XL), rect.max - Vec2::new(0.0, space::XL + space::L));
+        let plot = Rect::from_min_max(rect.min + Vec2::new(space::XL, space::XL), rect.max - Vec2::new(space::M, space::XL + space::L));
         let shown = self.shown();
         let scaled = |i: &usize| self.found.is_some() || self.is_shown(*i);
         let axes = Axes::new(plot, (0..self.rounds.len()).filter(scaled).map(|i| &self.rounds[i].stats));

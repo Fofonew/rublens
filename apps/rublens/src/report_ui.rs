@@ -7,9 +7,10 @@
 
 use crate::ammo_ui::{screen, window_rect};
 use crate::i18n::{self, Texts};
-use crate::ui_kit::{self, BORDER, GOLD, MUTED, TEXT};
+use crate::theme::{self, color, size, space};
+use crate::ui::{self, Button, Kind, Tone};
 use anyhow::{Context, Result, anyhow};
-use eframe::egui::{self, RichText, Stroke, StrokeKind, Vec2};
+use eframe::egui::{self, Align, Layout, Stroke, StrokeKind, Vec2};
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::Duration;
@@ -20,7 +21,10 @@ use ts_data::report::{MAX_COMMENT, Report, ReportError};
 const LAYOUT: Vec2 = Vec2::new(860.0, 640.0);
 /// Share of the height of the game.
 const SIZE: f32 = 0.6;
-const ERROR: egui::Color32 = egui::Color32::from_rgb(0xE8, 0x7A, 0x5C);
+const PICTURE: f32 = 328.0;
+const READING: f32 = 64.0;
+const COMMENT: f32 = 68.0;
+const COMMENT_LINES: usize = 3;
 
 fn folder(paths: &AppPaths) -> PathBuf {
     paths.cache_dir.join("report")
@@ -85,7 +89,7 @@ pub fn run(paths: AppPaths) -> Result<()> {
         renderer: eframe::Renderer::Glow,
         viewport: egui::ViewportBuilder::default()
             .with_title(title)
-            .with_icon(ui_kit::window_icon())
+            .with_icon(crate::ui_kit::window_icon())
             .with_inner_size(LAYOUT)
             .with_decorations(false)
             .with_resizable(false)
@@ -97,7 +101,7 @@ pub fn run(paths: AppPaths) -> Result<()> {
         title,
         options,
         Box::new(move |cc| {
-            ui_kit::apply(&cc.egui_ctx);
+            theme::apply(&cc.egui_ctx);
             if !ts_platform::system::place_own_window(&own, rect, hide_from_captures) {
                 tracing::warn!("report: window not placed on the game screen");
             }
@@ -190,41 +194,51 @@ impl ReportApp {
         let sending = matches!(self.state, State::Sending(_));
         let mut close = !sending && ui.input(|i| i.key_pressed(egui::Key::Escape));
         let full = ui.max_rect();
-        ui.painter().rect_stroke(full, 0.0, Stroke::new(1.0, BORDER), StrokeKind::Inside);
-        let inside = egui::UiBuilder::new().max_rect(full.shrink2(Vec2::new(24.0, 18.0)));
-        ui.scope_builder(inside, |ui| {
-            ui.label(RichText::new(self.t("title")).font(ui_kit::display(20.0)).color(GOLD));
-            ui.label(RichText::new(self.t("hint")).color(MUTED));
-            ui.add_space(10.0);
+        let (header, rest) = full.split_top_bottom_at_y(full.top() + size::TOOLBAR);
+        let (body, footer) = rest.split_top_bottom_at_y(full.bottom() - size::TOOLBAR);
+        for bar in [header, footer] {
+            ui.painter().rect_filled(bar, 0.0, color::PANEL);
+        }
+        for y in [header.bottom(), footer.top()] {
+            ui.painter().hline(full.x_range(), y, theme::border());
+        }
+        ui.painter().rect_stroke(full, 0.0, theme::border(), StrokeKind::Inside);
+        let line = Layout::left_to_right(Align::Center);
+        let inside = |rect: egui::Rect| egui::UiBuilder::new().max_rect(rect.shrink2(Vec2::new(space::L, 0.0)));
+        ui.scope_builder(inside(header).layout(line), |ui| ui::title(ui, self.t("title")));
+        ui.scope_builder(inside(body), |ui| {
+            ui.add_space(space::M);
+            ui::hint(ui, self.t("hint"));
             self.picture(ui);
-            ui.add_space(8.0);
             self.facts(ui);
-            ui.add_space(10.0);
-            let editable = matches!(self.state, State::Draft(_));
-            let field = egui::TextEdit::multiline(&mut self.report.comment)
-                .hint_text(self.texts.get("report.comment"))
-                .char_limit(MAX_COMMENT)
-                .desired_rows(3)
-                .desired_width(f32::INFINITY);
-            // A long comment scrolls: the buttons stay in the window.
-            egui::ScrollArea::vertical().id_salt("comment").max_height(68.0).show(ui, |ui| ui.add_enabled(editable, field));
-            ui.add_space(10.0);
-            close |= self.buttons(ui);
+            self.comment(ui);
         });
+        ui.scope_builder(inside(footer).layout(Layout::right_to_left(Align::Center)), |ui| close |= self.buttons(ui));
         close
+    }
+
+    fn comment(&mut self, ui: &mut egui::Ui) {
+        let editable = matches!(self.state, State::Draft(_));
+        let field = egui::TextEdit::multiline(&mut self.report.comment)
+            .hint_text(self.texts.get("report.comment"))
+            .char_limit(MAX_COMMENT)
+            .margin(egui::Margin::same(space::S as i8))
+            .desired_rows(COMMENT_LINES)
+            .desired_width(f32::INFINITY);
+        egui::ScrollArea::vertical().id_salt("comment").max_height(COMMENT).show(ui, |ui| ui.add_enabled(editable, field));
     }
 
     fn picture(&mut self, ui: &mut egui::Ui) {
         let texture =
             self.texture.get_or_insert_with(|| ui.ctx().load_texture("report", self.picture.clone(), egui::TextureOptions::LINEAR));
         let size = texture.resolution_vec2();
-        let shown = size * (ui.available_width() / size.x).min(312.0 / size.y);
+        let shown = size * (ui.available_width() / size.x).min(PICTURE / size.y);
         let area = ui.add(egui::Image::new((texture.id(), shown)));
-        ui.painter().rect_stroke(area.rect, 0.0, Stroke::new(1.0, BORDER), StrokeKind::Outside);
+        ui.painter().rect_stroke(area.rect, 0.0, theme::border(), StrokeKind::Outside);
         // The cursor is not in a capture.
         let [x, y] = self.report.cursor.map(|v| v as f32);
         let at = area.rect.min + Vec2::new(x, y) * (shown.x / size.x);
-        ui.painter().circle_stroke(at, 6.0, Stroke::new(2.0, GOLD));
+        ui.painter().circle_stroke(at, space::S, Stroke::new(size::MARK, color::ACCENT));
     }
 
     /// The rest of what is sent, in full.
@@ -242,42 +256,44 @@ impl ReportApp {
             r.interface_language,
             r.game_mode,
         );
-        ui.label(RichText::new(line).size(12.5).color(MUTED));
-        egui::ScrollArea::vertical().max_height(70.0).auto_shrink([false, true]).show(ui, |ui| {
-            ui.label(RichText::new(&r.reading).monospace().size(12.0).color(TEXT));
+        ui::caption(ui, &line);
+        egui::ScrollArea::vertical().max_height(READING).auto_shrink([false, true]).show(ui, |ui| {
+            ui.label(egui::RichText::new(&r.reading).font(theme::mono()).color(color::TEXT));
         });
     }
 
-    /// `true` when the window must close.
     fn buttons(&mut self, ui: &mut egui::Ui) -> bool {
-        let mut close = false;
-        ui.horizontal(|ui| match &self.state {
+        let left = Layout::left_to_right(Align::Center);
+        let failed = match &self.state {
             State::Sent => {
-                close = ui.button(self.t("close")).clicked();
-                ui.label(self.t("sent"));
+                let close = ui::button(ui, self.t("close")).clicked();
+                ui.with_layout(left, |ui| ui::status(ui, Tone::Success, self.t("sent")));
+                return close;
             }
             State::Sending(_) => {
-                ui.spinner();
-                ui.label(self.t("sending"));
+                ui.with_layout(left, |ui| {
+                    ui.add(egui::Spinner::new().size(size::ICON).color(color::TEXT_SECONDARY));
+                    ui::hint(ui, self.t("sending"));
+                });
+                return false;
             }
-            State::Draft(failed) => {
-                let problem = match failed {
-                    _ if self.address.is_empty() => Some("no_address"),
-                    Some(ReportError::Limited) => Some("limited"),
-                    Some(ReportError::Failed(_)) => Some("failed"),
-                    None => None,
-                };
-                let send = ui.add_enabled(!self.address.is_empty(), egui::Button::new(self.t("send"))).clicked();
-                close = ui.button(self.t("cancel")).clicked();
-                if let Some(key) = problem {
-                    ui.label(RichText::new(self.texts.get(&format!("report.{key}"))).color(ERROR));
-                }
-                if send {
-                    let ctx = ui.ctx().clone();
-                    self.send(&ctx);
-                }
-            }
-        });
+            State::Draft(failed) => failed,
+        };
+        let problem = match failed {
+            _ if self.address.is_empty() => Some("no_address"),
+            Some(ReportError::Limited) => Some("limited"),
+            Some(ReportError::Failed(_)) => Some("failed"),
+            None => None,
+        };
+        let send = ui.add_enabled(!self.address.is_empty(), Button::new(self.t("send")).kind(Kind::Primary)).clicked();
+        let close = ui::button(ui, self.t("cancel")).clicked();
+        if let Some(key) = problem {
+            ui.with_layout(left, |ui| ui::status(ui, Tone::Error, self.texts.get(&format!("report.{key}"))));
+        }
+        if send {
+            let ctx = ui.ctx().clone();
+            self.send(&ctx);
+        }
         close
     }
 }
@@ -285,7 +301,6 @@ impl ReportApp {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ui_kit::GROUND;
     use ts_core::Locale;
 
     fn draft() -> (Report, Vec<u8>) {
@@ -354,8 +369,8 @@ mod tests {
             }
             app.state = state;
             let ctx = egui::Context::default();
-            ui_kit::apply(&ctx);
-            let canvas = crate::snapshot::Snapshot::new(ctx).render((LAYOUT.x as u32 * 2, LAYOUT.y as u32 * 2), 2.0, GROUND, |ui| {
+            theme::apply(&ctx);
+            let canvas = crate::snapshot::Snapshot::new(ctx).render((LAYOUT.x as u32 * 2, LAYOUT.y as u32 * 2), 2.0, color::WINDOW, |ui| {
                 app.draw(ui);
             });
             let origin = ts_platform::Point::new(0, 0);
