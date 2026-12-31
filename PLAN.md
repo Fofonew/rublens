@@ -924,7 +924,7 @@ Service that receives them, on a home server behind a reverse proxy that does th
 The application only talks to an `https` address (`report.url`). The service refuses any unknown field, limits each
 sender, and never writes an address (the access log of the proxy is turned off). See `server/README.md`.
 
-## Redesign of the windows (2026-12-31)
+## Redesign of the windows (1.0.0, 2026-12-31)
 
 Rules and values are in `DESIGN.md`; the code is in `theme.rs` (values) and `ui/` (components). Settings, ammo chart,
 reports, raid map and overlay were redone in that order, one commit each. `ui_kit.rs`, the previous kit, is gone.
