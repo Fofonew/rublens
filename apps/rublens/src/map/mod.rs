@@ -1992,6 +1992,59 @@ mod tests {
     }
 
     #[test]
+    fn a_long_quest_name_stays_in_the_panel() {
+        let mut app = app();
+        let mut map = loaded("customs");
+        let name = "The Survivalist Path - Unprotected but Dangerous, and then some more words";
+        map.quests = vec![ts_map::markers::Quest { name: name.into(), ..quest("long", Vec::new()) }];
+        app.take_map(map);
+        app.panel = Some(Panel::Quests);
+        let screen_rect = Some(Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(700.0, 500.0)));
+        let ctx = app.ctx.clone();
+        let mut names = 0;
+        for _ in 0..3 {
+            let mut output = ctx.run_ui(egui::RawInput { screen_rect, ..Default::default() }, |ui| {
+                app.draw(ui);
+            });
+            output.textures_delta.clear();
+            for shape in &output.shapes {
+                if let egui::Shape::Text(t) = &shape.shape
+                    && t.galley.text() == name
+                {
+                    names += 1;
+                    assert!(t.visual_bounding_rect().right() < 692.0, "{:?}", t.visual_bounding_rect());
+                }
+            }
+        }
+        assert!(names > 0);
+    }
+
+    #[test]
+    fn a_field_keeps_the_keyboard_when_the_map_arrives() {
+        for key in ["customs", "woods"] {
+            let mut app = app();
+            app.panel = Some(Panel::Quests);
+            let focused = |app: &MapApp| app.ctx.memory(|m| m.focused());
+            let y = (40..90).step_by(4).find(|y| {
+                click(&mut app, egui::pos2(560.0, *y as f32));
+                focused(&app).is_some()
+            });
+            assert!(y.is_some());
+            let field = focused(&app);
+            app.take_map(loaded(key));
+            let screen_rect = Some(Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(700.0, 500.0)));
+            for _ in 0..3 {
+                let input = egui::RawInput { screen_rect, focused: true, ..Default::default() };
+                let mut output = app.ctx.clone().run_ui(input, |ui| {
+                    app.draw(ui);
+                });
+                output.textures_delta.clear();
+            }
+            assert_eq!(focused(&app), field, "{key}");
+        }
+    }
+
+    #[test]
     fn a_click_on_a_field_asks_for_the_keyboard() {
         for (panel, heights) in [(Panel::Squad, 100..260), (Panel::Quests, 40..80)] {
             let mut app = app();

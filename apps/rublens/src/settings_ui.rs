@@ -882,7 +882,7 @@ pub fn readme_shots(dir: &std::path::Path) -> Result<()> {
 }
 
 /// Size of the documentation images, at twice the size of the window.
-const WINDOW: (u32, u32) = (2120, 1520);
+const WINDOW: (u32, u32) = (2480, 1600);
 
 /// Renders the character and card tabs into `dir`, offscreen.
 fn shots(dir: &std::path::Path, intel_center_level: Option<u8>, ui: Locale, prefix: &str) -> Result<()> {

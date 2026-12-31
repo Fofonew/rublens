@@ -248,6 +248,7 @@ impl MapApp {
                     let mut on = self.quests_on.contains(&q.id);
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = space::XS;
+                        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
                         if ui::checkbox(ui, &mut on, "").on_hover_text(self.t("quest_tick")).changed() {
                             ticked = Some((q.id.clone(), on));
                         }

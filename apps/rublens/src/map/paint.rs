@@ -162,6 +162,11 @@ fn outlined(p: &Painter, at: Pos2, align: Align2, text: &str, size: f32, color: 
     p.text(at, align, text, FontId::proportional(size), color);
 }
 
+fn apart(ui: &egui::Ui, name: &str, rect: Rect) -> egui::Ui {
+    let builder = egui::UiBuilder::new().layer_id(ui.layer_id()).max_rect(rect).style(ui.style().clone());
+    egui::Ui::new(ui.ctx().clone(), ui.scope_id().with(name), builder)
+}
+
 fn banner(p: &Painter, top: Pos2, text: &str) {
     let text = p.layout_no_wrap(text.to_owned(), theme::body(), color::TEXT);
     let rect = Align2::CENTER_TOP.anchor_size(top, text.size() + Vec2::new(2.0 * space::M, 2.0 * space::S));
@@ -234,8 +239,7 @@ impl MapApp {
                 false => (Tone::Error, self.t("no_map"), Some(self.t("retry"))),
             };
             let room = Rect::from_min_max(Pos2::new(screen.left(), screen.center().y - 48.0), self.clear(screen).max);
-            let again = ui.scope_builder(egui::UiBuilder::new().max_rect(room), |ui| ui::placeholder(ui, tone, text, action)).inner;
-            if again {
+            if ui::placeholder(&mut apart(ui, "no map", room), tone, text, action) {
                 self.load_wanted();
             }
             return;
@@ -301,6 +305,12 @@ impl MapApp {
             (None, None) => on_the_way(),
         };
         let credit = self.t("credit").replace("{}", &map.meta.author);
+        let right = self.clear(screen).right() - space::S;
+        let room = right - (screen.left() + FLOORS + 2.0 * space::S);
+        let credit = match credit.rsplit_once(" · ") {
+            Some((source, license)) if text_size(&p, &credit, 12.0).x > room => format!("{source}\n{license}"),
+            _ => credit,
+        };
         outlined(
             &p,
             self.clear(screen).right_bottom() - Vec2::new(space::S, space::XS),
@@ -632,7 +642,7 @@ impl MapApp {
         let rect = Rect::from_min_max(Pos2::new(corner.x, corner.y - height), Pos2::new(corner.x + FLOORS, corner.y));
         ui.interact(rect, ui.scope_id().with("floors ground"), Sense::CLICK | Sense::DRAG);
         ui.painter().rect(rect, radius::PANEL, color::PANEL, theme::border(), StrokeKind::Inside);
-        let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink(space::XS)).id_salt("floors"));
+        let mut ui = apart(ui, "floors", rect.shrink(space::XS));
         ui.spacing_mut().item_spacing.y = 0.0;
         egui::ScrollArea::vertical().auto_shrink(false).show(&mut ui, |ui| {
             if me {

@@ -414,13 +414,21 @@ fn mate_row(ui: &mut egui::Ui, glyph: Glyph, ink: Color32, name: &str, place: &s
         Glyph::Target => target(ui.painter(), at, 5.0, ink),
     }
     let left = rect.left() + space::XL + space::S;
-    let line = |text: &str, font: egui::FontId, ink: Color32, y: f32| {
+    let line = |text: &str, font: egui::FontId, ink: Color32, y: f32| -> bool {
         let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), font, ink);
         job.wrap = egui::text::TextWrapping::truncate_at_width(rect.right() - space::S - left);
         let text = ui.painter().layout_job(job);
+        let cut = text.elided;
         ui.painter().galley(Pos2::new(left, y - text.size().y / 2.0), text, ink);
+        cut
     };
-    line(name, theme::strong(), color::TEXT, rect.top() + 12.0);
-    line(place, theme::small(), color::TEXT_SECONDARY, rect.top() + 28.0);
-    r.on_hover_text(tip)
+    let cut = line(name, theme::strong(), color::TEXT, rect.top() + 12.0);
+    let cut = line(place, theme::small(), color::TEXT_SECONDARY, rect.top() + 28.0) || cut;
+    let r = r.on_hover_text(tip);
+    if cut {
+        let whole = format!("{name}\n{place}");
+        r.on_hover_text(&whole).on_disabled_hover_text(whole)
+    } else {
+        r
+    }
 }
