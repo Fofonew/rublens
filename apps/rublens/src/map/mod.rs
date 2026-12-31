@@ -20,7 +20,8 @@ mod views;
 mod worker;
 
 use crate::i18n::Texts;
-use crate::ui_kit::{self, GROUND, window_icon};
+use crate::theme::{self, color};
+use crate::window::window_icon;
 use crate::window_place::Anchor;
 use anyhow::{Result, anyhow};
 use crossbeam_channel::{Receiver, Sender, unbounded};
@@ -126,7 +127,7 @@ pub fn run(paths: AppPaths) -> Result<()> {
         title,
         options,
         Box::new(move |cc| {
-            ui_kit::apply(&cc.egui_ctx);
+            theme::apply(&cc.egui_ctx);
             let window = QuietWindow::find(title);
             match window {
                 Some(w) => {
@@ -897,7 +898,7 @@ impl MapApp {
         } else {
             self.edges(ui, full);
         }
-        ui.painter().rect_stroke(full, 0.0, egui::Stroke::new(1.0, paint::BORDER), egui::StrokeKind::Inside);
+        ui.painter().rect_stroke(full, 0.0, theme::border(), egui::StrokeKind::Inside);
 
         if let Some(w) = self.window {
             if self.standard_now {
@@ -1201,7 +1202,7 @@ fn icons(paths: &AppPaths, locale: Locale, key: &str, open: &str, file: &std::pa
 
 fn offscreen(settings: &Settings, paths: &AppPaths, locale: Locale, key: &str) -> Result<MapApp> {
     let ctx = egui::Context::default();
-    ui_kit::apply(&ctx);
+    theme::apply(&ctx);
     let mut app = MapApp::new(settings, paths, locale, ctx);
     app.wanted = key.to_owned();
     app.take_map(app.source.load(key)?);
@@ -1210,7 +1211,7 @@ fn offscreen(settings: &Settings, paths: &AppPaths, locale: Locale, key: &str) -
 
 fn shoot(mut app: MapApp, size: (u32, u32), file: &std::path::Path) -> Result<()> {
     const SCALE: f32 = 2.0;
-    let canvas = crate::snapshot::Snapshot::new(app.ctx.clone()).render(size, SCALE, GROUND, |ui| {
+    let canvas = crate::snapshot::Snapshot::new(app.ctx.clone()).render(size, SCALE, color::WINDOW, |ui| {
         app.draw(ui);
         // Movements are finished at once.
         while app.view.as_mut().is_some_and(|v| v.animate(0.1)) {}
@@ -1268,7 +1269,7 @@ mod tests {
         let looks = [("closed", 0, (3000, 1800)), ("open", 5, (3000, 1800)), ("small", 2, (1000, 1200))];
         for (key, (look, open, size)) in keys.split(',').flat_map(|k| looks.map(|l| (k, l))) {
             let ctx = egui::Context::default();
-            ui_kit::apply(&ctx);
+            theme::apply(&ctx);
             let mut app = MapApp::new(&settings, &paths, Locale::Fr, ctx);
             app.counts = progress.objectives.clone();
             app.source.progress = Some(ts_core::Progress { objectives: Counts::default(), ..progress.clone() });
@@ -2138,7 +2139,7 @@ mod tests {
         }
         assert_eq!(app.roster.members().len(), 4);
         let ctx = app.ctx.clone();
-        crate::snapshot::Snapshot::new(ctx).render((600, 600), 1.0, GROUND, |ui| {
+        crate::snapshot::Snapshot::new(ctx).render((600, 600), 1.0, color::WINDOW, |ui| {
             app.draw(ui);
         });
         assert_eq!(app.map_name("streets-of-tarkov"), "Streets of Tarkov");

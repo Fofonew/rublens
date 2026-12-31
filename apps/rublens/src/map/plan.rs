@@ -4,10 +4,10 @@
 use super::cards::picture_of;
 use super::icons::{self, Icon};
 use super::load::Loaded;
-use super::paint::{MUTED, TEXT};
 use super::{MapApp, mtime_of};
-use crate::ui_kit::{self, BORDER, GOLD, GREEN, WARNING};
-use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Vec2};
+use crate::theme::{self, color, radius, size, space};
+use crate::ui::{self, Button, Kind, Tone};
+use eframe::egui::{self, Align2, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Vec2};
 use std::collections::{HashMap, HashSet};
 use ts_core::Counts;
 use ts_core::progress::Step;
@@ -23,7 +23,15 @@ const COLUMNS: usize = 4;
 const TILE: f32 = 70.0;
 
 /// Height of the name of a quest.
-const QUEST_ROW: f32 = 32.0;
+const QUEST_ROW: f32 = size::ROW;
+
+fn progress(done: bool, so_far: u32) -> egui::Color32 {
+    match (done, so_far) {
+        (true, _) => color::SUCCESS,
+        (false, 0) => color::TEXT_SECONDARY,
+        (false, _) => color::TEXT,
+    }
+}
 
 /// Identifier of the row of a quest.
 pub(super) fn quest_id(quest: &str) -> egui::Id {
@@ -190,25 +198,29 @@ impl MapApp {
         let pointed = ui.input(|i| i.pointer.latest_pos()).is_some_and(|at| Self::panel_place(body).contains(at));
         let layout = self.plan_layout(pointed);
         Self::panel(ui, body, |ui| {
-            ui.spacing_mut().item_spacing.y = 2.0;
-            let title = |ui: &mut egui::Ui, text: String| ui.label(RichText::new(text).color(GOLD).font(ui_kit::display(13.5)));
+            ui.spacing_mut().item_spacing.y = 0.0;
+            let title = |ui: &mut egui::Ui, text: String| ui.label(RichText::new(text).font(theme::strong()));
             let quest = |id: &String| self.map.iter().flat_map(|m| &m.quests).find(|q| q.id == *id);
             let to_do: Vec<&Quest> = layout.to_do.iter().filter_map(quest).collect();
             if to_do.is_empty() {
                 title(ui, self.t("plan").to_owned());
                 let hint = if self.source.progress.is_none() { "quests_need_token" } else { "plan_none" };
-                ui.label(RichText::new(self.t(hint)).color(MUTED).size(12.0));
+                ui.add_space(space::XS);
+                ui::hint(ui, self.t(hint));
+                ui.add_space(space::S);
             }
             if let Some(e) = self.send_error {
-                let (key, color) = if e == TrackerError::Token { ("steps_no_right", WARNING) } else { ("steps_later", MUTED) };
-                ui.label(RichText::new(self.t(key)).color(color).size(11.5));
+                let (key, tone) = if e == TrackerError::Token { ("steps_no_right", Tone::Warning) } else { ("steps_later", Tone::Info) };
+                ui::status(ui, tone, self.t(key));
+                ui.add_space(space::S);
             }
             if self.not_saved {
-                ui.label(RichText::new(self.t("steps_not_saved")).color(WARNING).size(11.5));
+                ui::status(ui, Tone::Warning, self.t("steps_not_saved"));
+                ui.add_space(space::S);
             }
             if !layout.pack.is_empty() {
                 title(ui, self.t("bring_title").to_owned());
-                ui.add_space(2.0);
+                ui.add_space(space::XS);
                 for line in layout.pack.chunks(COLUMNS) {
                     let width = ui.available_width();
                     let (row, _) = ui.allocate_exact_size(Vec2::new(width, TILE), Sense::hover());
@@ -220,31 +232,31 @@ impl MapApp {
                         }
                     }
                 }
-                ui.add_space(6.0);
+                ui.add_space(space::S);
             }
             if !to_do.is_empty() {
                 ui.horizontal(|ui| {
                     title(ui, self.t("plan_steps").replace("{}", &self.to_do().count().to_string()));
                     let all = to_do.iter().all(|q| self.plan_open.contains(&q.id));
-                    let text = RichText::new(self.t(if all { "plan_fold" } else { "plan_unfold" })).color(MUTED).size(11.5);
+                    let text = self.t(if all { "plan_fold" } else { "plan_unfold" });
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.add(egui::Button::new(text).frame(false)).clicked() {
+                        if ui.add(Button::new(text).kind(Kind::Quiet)).clicked() {
                             turned = to_do.iter().filter(|q| self.plan_open.contains(&q.id) == all).map(|q| q.id.clone()).collect();
                         }
                     });
                 });
-                ui.add_space(2.0);
             }
             let done: Vec<&Quest> = layout.done.iter().filter_map(quest).collect();
             let count = to_do.len();
             for (n, q) in to_do.into_iter().chain(done).enumerate() {
                 if n == count {
-                    ui.add_space(10.0);
+                    ui.add_space(space::M);
                     title(ui, self.t("plan_done").to_owned());
-                    ui.add_space(2.0);
+                    ui.add_space(space::XS);
                 }
                 let open = self.plan_open.contains(&q.id);
-                let block = egui::Frame::new().fill(Color32::from_white_alpha(if open { 12 } else { 6 })).corner_radius(5.0);
+                let block = egui::Frame::new().corner_radius(radius::CONTROL);
+                let block = if open { block.fill(color::HOVER) } else { block };
                 let block = block.show(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
                     if self.quest_row(ui, q, open, &mut wanted).clicked() {
@@ -258,12 +270,11 @@ impl MapApp {
                             go = Some((Some(q.id.clone()), goal.places.clone()));
                         }
                     }
-                    ui.add_space(6.0);
+                    ui.add_space(space::XS);
                 });
                 if block.response.contains_pointer() {
                     hovered = Some(q.id.clone());
                 }
-                ui.add_space(2.0);
             }
         });
         self.want_pictures(wanted);
@@ -313,15 +324,13 @@ impl MapApp {
         let need = &packed.need;
         let r = ui.interact(rect.shrink(1.0), ui.scope_id().with(("tile", need.key, &need.items)), Sense::click());
         let p = ui.painter();
-        if r.hovered() {
-            p.rect_filled(rect.shrink(1.0), 4.0, Color32::from_white_alpha(14));
-        }
+        ui::row_ground(ui, rect.shrink(1.0), &r, false);
         let picture = Rect::from_center_size(Pos2::new(rect.center().x, rect.top() + 4.0 + PICTURE / 2.0), Vec2::splat(PICTURE));
         self.picture(p, need.items.first().and_then(|id| picture_of(id, true)), picture, false, wanted);
         let have = owned(need, &self.stash);
         let ready = have >= need.count;
         if ready {
-            p.rect_stroke(picture, 3.0, Stroke::new(1.5, GREEN), StrokeKind::Outside);
+            p.rect_stroke(picture, space::XS, Stroke::new(size::FOCUS, color::SUCCESS), StrokeKind::Outside);
         }
         // Without a look at the stash, nothing is known to be missing.
         let count = match (self.stash.is_empty(), need.key) {
@@ -331,31 +340,31 @@ impl MapApp {
             (false, _) => Some(format!("{}/{}", have.min(need.count), need.count)),
         };
         if let Some(count) = count {
-            let color = if ready { GREEN } else { GOLD };
-            let galley = p.layout_no_wrap(count, FontId::proportional(11.5), color);
+            let ink = if ready { color::SUCCESS } else { color::TEXT };
+            let galley = p.layout_no_wrap(count, theme::mono(), ink);
             let back = Align2::RIGHT_BOTTOM.anchor_size(picture.right_bottom() + Vec2::splat(2.0), galley.size() + Vec2::new(5.0, 1.0));
-            p.rect_filled(back, 3.0, ui_kit::FIELD);
-            p.galley(back.min + Vec2::new(2.5, 0.5), galley, color);
+            p.rect_filled(back, space::XS, color::WINDOW);
+            p.galley(back.min + Vec2::new(2.5, 0.5), galley, ink);
         }
         if need.key {
-            icons::draw(p, Icon::Key, picture.left_top() + Vec2::splat(6.0), 12.0, TEXT);
+            icons::draw(p, Icon::Key, picture.left_top() + Vec2::splat(6.0), 12.0, color::TEXT);
         }
-        let mut name = egui::text::LayoutJob::simple_singleline(need.name.clone(), FontId::proportional(10.5), MUTED);
+        let mut name = egui::text::LayoutJob::simple_singleline(need.name.clone(), theme::small(), color::TEXT_SECONDARY);
         name.wrap = egui::text::TextWrapping::truncate_at_width(rect.width() - 4.0);
         let name = p.layout_job(name);
-        p.galley(Pos2::new(rect.center().x - name.size().x / 2.0, picture.bottom() + 5.0), name, MUTED);
+        p.galley(Pos2::new(rect.center().x - name.size().x / 2.0, picture.bottom() + space::XS), name, color::TEXT_SECONDARY);
         r.on_hover_ui(|ui| {
             let mut title = need.name.clone();
             if need.others > 0 {
                 title = format!("{title} {}", self.t("bring_others").replace("{}", &need.others.to_string()));
             }
-            ui.label(RichText::new(title).strong());
+            ui.label(RichText::new(title).font(theme::strong()));
             if !self.stash.is_empty() {
                 let text = self.t("in_stash").replace("{have}", &have.to_string()).replace("{need}", &need.count.to_string());
-                ui.label(RichText::new(text).color(if ready { GREEN } else { GOLD }).size(12.0));
+                ui::status(ui, if ready { Tone::Success } else { Tone::Neutral }, &text);
             }
             for quest in &packed.quests {
-                ui.label(RichText::new(quest).color(MUTED).size(12.0));
+                ui::caption(ui, quest);
             }
         })
     }
@@ -367,42 +376,27 @@ impl MapApp {
         let r = ui.interact(rect, quest_id(&q.id), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
         r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, open, &q.name));
         let p = ui.painter();
-        if r.hovered() {
-            p.rect_filled(rect, 5.0, Color32::from_white_alpha(14));
-        }
+        ui::row_ground(ui, rect, &r, false);
         let y = rect.center().y;
         let portrait = Rect::from_center_size(Pos2::new(rect.left() + 19.0, y), Vec2::splat(22.0));
         self.picture(p, picture_of(&q.trader, false), portrait, true, wanted);
-        let arrow = Pos2::new(rect.right() - 13.0, y);
-        let tips = if open { [(-4.0, -2.0), (0.0, 2.0), (4.0, -2.0)] } else { [(-2.0, -4.0), (2.0, 0.0), (-2.0, 4.0)] };
-        let color = if r.hovered() { TEXT } else { MUTED };
-        p.line(tips.map(|(x, y)| arrow + Vec2::new(x, y)).to_vec(), Stroke::new(1.5, color));
+        let arrow = Pos2::new(rect.right() - space::M, y);
+        let ink = if r.hovered() || r.has_focus() { color::TEXT } else { color::TEXT_SECONDARY };
+        ui::paint_icon(p, if open { ui::Icon::ChevronDown } else { ui::Icon::ChevronRight }, arrow, ink);
         let steps = || q.goals.iter().filter(|g| !g.steps.is_empty());
         let (done, all) = match steps().next() {
             // A single number says more than one step out of one.
             Some(only) if steps().count() == 1 => (only.so_far(&self.counts), only.needed()),
             _ => (steps().filter(|g| g.is_done(&self.counts)).count() as u32, steps().count() as u32),
         };
-        let color = if done == all {
-            GREEN
-        } else if done > 0 {
-            GOLD
-        } else {
-            MUTED
-        };
-        let number = p.text(
-            rect.right_center() - Vec2::new(25.0, 0.0),
-            Align2::RIGHT_CENTER,
-            format!("{done}/{all}"),
-            FontId::proportional(11.5),
-            color,
-        );
+        let ink = progress(done == all, done);
+        let number = p.text(rect.right_center() - Vec2::new(25.0, 0.0), Align2::RIGHT_CENTER, format!("{done}/{all}"), theme::mono(), ink);
         let left = portrait.right() + 8.0;
-        let mut name = egui::text::LayoutJob::simple_singleline(q.name.clone(), FontId::proportional(13.0), TEXT);
+        let mut name = egui::text::LayoutJob::simple_singleline(q.name.clone(), theme::body(), color::TEXT);
         name.wrap = egui::text::TextWrapping::truncate_at_width(number.left() - 8.0 - left);
         let name = p.layout_job(name);
         let cut = name.elided;
-        p.galley(Pos2::new(left, y - name.size().y / 2.0), name, TEXT);
+        p.galley(Pos2::new(left, y - name.size().y / 2.0), name, color::TEXT);
         if cut { r.on_hover_text(&q.name) } else { r }
     }
 
@@ -414,9 +408,9 @@ impl MapApp {
         let done = goal.is_done(&self.counts);
         let text = if goal.text.is_empty() { self.layer_name(Layer::Quest) } else { &goal.text };
         let mut job = egui::text::LayoutJob::default();
-        let color = if done { MUTED } else { TEXT };
-        let strike = if done { Stroke::new(1.0, MUTED) } else { Stroke::NONE };
-        let format = egui::TextFormat { font_id: FontId::proportional(12.0), color, strikethrough: strike, ..Default::default() };
+        let ink = if done { color::TEXT_SECONDARY } else { color::TEXT };
+        let strike = if done { Stroke::new(size::BORDER, ink) } else { Stroke::NONE };
+        let format = egui::TextFormat { font_id: theme::small(), color: ink, strikethrough: strike, ..Default::default() };
         job.append(&self.goal_text(text, goal.optional), 0.0, format);
         let width = ui.available_width();
         job.wrap.max_width = width - LEFT - 30.0;
@@ -429,54 +423,46 @@ impl MapApp {
         let r = ui.interact(rect, id, if placed { Sense::click() } else { Sense::hover() });
         let line = rect.top() + 5.0 + text.size().y.min(16.0) / 2.0;
         if placed {
-            if r.hovered() {
-                ui.painter().rect_filled(rect.shrink2(Vec2::new(3.0, 0.0)), 4.0, Color32::from_white_alpha(12));
-            }
-            let (at, color) = (Pos2::new(rect.right() - 13.0, line), if r.hovered() { GOLD } else { MUTED });
-            let stroke = Stroke::new(1.2, color);
-            ui.painter().circle_stroke(at, 4.0, stroke);
-            for way in [Vec2::X, Vec2::Y, -Vec2::X, -Vec2::Y] {
-                ui.painter().line_segment([at + way * 2.5, at + way * 6.5], stroke);
-            }
+            ui::row_ground(ui, rect.shrink2(Vec2::new(space::XS, 0.0)), &r, false);
+            let shown = if r.hovered() || r.has_focus() { color::TEXT } else { color::TEXT_SECONDARY };
+            ui::paint_icon(ui.painter(), ui::Icon::Target, Pos2::new(rect.right() - space::M, line), shown);
         }
-        ui.painter().galley(Pos2::new(rect.left() + LEFT, rect.top() + 5.0), text, color);
+        ui.painter().galley(Pos2::new(rect.left() + LEFT, rect.top() + 5.0), text, ink);
         // Apart: what is put in it must not move the next step.
         let mut inside = ui.new_child(egui::UiBuilder::new().max_rect(rect).id_salt(id));
         let ui = &mut inside;
-        ui.spacing_mut().button_padding = Vec2::ZERO;
+        ui.spacing_mut().interact_size.y = size::ICON;
         let mut ticked = done;
-        let tick = Rect::from_center_size(Pos2::new(rect.left() + 19.0, line), Vec2::splat(18.0));
-        if ui.put(tick, egui::Checkbox::without_text(&mut ticked)).on_hover_text(self.t("step_tick")).changed() {
+        let tick = Rect::from_center_size(Pos2::new(rect.left() + 19.0, line), Vec2::splat(size::ICON));
+        if ui.put(tick, |ui: &mut egui::Ui| ui::checkbox(ui, &mut ticked, "")).on_hover_text(self.t("step_tick")).changed() {
             *said = whole(goal, &self.counts, ticked);
         }
         if several {
             let row = Rect::from_min_size(Pos2::new(rect.left() + LEFT, rect.bottom() - 5.0 - COUNTER), Vec2::new(98.0, COUNTER));
             let ends = [Rect::from_min_size(row.min, Vec2::splat(COUNTER)), Rect::from_min_max(row.max - Vec2::splat(COUNTER), row.max)];
-            for ((sign, more), place) in [("−", false), ("+", true)].into_iter().zip(ends) {
+            let ways = [(ui::Icon::Minus, false, "step_less"), (ui::Icon::Plus, true, "step_more")];
+            for ((sign, more, name), place) in ways.into_iter().zip(ends) {
                 let next = one(goal, &self.counts, more);
-                let button = egui::Button::new(RichText::new(sign).size(14.0)).stroke(Stroke::new(1.0, BORDER));
-                if ui.add_enabled_ui(!next.is_empty(), |ui| ui.put(place, button)).inner.clicked() {
+                let button = |ui: &mut egui::Ui| {
+                    ui.painter().rect(place, radius::CONTROL, color::RAISED, theme::border(), StrokeKind::Inside);
+                    ui::icon_at(ui, place, id.with(name), sign, false, self.t(name))
+                };
+                if ui.add_enabled_ui(!next.is_empty(), button).inner.clicked() {
                     *said = next;
                 }
             }
             let (so_far, needed) = (goal.so_far(&self.counts), goal.needed());
-            let color = if done {
-                GREEN
-            } else if so_far > 0 {
-                GOLD
-            } else {
-                MUTED
-            };
+            let ink = progress(done, so_far);
             let p = ui.painter();
-            p.text(row.center(), Align2::CENTER_CENTER, format!("{so_far}/{needed}"), FontId::proportional(12.0), color);
+            p.text(row.center(), Align2::CENTER_CENTER, format!("{so_far}/{needed}"), theme::mono(), ink);
             let bar = Rect::from_min_max(
                 Pos2::new(row.right() + 10.0, row.center().y - 2.0),
                 Pos2::new(rect.right() - 30.0, row.center().y + 2.0),
             );
-            p.rect_filled(bar, 2.0, ui_kit::FIELD);
+            p.rect_filled(bar, size::MARK, color::BORDER);
             if so_far > 0 {
                 let filled = bar.width() * so_far as f32 / needed as f32;
-                p.rect_filled(Rect::from_min_size(bar.min, Vec2::new(filled.max(4.0), bar.height())), 2.0, color);
+                p.rect_filled(Rect::from_min_size(bar.min, Vec2::new(filled.max(4.0), bar.height())), size::MARK, ink);
             }
         }
         r.on_hover_text(self.t("step_where")).clicked()

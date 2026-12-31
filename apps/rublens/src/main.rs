@@ -23,8 +23,8 @@ mod snapshot;
 mod stash;
 mod theme;
 mod ui;
-mod ui_kit;
 mod update;
+mod window;
 mod window_place;
 
 use clap::Parser;

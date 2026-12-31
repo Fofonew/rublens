@@ -62,7 +62,7 @@ pub fn run(paths: AppPaths) -> Result<()> {
         renderer: eframe::Renderer::Glow,
         viewport: egui::ViewportBuilder::default()
             .with_title(title)
-            .with_icon(crate::ui_kit::window_icon())
+            .with_icon(crate::window::window_icon())
             .with_inner_size(LAYOUT)
             .with_decorations(false)
             .with_resizable(false)

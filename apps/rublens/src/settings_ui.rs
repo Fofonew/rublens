@@ -11,7 +11,7 @@ use crate::cards;
 use crate::labels;
 use crate::theme::{self, color};
 use crate::ui::{self, Tone};
-use crate::ui_kit::event_hotkey;
+use crate::window::event_hotkey;
 use crate::window_place::PlaceKeeper;
 use anyhow::{Result, anyhow};
 use eframe::egui::{self, RichText};
@@ -78,7 +78,7 @@ pub fn run(paths: AppPaths) -> Result<()> {
         renderer: eframe::Renderer::Glow,
         viewport: egui::ViewportBuilder::default()
             .with_title(title(locale))
-            .with_icon(crate::ui_kit::window_icon())
+            .with_icon(crate::window::window_icon())
             .with_inner_size([1240.0, 800.0])
             .with_min_inner_size(MIN_SIZE),
         ..Default::default()

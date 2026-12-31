@@ -414,6 +414,11 @@ reset_hint = "Remet les réglages par défaut. Vos jetons, niveaux et quêtes so
 preview_shrunk = "Réduit à {} % pour tenir ici."
 
 [map]
+retry = "Réessayer"
+card_close = "Fermer"
+quest_clear = "Effacer la recherche"
+step_less = "Un de moins"
+step_more = "Un de plus"
 window_title = "Rublens – carte"
 loading = "Chargement de la carte…"
 no_map = "Cette carte n'a pas pu être chargée."

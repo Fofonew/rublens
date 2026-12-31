@@ -3,16 +3,14 @@
 use super::view::View;
 use super::{CLOSEST, MapApp, map_area, pins};
 use crate::map::load::{Loaded, Picture};
-pub use crate::ui_kit::{BORDER, MUTED, TEXT};
-use crate::ui_kit::{GOLD, SELECTED};
+use crate::theme::{self, color, data, data::shape as ink, radius, size, space};
+use crate::ui::{self, Icon, Row, Tone};
 use eframe::egui::{self, Align2, Color32, FontId, Mesh, Painter, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, TextureId, Vec2};
 use std::ops::Range;
 use std::sync::Arc;
 use ts_config::MarkerStyle;
 use ts_map::{Layer, Vec3};
 
-const GROUND: Color32 = crate::ui_kit::FIELD;
-pub const SHADE: Color32 = Color32::from_rgba_premultiplied(13, 21, 26, 222);
 /// Light left on the main floor under another one.
 const UNDER: f32 = 0.35;
 /// Opacity of the markers of the other floors.
@@ -24,19 +22,9 @@ pub const REACH: f32 = 13.0;
 /// A position this old (seconds) is as faded as it gets.
 const OLD: f32 = 600.0;
 
-/// One color per mate, far from the gold of the player.
-pub const MATES: [Color32; 10] = [
-    Color32::from_rgb(0x4F, 0xC3, 0xF7),
-    Color32::from_rgb(0xFF, 0x8A, 0x65),
-    Color32::from_rgb(0x81, 0xD9, 0x84),
-    Color32::from_rgb(0xF0, 0x7A, 0xC8),
-    Color32::from_rgb(0xB3, 0x9D, 0xFF),
-    Color32::from_rgb(0x4D, 0xD0, 0xC1),
-    Color32::from_rgb(0xFF, 0x70, 0x70),
-    Color32::from_rgb(0xC6, 0xE0, 0x5A),
-    Color32::from_rgb(0x90, 0xA8, 0xFF),
-    Color32::from_rgb(0xF5, 0xB0, 0xB0),
-];
+const FLOORS: f32 = 176.0;
+const SMALLEST_NAME: f32 = 7.0;
+const PLACE_NAME: std::ops::RangeInclusive<f32> = 12.0..=22.0;
 
 type Shown = ((View, Rect, Option<usize>), Vec<Arc<Mesh>>);
 
@@ -74,21 +62,20 @@ enum Sign {
 
 /// Shape and color of a layer: no two layers share both.
 fn style(layer: Layer) -> (Sign, Color32) {
-    let c = Color32::from_rgb;
     match layer {
-        Layer::ExtractPmc => (Sign::Square, c(0x5A, 0xCB, 0x7C)),
-        Layer::ExtractScav => (Sign::Square, c(0x6C, 0xA8, 0xE8)),
-        Layer::Transit => (Sign::Square, c(0xE8, 0x92, 0x3C)),
-        Layer::Quest => (Sign::Diamond, c(0xF2, 0xD0, 0x4E)),
-        Layer::SpawnPmc => (Sign::Dot, c(0x5A, 0xCB, 0x7C)),
-        Layer::SpawnScav => (Sign::Dot, c(0x6C, 0xA8, 0xE8)),
-        Layer::Boss => (Sign::Diamond, c(0xF0, 0x55, 0x55)),
-        Layer::Lock => (Sign::Circle, c(0xE8, 0xC0, 0x90)),
-        Layer::Switch => (Sign::Circle, c(0xC0, 0x8C, 0xF5)),
-        Layer::Hazard => (Sign::Up, c(0xF0, 0x55, 0x55)),
-        Layer::Gun => (Sign::Down, c(0xE8, 0x92, 0x3C)),
-        Layer::Btr => (Sign::Down, c(0xDA, 0xD7, 0xCF)),
-        Layer::Container => (Sign::Dot, c(0xB8, 0xB0, 0xA0)),
+        Layer::ExtractPmc => (Sign::Square, ink::PMC),
+        Layer::ExtractScav => (Sign::Square, ink::SCAV),
+        Layer::Transit => (Sign::Square, ink::TRANSIT),
+        Layer::Quest => (Sign::Diamond, data::QUEST),
+        Layer::SpawnPmc => (Sign::Dot, ink::PMC),
+        Layer::SpawnScav => (Sign::Dot, ink::SCAV),
+        Layer::Boss => (Sign::Diamond, ink::DANGER),
+        Layer::Lock => (Sign::Circle, ink::LOCK),
+        Layer::Switch => (Sign::Circle, ink::SWITCH),
+        Layer::Hazard => (Sign::Up, ink::DANGER),
+        Layer::Gun => (Sign::Down, ink::TRANSIT),
+        Layer::Btr => (Sign::Down, ink::BTR),
+        Layer::Container => (Sign::Dot, ink::CONTAINER),
     }
 }
 
@@ -96,7 +83,7 @@ fn style(layer: Layer) -> (Sign, Color32) {
 pub fn sign(p: &Painter, layer: Layer, at: Pos2, r: f32, opacity: f32) {
     let (sign, color) = style(layer);
     let fill = color.gamma_multiply(opacity);
-    let edge = Stroke::new(1.2, Color32::from_black_alpha((230.0 * opacity) as u8));
+    let edge = Stroke::new(1.2, theme::outline(0.9 * opacity));
     let polygon = |points: &[(f32, f32)]| {
         p.add(Shape::convex_polygon(points.iter().map(|&(x, y)| at + Vec2::new(x, y) * r).collect(), fill, edge));
     };
@@ -168,15 +155,22 @@ impl Written {
 fn outlined(p: &Painter, at: Pos2, align: Align2, text: &str, size: f32, color: Color32) {
     // Drawn four times: lighter for a faded text, which it would hide.
     let a = f32::from(color.a()) / 255.0;
-    let dark = Color32::from_black_alpha((a * a * 215.0) as u8);
+    let dark = theme::outline(0.84 * a * a);
     for d in [(-1.0, 0.0), (1.0, 0.0), (0.0, -1.0), (0.0, 1.0)] {
         p.text(at + Vec2::from(d), align, text, FontId::proportional(size), dark);
     }
     p.text(at, align, text, FontId::proportional(size), color);
 }
 
+fn banner(p: &Painter, top: Pos2, text: &str) {
+    let text = p.layout_no_wrap(text.to_owned(), theme::body(), color::TEXT);
+    let rect = Align2::CENTER_TOP.anchor_size(top, text.size() + Vec2::new(2.0 * space::M, 2.0 * space::S));
+    p.rect(rect, radius::CONTROL, color::RAISED, theme::border(), StrokeKind::Inside);
+    p.galley(rect.min + Vec2::new(space::M, space::S), text, color::TEXT);
+}
+
 fn text_size(p: &Painter, text: &str, size: f32) -> Vec2 {
-    p.layout_no_wrap(text.to_owned(), FontId::proportional(size), TEXT).size()
+    p.layout_no_wrap(text.to_owned(), FontId::proportional(size), color::TEXT).size()
 }
 
 /// Day and night share a map: compared by image, not by name.
@@ -195,7 +189,7 @@ fn fade(age: f32) -> f32 {
 }
 
 /// Arrow of a player looking toward `heading` (radians, 0 = up).
-fn arrow(p: &Painter, at: Pos2, heading: f32, r: f32, color: Color32, opacity: f32) {
+pub fn arrow(p: &Painter, at: Pos2, heading: f32, r: f32, color: Color32, opacity: f32) {
     let (sin, cos) = heading.sin_cos();
     let turn = |x: f32, y: f32| at + Vec2::new(x * cos - y * sin, x * sin + y * cos) * r;
     let (tip, right, back, left) = (turn(0.0, -1.35), turn(0.95, 1.0), turn(0.0, 0.5), turn(-0.95, 1.0));
@@ -203,7 +197,7 @@ fn arrow(p: &Painter, at: Pos2, heading: f32, r: f32, color: Color32, opacity: f
     // Two halves: the whole arrow is not convex.
     p.add(Shape::convex_polygon(vec![tip, right, back], fill, Stroke::NONE));
     p.add(Shape::convex_polygon(vec![tip, back, left], fill, Stroke::NONE));
-    let edge = Stroke::new(1.6, Color32::from_black_alpha((240.0 * opacity) as u8));
+    let edge = Stroke::new(1.6, theme::outline(0.94 * opacity));
     p.add(Shape::closed_line(vec![tip, right, back, left], edge));
 }
 
@@ -221,22 +215,29 @@ fn floor_order(floors: &[ts_map::Floor]) -> Vec<Option<usize>> {
 }
 
 /// Place shown by a player: a ring around a dot.
-fn target(p: &Painter, at: Pos2, r: f32, color: Color32) {
-    for (width, c) in [(4.5, Color32::from_black_alpha(200)), (2.2, color)] {
+pub fn target(p: &Painter, at: Pos2, r: f32, color: Color32) {
+    for (width, c) in [(4.5, theme::outline(0.78)), (2.2, color)] {
         p.circle_stroke(at, r * 1.5, Stroke::new(width, c));
     }
-    p.circle(at, r * 0.5, color, Stroke::new(1.2, Color32::from_black_alpha(230)));
+    p.circle(at, r * 0.5, color, Stroke::new(1.2, theme::outline(0.9)));
 }
 
 impl MapApp {
     pub(super) fn canvas(&mut self, ui: &mut egui::Ui, screen: Rect) {
-        let response = ui.interact(screen, ui.scope_id().with("canvas"), Sense::click_and_drag());
+        let response = ui.interact(screen, ui.scope_id().with("canvas"), Sense::CLICK | Sense::DRAG);
         self.canvas.screen = Some(screen);
         let p = ui.painter().with_clip_rect(screen);
-        p.rect_filled(screen, 0.0, GROUND);
+        p.rect_filled(screen, 0.0, color::WINDOW);
         let Some(map) = &self.map else {
-            let text = if self.loading { self.t("loading") } else { self.t("no_map") };
-            p.text(screen.center(), Align2::CENTER_CENTER, text, FontId::proportional(15.0), MUTED);
+            let (tone, text, action) = match self.loading {
+                true => (Tone::Neutral, self.t("loading"), None),
+                false => (Tone::Error, self.t("no_map"), Some(self.t("retry"))),
+            };
+            let room = Rect::from_min_max(Pos2::new(screen.left(), screen.center().y - 48.0), self.clear(screen).max);
+            let again = ui.scope_builder(egui::UiBuilder::new().max_rect(room), |ui| ui::placeholder(ui, tone, text, action)).inner;
+            if again {
+                self.load_wanted();
+            }
             return;
         };
 
@@ -280,7 +281,7 @@ impl MapApp {
             self.place_names(&p, map, view, screen, &mut written);
         }
         for v in &self.canvas.trail {
-            p.circle_filled(view.to_screen(screen, map.projection.to_map(*v)), 2.5, Color32::from_rgb(255, 0, 255));
+            p.circle_filled(view.to_screen(screen, map.projection.to_map(*v)), 2.5, color::ERROR);
         }
         self.marks(&p, map, view, screen);
         // The card of a quest has buttons: it stays while the cursor is on it.
@@ -299,6 +300,16 @@ impl MapApp {
             (Some(Hit::Group(_)), None) => None,
             (None, None) => on_the_way(),
         };
+        let credit = self.t("credit").replace("{}", &map.meta.author);
+        outlined(
+            &p,
+            self.clear(screen).right_bottom() - Vec2::new(space::S, space::XS),
+            Align2::RIGHT_BOTTOM,
+            &credit,
+            12.0,
+            color::TEXT_SECONDARY,
+        );
+        let (floor, center) = self.controls(ui, map, screen);
         let (mut asked, mut wanted, mut hover_card) = (None, Vec::new(), None);
         // One card at a time: the one that was opened, else the one pointed at.
         let pinned = self.pinned.and_then(|i| Some((i, place(i)?))).filter(|(_, at)| screen.contains(*at));
@@ -329,8 +340,6 @@ impl MapApp {
         }
         let quest = pointed.and_then(|i| map.markers[i].quest.clone());
 
-        let credit = self.t("credit").replace("{}", &map.meta.author);
-        outlined(&p, screen.right_bottom() - Vec2::new(8.0, 5.0), Align2::RIGHT_BOTTOM, &credit, 10.0, MUTED);
         let notice = match (&map.picture, map.no_data) {
             (Err(e), _) if self.tiles.is_empty() => {
                 tracing::debug!("no image: {e}");
@@ -341,12 +350,18 @@ impl MapApp {
         };
         let notice = if self.loading { Some(self.t("loading")) } else { notice };
         if let Some(text) = notice {
-            outlined(&p, screen.center_top() + Vec2::new(0.0, 10.0), Align2::CENTER_TOP, text, 13.0, TEXT);
+            banner(&p, self.clear(screen).center_top() + Vec2::new(0.0, space::S), text);
         }
         let closed = self.hover_card.is_some() && hover_card.is_none();
         self.hover_card = hover_card;
         self.want_pictures(wanted);
-        self.controls(ui, screen);
+        if let Some(floor) = floor {
+            self.show_floor(floor);
+        }
+        if center {
+            self.floor_of_me();
+            self.center_on_me();
+        }
         if hovered.is_some() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
@@ -394,9 +409,9 @@ impl MapApp {
         let now = ts_core::time::now_unix();
         let mates = self.roster.members().iter().filter_map(|m| {
             let (at, date) = self.mark_here(m, map)?;
-            Some((at, MATES[m.slot % MATES.len()], format!("{} · {}", m.name, self.age((now - date).max(0)))))
+            Some((at, data::MATES[m.slot % data::MATES.len()], format!("{} · {}", m.name, self.age((now - date).max(0)))))
         });
-        let own = self.own_mark(map).map(|at| (at, GOLD, self.t("your_mark").to_owned()));
+        let own = self.own_mark(map).map(|at| (at, color::ACCENT, self.t("your_mark").to_owned()));
         for ([x, z], color, text) in mates.chain(own) {
             let real = view.to_screen(screen, map.projection.to_map(Vec3::new(x, 0.0, z)));
             let at = at_the_edge(real, self.clear(screen));
@@ -420,11 +435,11 @@ impl MapApp {
         if points.len() < 2 {
             return;
         }
-        for (width, color) in [(3.5, Color32::from_black_alpha(150)), (1.6, GOLD.gamma_multiply(0.8))] {
+        for (width, color) in [(3.5, theme::outline(0.59)), (1.6, color::ACCENT.gamma_multiply(0.8))] {
             p.extend(Shape::dashed_line(&points, Stroke::new(width, color), 7.0, 5.0));
         }
         for at in &points[..points.len() - 1] {
-            p.circle(*at, 2.6, GOLD, Stroke::new(1.0, Color32::from_black_alpha(220)));
+            p.circle(*at, 2.6, color::ACCENT, Stroke::new(1.0, theme::outline(0.86)));
         }
     }
 
@@ -462,18 +477,18 @@ impl MapApp {
             let at = view.to_screen(screen, map.projection.to_map(Vec3::new(l.position[0], 0.0, l.position[1])));
             // Written at the scale of the map, within readable sizes.
             let size = l.size / 100.0 * view.zoom * map.projection.scale() * 16.0;
-            if !shown || size < 7.0 || !screen.expand(80.0).contains(at) {
+            if !shown || size < SMALLEST_NAME || !screen.expand(80.0).contains(at) {
                 continue;
             }
             let text = self.texts.find(&format!("places.{}", l.text)).unwrap_or(&l.text);
-            let font = FontId::proportional(size.min(22.0));
+            let font = FontId::proportional(size.clamp(*PLACE_NAME.start(), *PLACE_NAME.end()));
             let angle = l.rotation.to_radians();
             let turn = egui::emath::Rot2::from_angle(angle);
-            let flat = Rect::from_center_size(Pos2::ZERO, p.layout_no_wrap(text.to_owned(), font.clone(), TEXT).size());
+            let flat = Rect::from_center_size(Pos2::ZERO, p.layout_no_wrap(text.to_owned(), font.clone(), color::TEXT).size());
             if !written.free(flat.rotate_bb(turn).translate(at.to_vec2())) {
                 continue;
             }
-            for (d, color) in [(1.0, Color32::from_black_alpha(170)), (0.0, Color32::from_white_alpha(150))] {
+            for (d, color) in [(1.0, theme::outline(0.67)), (0.0, color::TEXT.gamma_multiply(0.6))] {
                 let galley = p.layout_no_wrap(text.to_owned(), font.clone(), color);
                 let half = galley.size() / 2.0;
                 let corner = at - turn * half + Vec2::splat(d);
@@ -581,14 +596,14 @@ impl MapApp {
                 let (at, heading) = place(position, heading);
                 let age = (now - m.seen).max(0);
                 let text = format!("{} · {}", m.name, self.age(age));
-                Some((at, heading, MATES[m.slot % MATES.len()], text, fade(age as f32)))
+                Some((at, heading, data::MATES[m.slot % data::MATES.len()], text, fade(age as f32)))
             })
             .collect();
         if let Some(me) = self.me.as_ref().filter(|_| self.on_raid_map()) {
             let (at, heading) = place([me.position.x, me.position.y, me.position.z], me.heading);
             let age = me.at.elapsed().unwrap_or_default().as_secs();
             let text = format!("{} · {}", self.t("you"), self.age(age as i64));
-            out.push((at, heading, GOLD, text, fade(age as f32)));
+            out.push((at, heading, color::ACCENT, text, fade(age as f32)));
         }
         out
     }
@@ -603,45 +618,35 @@ impl MapApp {
     }
 
     /// Floors, and the way back to the player, over the map.
-    fn controls(&mut self, ui: &mut egui::Ui, screen: Rect) {
-        let mut chosen = None;
-        let mut center = false;
-        if let Some(map) = &self.map {
-            let rows = map.meta.floors.len() + usize::from(!map.meta.floors.is_empty());
-            let rows = rows + usize::from(self.me.is_some() && self.on_raid_map());
-            if rows == 0 {
-                return;
+    fn controls(&self, ui: &mut egui::Ui, map: &Loaded, screen: Rect) -> (Option<Option<usize>>, bool) {
+        let (mut chosen, mut center) = (None, false);
+        let me = self.me.is_some() && self.on_raid_map();
+        let floors = floor_order(&map.meta.floors);
+        let rows = floors.len() + usize::from(me);
+        if rows == 0 {
+            return (None, false);
+        }
+        let around = 2.0 * space::XS;
+        let height = (rows as f32 * size::ROW_DENSE + around).min(screen.height() - 2.0 * space::L);
+        let corner = screen.left_bottom() + Vec2::new(space::S, -space::S);
+        let rect = Rect::from_min_max(Pos2::new(corner.x, corner.y - height), Pos2::new(corner.x + FLOORS, corner.y));
+        ui.interact(rect, ui.scope_id().with("floors ground"), Sense::CLICK | Sense::DRAG);
+        ui.painter().rect(rect, radius::PANEL, color::PANEL, theme::border(), StrokeKind::Inside);
+        let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink(space::XS)).id_salt("floors"));
+        ui.spacing_mut().item_spacing.y = 0.0;
+        egui::ScrollArea::vertical().auto_shrink(false).show(&mut ui, |ui| {
+            if me {
+                center = ui.add(Row::new(self.t("center_on_me"), false).icon(Icon::Target).dense()).clicked();
             }
-            const ROW: f32 = 23.0;
-            let height = (rows as f32 * ROW).min(screen.height() - 30.0);
-            let rect = Rect::from_min_size(Pos2::new(screen.left() + 8.0, screen.bottom() - 8.0 - height), Vec2::new(150.0, height));
-            let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(rect).id_salt("floors"));
-            ui.set_clip_rect(rect.expand(1.0));
-            ui.spacing_mut().item_spacing.y = 2.0;
-            egui::ScrollArea::vertical().auto_shrink(false).show(&mut ui, |ui| {
-                let row = |ui: &mut egui::Ui, on: bool, text: &str| {
-                    let fill = if on { SELECTED } else { SHADE };
-                    let text = egui::RichText::new(text).size(12.0).color(if on { GOLD } else { TEXT });
-                    ui.add(egui::Button::new(text).fill(fill).min_size(Vec2::new(0.0, ROW - 2.0))).clicked()
-                };
-                if self.me.is_some() && self.on_raid_map() {
-                    center = row(ui, false, self.t("center_on_me"));
+            for i in floors {
+                let name = i.map_or_else(|| self.t("main_floor"), |i| self.floor_name(&map.meta.floors[i].name));
+                if ui.add(Row::new(name, self.floor == i).dense()).clicked() {
+                    chosen = Some(i);
                 }
-                for i in floor_order(&map.meta.floors) {
-                    let name = i.map_or_else(|| self.t("main_floor"), |i| self.floor_name(&map.meta.floors[i].name));
-                    if row(ui, self.floor == i, name) {
-                        chosen = Some(i);
-                    }
-                }
-            });
-        }
-        if let Some(floor) = chosen {
-            self.show_floor(floor);
-        }
-        if center {
-            self.floor_of_me();
-            self.center_on_me();
-        }
+            }
+            ui::follow_focus(ui, "floors");
+        });
+        (chosen, center)
     }
 }
 

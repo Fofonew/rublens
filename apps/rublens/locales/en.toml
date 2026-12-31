@@ -414,6 +414,11 @@ reset_hint = "Puts the settings back to default. Your tokens, levels and quests 
 preview_shrunk = "Shrunk to {} % to fit here."
 
 [map]
+retry = "Try again"
+card_close = "Close"
+quest_clear = "Clear the search"
+step_less = "One less"
+step_more = "One more"
 window_title = "Rublens – map"
 loading = "Loading the map…"
 no_map = "This map could not be loaded."

@@ -2,16 +2,16 @@
 //! something left there, and how many things they need.
 
 use super::load::{self, Source};
-use super::paint::{MUTED, TEXT};
 use super::plan::{owned, pack};
 use super::view::View;
 use super::{MapApp, Panel, Ready, map_area};
-use crate::ui_kit::{self, BAR, BORDER, GOLD, SELECTED};
-use eframe::egui::{self, Align2, Color32, ColorImage, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
+use crate::theme::{self, color, space};
+use crate::ui;
+use eframe::egui::{self, Align2, Color32, ColorImage, FontId, Pos2, Rect, Sense, Vec2};
 use ts_map::{Mesh, meta};
 
 pub const HEIGHT: f32 = 104.0;
-const ENTRY: Vec2 = Vec2::new(112.0, 92.0);
+const ENTRY: Vec2 = Vec2::new(136.0, 92.0);
 /// Pictures are made at this size, in pixels.
 const PICTURE: [usize; 2] = [192, 96];
 /// Points looked at along each side of a pixel, to smooth the edges.
@@ -167,11 +167,11 @@ impl MapApp {
     }
 
     pub(super) fn overview_strip(&mut self, ui: &mut egui::Ui, rect: Rect) {
-        ui.painter().rect_filled(rect, 0.0, BAR);
-        ui.painter().hline(rect.x_range(), rect.bottom(), Stroke::new(1.0, BORDER));
+        ui.painter().rect_filled(rect, 0.0, color::PANEL);
+        ui.painter().hline(rect.x_range(), rect.bottom(), theme::border());
         let mut chosen = None;
         let shown = meta::by_key(&self.wanted).map(|m| m.key.as_str());
-        let inner = rect.shrink2(Vec2::new(8.0, 4.0));
+        let inner = rect.shrink2(Vec2::new(space::S, space::XS));
         let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(inner).id_salt("overview"));
         // The wheel goes along the maps: there is no other way to go.
         ui.style_mut().always_scroll_the_only_direction = true;
@@ -193,6 +193,7 @@ impl MapApp {
                     }
                 }
             });
+            ui::follow_focus(ui, "overview");
         });
         if let Some(key) = chosen {
             self.show_map(&key);
@@ -208,11 +209,7 @@ impl MapApp {
         r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, open, &name));
         let (quests, missing) = self.waiting(key);
         let p = ui.painter();
-        if open {
-            p.rect(rect, 5.0, SELECTED, Stroke::new(1.0, GOLD), StrokeKind::Inside);
-        } else if r.hovered() {
-            p.rect_filled(rect, 5.0, Color32::from_white_alpha(12));
-        }
+        ui::row_ground(ui, rect, &r, open);
         let light = if open || r.hovered() || quests > 0 { 1.0 } else { 0.4 };
         if let Some(texture) = self.small.get(key) {
             let [w, h] = PICTURE.map(|v| v as f32);
@@ -227,16 +224,16 @@ impl MapApp {
             let text = p.layout_job(job);
             p.galley(Align2::CENTER_CENTER.anchor_size(Pos2::new(rect.center().x, rect.top() + y), text.size()).min, text, color);
         };
-        line(56.0, name, ui_kit::display(12.5), if quests > 0 || open { TEXT } else { MUTED });
+        line(56.0, name, theme::strong(), if quests > 0 || open { color::TEXT } else { color::TEXT_SECONDARY });
         if quests > 0 {
-            line(71.0, self.t("quest_count").replace("{}", &quests.to_string()), FontId::proportional(11.5), GOLD);
+            line(71.0, self.t("quest_count").replace("{}", &quests.to_string()), theme::small(), color::TEXT);
         }
         if missing > 0 {
             line(
-                84.0,
+                85.0,
                 self.t(if self.stash.is_empty() { "bring_count" } else { "missing_count" }).replace("{}", &missing.to_string()),
-                FontId::proportional(10.5),
-                MUTED,
+                theme::small(),
+                color::TEXT_SECONDARY,
             );
         }
         r.on_hover_cursor(egui::CursorIcon::PointingHand)

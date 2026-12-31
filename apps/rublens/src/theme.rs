@@ -30,6 +30,52 @@ pub mod data {
         [Color32::from_rgb(0x33, 0x8C, 0xED), Color32::from_rgb(0xE7, 0x66, 0x24), Color32::from_rgb(0x00, 0xA8, 0x88)];
     pub const NEUTRAL: Color32 = Color32::from_rgb(0x9A, 0x9C, 0x96);
     pub const BACKGROUND: Color32 = Color32::from_rgba_unmultiplied_const(0x9A, 0x9C, 0x96, 64);
+
+    pub const MATES: [Color32; 10] = [
+        Color32::from_rgb(0x4F, 0xC3, 0xF7),
+        Color32::from_rgb(0xFF, 0x8A, 0x65),
+        Color32::from_rgb(0x81, 0xD9, 0x84),
+        Color32::from_rgb(0xF0, 0x7A, 0xC8),
+        Color32::from_rgb(0xB3, 0x9D, 0xFF),
+        Color32::from_rgb(0x4D, 0xD0, 0xC1),
+        Color32::from_rgb(0xFF, 0x70, 0x70),
+        Color32::from_rgb(0xC6, 0xE0, 0x5A),
+        Color32::from_rgb(0x90, 0xA8, 0xFF),
+        Color32::from_rgb(0xF5, 0xB0, 0xB0),
+    ];
+
+    pub const QUEST: Color32 = Color32::from_rgb(0xF4, 0xF4, 0xF5);
+
+    pub mod shape {
+        use super::Color32;
+
+        pub const PMC: Color32 = Color32::from_rgb(0x5A, 0xCB, 0x7C);
+        pub const SCAV: Color32 = Color32::from_rgb(0x6C, 0xA8, 0xE8);
+        pub const TRANSIT: Color32 = Color32::from_rgb(0xE8, 0x92, 0x3C);
+        pub const DANGER: Color32 = Color32::from_rgb(0xF0, 0x55, 0x55);
+        pub const LOCK: Color32 = Color32::from_rgb(0xE8, 0xC0, 0x90);
+        pub const SWITCH: Color32 = Color32::from_rgb(0xC0, 0x8C, 0xF5);
+        pub const BTR: Color32 = Color32::from_rgb(0xDA, 0xD7, 0xCF);
+        pub const CONTAINER: Color32 = Color32::from_rgb(0xB8, 0xB0, 0xA0);
+    }
+
+    pub mod pin {
+        use super::Color32;
+
+        pub const EXTRACT_PMC: Color32 = Color32::from_rgb(0x2B, 0xA8, 0x6A);
+        pub const EXTRACT_SCAV: Color32 = Color32::from_rgb(0x3C, 0x9A, 0xDD);
+        pub const EXTRACT_SHARED: Color32 = Color32::from_rgb(0x40, 0xB5, 0xBF);
+        pub const TRANSIT: Color32 = Color32::from_rgb(0xCF, 0x59, 0x59);
+        pub const SPAWN_PMC: Color32 = Color32::from_rgb(0x22, 0x80, 0xC3);
+        pub const SPAWN_SCAV: Color32 = Color32::from_rgb(0x6B, 0x7F, 0x8E);
+        pub const BOSS: Color32 = Color32::from_rgb(0xB2, 0x34, 0x34);
+        pub const LOCK: Color32 = Color32::from_rgb(0x9A, 0x74, 0x48);
+        pub const SWITCH: Color32 = Color32::from_rgb(0x9C, 0x5F, 0xC4);
+        pub const HAZARD: Color32 = Color32::from_rgb(0xD0, 0x4A, 0x3A);
+        pub const GUN: Color32 = Color32::from_rgb(0xC8, 0x6A, 0x24);
+        pub const BTR: Color32 = Color32::from_rgb(0x5E, 0x6F, 0x7A);
+        pub const CONTAINER: Color32 = Color32::from_rgb(0x6F, 0x6A, 0x5E);
+    }
 }
 
 pub mod space {
@@ -44,6 +90,7 @@ pub mod size {
     pub const CONTROL: f32 = 28.0;
     pub const ROW: f32 = 32.0;
     pub const ROW_DENSE: f32 = 24.0;
+    pub const BAR: f32 = 32.0;
     pub const TOOLBAR: f32 = 44.0;
     pub const ICON: f32 = 16.0;
     pub const KEYCAP: f32 = 20.0;
@@ -100,6 +147,10 @@ pub fn mono() -> FontId {
 
 pub fn border() -> Stroke {
     Stroke::new(size::BORDER, color::BORDER)
+}
+
+pub fn outline(opacity: f32) -> Color32 {
+    Color32::BLACK.gamma_multiply(opacity)
 }
 
 pub fn shadow() -> egui::Shadow {
@@ -241,6 +292,9 @@ mod tests {
         assert!(contrast(ON_ACCENT, ACCENT) >= 4.5);
         for ink in data::SERIES {
             assert!(contrast(ink, WINDOW) >= 3.0 && contrast(ink, PANEL.blend(SELECTION)) >= 3.0, "{ink:?}");
+        }
+        for ink in data::MATES {
+            assert!(contrast(ink, WINDOW) >= 4.5 && contrast(ink, PANEL) >= 4.5, "{ink:?}");
         }
     }
 

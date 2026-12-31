@@ -1,7 +1,7 @@
 use super::{AmmoApp, Axes, Column, MAX_NAMED, Placed, Round, armor_class, damage, percent, ticks, writes_text};
 use crate::theme::{self, color, data, radius, size, space};
 use crate::ui::{self, Icon, Tone};
-use crate::ui_kit::event_hotkey;
+use crate::window::event_hotkey;
 use eframe::egui::{
     self, Align, Align2, Color32, Layout, Pos2, Rect, Role, Sense, Shape, Stroke, StrokeKind, Ui, UiBuilder, Vec2, WidgetInfo,
 };

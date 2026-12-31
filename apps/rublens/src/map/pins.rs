@@ -6,8 +6,8 @@ use super::icons::{self, Icon};
 use super::load::Loaded;
 use super::paint::{ASIDE, ELSEWHERE, Hit, Name, REACH};
 use super::view::View;
-use crate::ui_kit::GOLD;
-use eframe::egui::{self, Align2, Color32, FontId, Mesh, Painter, Pos2, Rect, Shape, Stroke, StrokeKind, Vec2};
+use crate::theme::{self, color, data, data::pin as ink};
+use eframe::egui::{self, Align2, Color32, FontId, Painter, Pos2, Rect, Shape, Stroke, StrokeKind, Vec2};
 use std::collections::HashSet;
 use ts_map::markers::Task;
 use ts_map::{Layer, Marker, Rule, Vec3};
@@ -36,22 +36,13 @@ const ORDER: [Layer; 13] = [
     Layer::Boss,
     Layer::Quest,
 ];
-const DARK: Color32 = Color32::from_rgb(0x14, 0x17, 0x1A);
-
-/// Color of the extracts of both sides.
-const SHARED: Color32 = Color32::from_rgb(0x40, 0xB5, 0xBF);
-const LIGHT: Color32 = Color32::from_rgb(0xEB, 0xEB, 0xEB);
-/// Icons of the conditions.
-const CONDITION: Color32 = Color32::from_rgb(0xC9, 0x9A, 0x1C);
-
 /// Icon, color, and is it a pin whose point shows the place? The colors are
 /// those of the maps of TarkovTracker.org.
 fn style(layer: Layer, task: Option<Task>) -> (Icon, Color32, bool) {
-    let c = Color32::from_rgb;
     match layer {
-        Layer::ExtractPmc => (Icon::Pmc, c(0x2B, 0xA8, 0x6A), true),
-        Layer::ExtractScav => (Icon::Skull, c(0x3C, 0x9A, 0xDD), true),
-        Layer::Transit => (Icon::Transfer, c(0xCF, 0x59, 0x59), true),
+        Layer::ExtractPmc => (Icon::Pmc, ink::EXTRACT_PMC, true),
+        Layer::ExtractScav => (Icon::Skull, ink::EXTRACT_SCAV, true),
+        Layer::Transit => (Icon::Transfer, ink::TRANSIT, true),
         Layer::Quest => {
             let icon = match task {
                 None | Some(Task::Visit) => Icon::Eye,
@@ -61,23 +52,23 @@ fn style(layer: Layer, task: Option<Task>) -> (Icon, Color32, bool) {
                 Some(Task::Shoot) => Icon::Pistol,
                 Some(Task::Act) => Icon::Press,
             };
-            (icon, c(0xF5, 0x9E, 0x0B), false)
+            (icon, data::QUEST, false)
         }
-        Layer::SpawnPmc => (Icon::Group, c(0x22, 0x80, 0xC3), true),
-        Layer::SpawnScav => (Icon::Skull, c(0x6B, 0x7F, 0x8E), true),
-        Layer::Boss => (Icon::Pirate, c(0xB2, 0x34, 0x34), true),
-        Layer::Lock => (Icon::Key, c(0x9A, 0x74, 0x48), false),
-        Layer::Switch => (Icon::Power, c(0x9C, 0x5F, 0xC4), false),
-        Layer::Hazard => (Icon::Exclamation, c(0xD0, 0x4A, 0x3A), false),
-        Layer::Gun => (Icon::Pistol, c(0xC8, 0x6A, 0x24), false),
-        Layer::Btr => (Icon::Truck, c(0x5E, 0x6F, 0x7A), true),
-        Layer::Container => (Icon::Cube, c(0x6F, 0x6A, 0x5E), false),
+        Layer::SpawnPmc => (Icon::Group, ink::SPAWN_PMC, true),
+        Layer::SpawnScav => (Icon::Skull, ink::SPAWN_SCAV, true),
+        Layer::Boss => (Icon::Pirate, ink::BOSS, true),
+        Layer::Lock => (Icon::Key, ink::LOCK, false),
+        Layer::Switch => (Icon::Power, ink::SWITCH, false),
+        Layer::Hazard => (Icon::Exclamation, ink::HAZARD, false),
+        Layer::Gun => (Icon::Pistol, ink::GUN, false),
+        Layer::Btr => (Icon::Truck, ink::BTR, true),
+        Layer::Container => (Icon::Cube, ink::CONTAINER, false),
     }
 }
 
 /// The same for a marker: an extract of both sides has its own look.
 fn style_of(m: &Marker) -> (Icon, Color32, bool) {
-    if m.shared { (Icon::ExitRun, SHARED, true) } else { style(m.layer, m.task) }
+    if m.shared { (Icon::ExitRun, ink::EXTRACT_SHARED, true) } else { style(m.layer, m.task) }
 }
 
 /// Icon of a condition.
@@ -103,8 +94,8 @@ pub fn rule_icon(rule: &Rule) -> Icon {
 
 /// Icon of a condition on its dark ground.
 pub fn condition(p: &Painter, icon: Icon, at: Pos2, size: f32) {
-    p.circle(at, size * 0.8, Color32::from_black_alpha(217), Stroke::new(1.0, Color32::from_white_alpha(64)));
-    icons::draw(p, icon, at, size, CONDITION);
+    p.circle(at, size * 0.8, color::WINDOW, theme::border());
+    icons::draw(p, icon, at, size, color::TEXT);
 }
 
 /// Do the markers of this layer become a number when they are close?
@@ -123,31 +114,14 @@ pub fn badge_of(p: &Painter, m: &Marker, at: Pos2, r: f32) {
 }
 
 fn disc(p: &Painter, (icon, color, _): (Icon, Color32, bool), at: Pos2, r: f32, opacity: f32, dark: bool) {
-    p.circle(at, r, color.gamma_multiply(opacity), Stroke::new((r * 0.08).max(1.0), Color32::WHITE.gamma_multiply(opacity)));
-    shine(p, at, r, opacity);
+    p.circle(at, r, color.gamma_multiply(opacity), Stroke::new((r * 0.08).max(1.0), edge_of(dark).gamma_multiply(opacity)));
     // Dark on the light color of the quests.
-    let ink = if dark { Color32::from_rgb(10, 10, 11) } else { LIGHT };
+    let ink = if dark { color::ON_ACCENT } else { color::TEXT };
     icons::draw(p, icon, at, r * 1.2, ink.gamma_multiply(opacity));
 }
 
-/// Light from above on a disc, fading toward the bottom.
-fn shine(p: &Painter, at: Pos2, r: f32, opacity: f32) {
-    let source = Vec2::new(0.0, -0.5) * r;
-    let reach = 1.15 * r;
-    let light = |far: f32| Color32::from_white_alpha((140.0 * opacity * (1.0 - far / reach).max(0.0)) as u8);
-    let mut mesh = Mesh::default();
-    mesh.colored_vertex(at + source, light(0.0));
-    const SIDES: u32 = 28;
-    for i in 0..SIDES {
-        let turn = Vec2::angled(i as f32 * std::f32::consts::TAU / SIDES as f32);
-        // Where this direction leaves the disc.
-        let along = source.dot(turn);
-        let rim = 0.94 * r;
-        let far = (-along + (along * along - source.length_sq() + rim * rim).max(0.0).sqrt()).min(reach);
-        mesh.colored_vertex(at + source + turn * far, light(far));
-        mesh.add_triangle(0, 1 + i, 1 + (i + 1) % SIDES);
-    }
-    p.add(Shape::mesh(mesh));
+fn edge_of(light: bool) -> Color32 {
+    if light { color::WINDOW } else { Color32::WHITE }
 }
 
 /// Size of a marker beside the others: smaller when the quest can do
@@ -165,13 +139,12 @@ fn pin(p: &Painter, m: &Marker, at: Pos2, r: f32, opacity: f32) {
     let look = style_of(m);
     let center = head(m.layer, at, r);
     if look.2 {
-        p.add(egui::epaint::EllipseShape::filled(at, Vec2::new(0.5, 0.18) * r, Color32::from_black_alpha((140.0 * opacity) as u8)));
+        p.add(egui::epaint::EllipseShape::filled(at, Vec2::new(0.5, 0.18) * r, theme::outline(0.55 * opacity)));
         // A drop: the disc, and the tip where its sides meet at a right angle.
         let arc = (0..=24).map(|i| center + Vec2::angled((135.0 + 270.0 * i as f32 / 24.0).to_radians()) * r);
         let edge = Stroke::new((r * 0.08).max(1.0), Color32::WHITE.gamma_multiply(opacity));
         p.add(Shape::convex_polygon(arc.chain([at]).collect(), look.1.gamma_multiply(opacity), edge));
-        shine(p, center, r, opacity);
-        icons::draw(p, look.0, center, r * 1.2, LIGHT.gamma_multiply(opacity));
+        icons::draw(p, look.0, center, r * 1.2, color::TEXT.gamma_multiply(opacity));
     } else {
         disc(p, look, center, r, opacity, m.layer == Layer::Quest);
     }
@@ -186,19 +159,19 @@ fn pin(p: &Painter, m: &Marker, at: Pos2, r: f32, opacity: f32) {
         let (size, step) = (r * 0.8, r * 0.9);
         let width = step * asks.len() as f32 + r * 0.35;
         let pill = Rect::from_min_size(center + Vec2::new(r * 0.55, -r * 1.35), Vec2::new(width, r * 1.15));
-        let edge = Stroke::new(1.0, Color32::from_white_alpha((64.0 * opacity) as u8));
-        p.rect(pill, pill.height() / 2.0, Color32::from_black_alpha((217.0 * opacity) as u8), edge, StrokeKind::Outside);
+        let edge = Stroke::new(1.0, color::BORDER.gamma_multiply(opacity));
+        p.rect(pill, pill.height() / 2.0, color::WINDOW.gamma_multiply(0.9 * opacity), edge, StrokeKind::Outside);
         for (i, icon) in asks.into_iter().enumerate() {
             let at = Pos2::new(pill.left() + r * 0.175 + step * (i as f32 + 0.5), pill.center().y);
-            icons::draw(p, icon, at, size, CONDITION.gamma_multiply(opacity));
+            icons::draw(p, icon, at, size, color::TEXT.gamma_multiply(opacity));
         }
     }
 }
 
 /// Number of the markers gathered at `at`.
 fn number(p: &Painter, layer: Layer, count: usize, at: Pos2, r: f32, opacity: f32, lit: bool) {
-    let edge = if lit { Stroke::new(2.0, GOLD) } else { Stroke::new(1.2, style(layer, None).1.gamma_multiply(opacity)) };
-    p.circle(at, r, DARK.gamma_multiply(opacity), edge);
+    let edge = if lit { Stroke::new(2.0, color::ACCENT) } else { Stroke::new(1.2, style(layer, None).1.gamma_multiply(opacity)) };
+    p.circle(at, r, color::PANEL.gamma_multiply(opacity), edge);
     let text = if count > 99 { "99+".to_owned() } else { count.to_string() };
     let size = if text.len() > 2 { r * 0.85 } else { r * 1.15 };
     p.text(at, Align2::CENTER_CENTER, text, FontId::proportional(size), Color32::WHITE.gamma_multiply(opacity));
@@ -301,7 +274,7 @@ fn ground(p: &Painter, corners: &[Pos2], color: Color32) {
 /// Name in a dark frame of the color of its marker.
 pub fn label(p: &Painter, rect: Rect, text: &str, size: f32, color: Color32, opacity: f32) {
     let edge = Stroke::new(1.0, color.gamma_multiply(opacity));
-    p.rect(rect, rect.height() / 2.0, DARK.gamma_multiply(0.92 * opacity), edge, StrokeKind::Inside);
+    p.rect(rect, rect.height() / 2.0, color::PANEL.gamma_multiply(0.92 * opacity), edge, StrokeKind::Inside);
     p.text(rect.center(), Align2::CENTER_CENTER, text, FontId::proportional(size), Color32::WHITE.gamma_multiply(opacity));
 }
 
@@ -413,7 +386,8 @@ impl MapApp {
             let line: Vec<Pos2> = corners.iter().map(|c| on_screen(*c)).collect();
             if Rect::from_points(&line).intersects(screen) {
                 let color = style_of(m).1;
-                ground(p, &line, color.gamma_multiply(0.22 * opacity(m)));
+                let fill = if m.layer == Layer::Quest { 0.08 } else { 0.22 };
+                ground(p, &line, color.gamma_multiply(fill * opacity(m)));
                 let width = if brought_out(m) { 2.5 } else { 1.5 };
                 p.add(Shape::closed_line(line, Stroke::new(width, color.gamma_multiply(0.85 * opacity(m)))));
             }
@@ -453,11 +427,6 @@ impl MapApp {
         }
         hit.map(|(_, h)| h)
     }
-}
-
-/// Color of a marker in a text on a dark ground.
-pub fn accent(m: &Marker) -> Color32 {
-    style_of(m).1.lerp_to_gamma(Color32::WHITE, 0.25)
 }
 
 #[cfg(test)]

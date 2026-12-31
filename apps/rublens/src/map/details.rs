@@ -3,12 +3,14 @@
 use super::icons::Icon;
 use super::pins::rule_icon;
 use super::{MapApp, Panel, has_keyboard};
-use crate::map::paint::MUTED;
-use crate::ui_kit::GOLD;
+use crate::theme::{self, color, size, space};
+use crate::ui::{self, Row, Tone};
 use eframe::egui::{self, Rect, RichText, Vec2};
 use ts_core::GameMode;
 use ts_map::markers::{Quest, QuestState};
 use ts_map::{Layer, Marker, Rule};
+
+const INDENT: f32 = 32.0;
 
 /// Is a quest on the map? A choice made by hand wins over the tracker, until
 /// the quest is over: what is over is only shown for the time of the window
@@ -218,39 +220,38 @@ impl MapApp {
     pub(super) fn quests_panel(&mut self, ui: &mut egui::Ui, body: Rect) {
         let (mut hovered, mut clicked, mut goal, mut ticked) = (None, None, None, None);
         let mut search = std::mem::take(&mut self.quest_search);
-        let mut typing = false;
+        let (mut typing, mut emptied) = (false, false);
         let list = self.map.as_ref().map_or(&[][..], |m| &m.quests);
         Self::panel(ui, body, |ui| {
-            let field = egui::TextEdit::singleline(&mut search).hint_text(self.t("quest_search")).desired_width(f32::INFINITY);
+            let field = ui::field(&mut search).hint_text(self.t("quest_search")).desired_width(f32::INFINITY);
             typing = has_keyboard(&ui.add(field));
             let words = ts_core::text::normalize(&search);
-            ui.add_space(2.0);
             let hint = if self.source.progress.is_none() { "quests_need_token" } else { "quests_hint" };
-            ui.label(RichText::new(self.t(hint)).color(MUTED).size(11.5));
+            ui::caption(ui, self.t(hint));
             let (mine, others): (Vec<&Quest>, Vec<&Quest>) =
                 list.iter().filter(|q| matches(q, &words)).partition(|q| q.state == QuestState::Open && q.is_left(&self.counts));
             if mine.is_empty() && others.is_empty() {
-                ui.add_space(6.0);
-                ui.label(RichText::new(self.t(if words.is_empty() { "no_quest" } else { "quest_not_found" })).color(MUTED).size(12.0));
+                let (text, clear) = if words.is_empty() { ("no_quest", None) } else { ("quest_not_found", Some(self.t("quest_clear"))) };
+                emptied = ui::placeholder(ui, Tone::Neutral, self.t(text), clear);
             }
             let other_title = if self.source.progress.is_none() { "quests_all" } else { "quests_other" };
             for (title, part) in [("quests_mine", mine), (other_title, others)] {
                 if part.is_empty() {
                     continue;
                 }
-                ui.add_space(8.0);
-                ui.label(RichText::new(format!("{} ({})", self.t(title), part.len())).color(GOLD).font(crate::ui_kit::display(13.5)));
+                ui.add_space(space::S);
+                ui.label(RichText::new(format!("{} ({})", self.t(title), part.len())).font(theme::strong()));
+                ui.spacing_mut().item_spacing.y = 0.0;
+                ui.spacing_mut().interact_size.y = size::ROW;
                 for q in part {
-                    ui.add_space(3.0);
                     let chosen = self.quest_chosen.as_deref() == Some(&q.id);
                     let mut on = self.quests_on.contains(&q.id);
                     ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 4.0;
-                        if ui.checkbox(&mut on, "").on_hover_text(self.t("quest_tick")).changed() {
+                        ui.spacing_mut().item_spacing.x = space::XS;
+                        if ui::checkbox(ui, &mut on, "").on_hover_text(self.t("quest_tick")).changed() {
                             ticked = Some((q.id.clone(), on));
                         }
-                        let name = RichText::new(&q.name).strong();
-                        let row = ui.add(egui::Button::selectable(chosen, if chosen { name.color(GOLD) } else { name }).wrap());
+                        let row = ui.add(Row::new(&q.name, chosen));
                         if row.hovered() {
                             hovered = Some(q.id.clone());
                         }
@@ -259,7 +260,10 @@ impl MapApp {
                         }
                     });
                     if let Some(note) = self.quest_note(q) {
-                        ui.label(RichText::new(note).color(MUTED).size(11.0));
+                        ui.horizontal(|ui| {
+                            ui.add_space(INDENT);
+                            ui.add(egui::Label::new(RichText::new(note).font(theme::small()).color(color::TEXT_SECONDARY)).wrap());
+                        });
                     }
                     // The others would push the rest of the list far away.
                     if !chosen {
@@ -267,9 +271,9 @@ impl MapApp {
                     }
                     for g in &q.goals {
                         let text = if g.text.is_empty() { self.layer_name(Layer::Quest) } else { &g.text };
-                        let text = RichText::new(self.goal_text(text, g.optional)).color(MUTED).size(11.5);
+                        let text = RichText::new(self.goal_text(text, g.optional)).font(theme::small()).color(color::TEXT_SECONDARY);
                         let text = if !q.is_over() && g.is_done(&self.counts) { text.strikethrough() } else { text };
-                        let row = ui.add(egui::Button::new(text).frame(false).wrap());
+                        let row = ui::text_row(ui, text, INDENT);
                         if row.hovered() {
                             hovered = Some(q.id.clone());
                         }
@@ -292,6 +296,9 @@ impl MapApp {
             (None, Some((id, places))) => Some((Some(id), places.first().copied(), places)),
             (None, None) => None,
         };
+        if emptied {
+            search.clear();
+        }
         self.quest_search = search;
         self.typing |= typing;
         if hovered.is_some() || self.hover_from_panel {

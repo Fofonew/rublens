@@ -5,7 +5,7 @@ pub mod gallery;
 mod icon;
 mod number;
 
-pub use icon::Icon;
+pub use icon::{Icon, paint as paint_icon};
 pub use number::{Slider, number};
 
 use crate::theme::{self, color, motion, radius, size, space};
@@ -64,6 +64,7 @@ pub enum Kind {
 }
 
 pub struct Button<'a> {
+    width: Option<f32>,
     text: &'a str,
     kind: Kind,
     icon: Option<Icon>,
@@ -71,7 +72,11 @@ pub struct Button<'a> {
 
 impl<'a> Button<'a> {
     pub fn new(text: &'a str) -> Self {
-        Button { text, kind: Kind::Secondary, icon: None }
+        Button { width: None, text, kind: Kind::Secondary, icon: None }
+    }
+
+    pub fn width(self, width: f32) -> Self {
+        Button { width: Some(width), ..self }
     }
 
     pub fn kind(self, kind: Kind) -> Self {
@@ -88,9 +93,10 @@ impl Widget for Button<'_> {
         let kind = if self.kind == Kind::Primary && !ui.is_enabled() { Kind::Secondary } else { self.kind };
         let font = if kind == Kind::Primary { theme::strong() } else { theme::body() };
         let icon = self.icon.map_or(0.0, |_| size::ICON + space::XS);
-        let galley = line_of(ui, self.text, font, f32::INFINITY);
+        let room = self.width.map_or(f32::INFINITY, |w| w - icon - 2.0 * space::XS);
+        let galley = line_of(ui, self.text, font, room);
         let content = icon + galley.size().x;
-        let width = content + 2.0 * space::M;
+        let width = self.width.unwrap_or(content + 2.0 * space::M);
         let (rect, r) = ui.allocate_exact_size(Vec2::new(width, size::CONTROL), Sense::click());
         r.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), self.text));
         let look = Look::of(ui, &r);
@@ -118,13 +124,59 @@ pub fn button(ui: &mut Ui, text: &str) -> Response {
 
 pub fn icon_button(ui: &mut Ui, icon: Icon, name: &str) -> Response {
     let (rect, r) = ui.allocate_exact_size(Vec2::splat(size::CONTROL), Sense::click());
+    icon_face(ui, rect, r, icon, false, name)
+}
+
+pub fn icon_at(ui: &mut Ui, rect: Rect, id: egui::Id, icon: Icon, on: bool, name: &str) -> Response {
+    let r = ui.interact(rect, id, Sense::click());
+    icon_face(ui, rect, r, icon, on, name)
+}
+
+fn icon_face(ui: &Ui, rect: Rect, r: Response, icon: Icon, on: bool, name: &str) -> Response {
     r.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), name));
     let look = Look::of(ui, &r);
     ui.painter().rect_filled(rect, radius::CONTROL, surface(ui, &r, look, Color32::TRANSPARENT));
-    let ink = if look.hovered || look.focused { color::TEXT } else { color::TEXT_SECONDARY };
+    let ink = match (on, look.hovered || look.focused) {
+        (true, _) => color::ACCENT,
+        (false, true) => color::TEXT,
+        (false, false) => color::TEXT_SECONDARY,
+    };
     icon::paint(ui.painter(), icon, rect.center(), ink);
     focus_ring(ui, rect, radius::CONTROL, look);
     tip(r, name)
+}
+
+pub fn disclosure(ui: &mut Ui, text: &str, open: bool, about: &str) -> Response {
+    let around = size::ICON + space::XS + 2.0 * space::S;
+    let galley = line_of(ui, text, theme::strong(), (ui.available_width() - around).max(0.0));
+    let (rect, r) = ui.allocate_exact_size(Vec2::new(galley.size().x + around, ui.spacing().interact_size.y), Sense::click());
+    r.widget_info(|| WidgetInfo::selected(Role::Button, ui.is_enabled(), open, text));
+    row_ground(ui, rect, &r, false);
+    paint_line(ui, galley, Pos2::new(rect.left() + space::S, rect.center().y), color::TEXT);
+    let at = Pos2::new(rect.right() - space::S - size::ICON / 2.0, rect.center().y);
+    icon::paint(ui.painter(), if open { Icon::ChevronUp } else { Icon::ChevronDown }, at, color::TEXT_SECONDARY);
+    tip(r, about)
+}
+
+pub fn text_row(ui: &mut Ui, text: RichText, indent: f32) -> Response {
+    let width = ui.available_width();
+    let text = egui::WidgetText::from(text);
+    let room = width - indent - space::S;
+    let galley = text.into_galley(ui, Some(egui::TextWrapMode::Wrap), room, theme::small());
+    let (rect, r) = ui.allocate_exact_size(Vec2::new(width, galley.size().y + space::S), Sense::click());
+    r.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), galley.text()));
+    row_ground(ui, rect, &r, false);
+    paint_line(ui, galley.clone(), Pos2::new(rect.left() + indent, rect.center().y), color::TEXT_SECONDARY);
+    r
+}
+
+pub fn mark(ui: &mut Ui, tone: Tone, text: &str) -> Response {
+    let (rect, r) = ui.allocate_exact_size(Vec2::splat(size::ICON), Sense::hover());
+    if let Some(shape) = tone.icon() {
+        icon::paint(ui.painter(), shape, rect.center(), tone.color());
+    }
+    r.widget_info(|| WidgetInfo::labeled(Role::Image, true, text));
+    r.on_hover_text(text)
 }
 
 pub fn tip(r: Response, text: &str) -> Response {
@@ -165,7 +217,7 @@ fn toggle(ui: &mut Ui, on: &mut bool, text: &str, shape: Toggle) -> Response {
     let room = ui.available_width() - mark.x - gap;
     let width = if room < size::LABEL { f32::INFINITY } else { room };
     let galley = ui.painter().layout(text.to_owned(), theme::body(), Color32::PLACEHOLDER, width);
-    let wanted = Vec2::new(mark.x + gap + galley.size().x, galley.size().y.max(size::CONTROL));
+    let wanted = Vec2::new(mark.x + gap + galley.size().x, galley.size().y.max(ui.spacing().interact_size.y));
     let (rect, mut r) = ui.allocate_exact_size(wanted, Sense::click());
     if r.clicked() {
         *on = !*on;
@@ -286,24 +338,27 @@ pub fn tabs<T: Copy + PartialEq>(ui: &mut Ui, value: &mut T, items: &[(T, &str)]
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
         for (item, text) in items {
-            let selected = item == value;
-            let galley = line_of(ui, text, theme::body(), f32::INFINITY);
-            let (rect, r) = ui.allocate_exact_size(Vec2::new(galley.size().x + 2.0 * space::M, size::ROW), Sense::click());
-            r.widget_info(|| WidgetInfo::selected(Role::Tab, ui.is_enabled(), selected, text));
-            let look = Look::of(ui, &r);
-            ui.painter().rect_filled(rect, radius::CONTROL, surface(ui, &r, look, Color32::TRANSPARENT));
-            if selected {
-                let line = Rect::from_min_max(Pos2::new(rect.left() + space::M, rect.bottom() - size::MARK), rect.max - Vec2::X * space::M);
-                ui.painter().rect_filled(line, 0.0, color::ACCENT);
-            }
-            let ink = if selected || look.hovered || look.focused { color::TEXT } else { color::TEXT_SECONDARY };
-            paint_line(ui, galley, Pos2::new(rect.left() + space::M, rect.center().y), ink);
-            focus_ring(ui, rect.shrink(size::MARK), radius::CONTROL, look);
-            if r.clicked() {
+            if tab(ui, item == value, text, space::M).clicked() {
                 *value = *item;
             }
         }
     });
+}
+
+pub fn tab(ui: &mut Ui, selected: bool, text: &str, margin: f32) -> Response {
+    let galley = line_of(ui, text, theme::body(), f32::INFINITY);
+    let (rect, r) = ui.allocate_exact_size(Vec2::new(galley.size().x + 2.0 * margin, size::ROW), Sense::click());
+    r.widget_info(|| WidgetInfo::selected(Role::Tab, ui.is_enabled(), selected, text));
+    let look = Look::of(ui, &r);
+    ui.painter().rect_filled(rect, radius::CONTROL, surface(ui, &r, look, Color32::TRANSPARENT));
+    if selected {
+        let line = Rect::from_min_max(Pos2::new(rect.left() + margin, rect.bottom() - size::MARK), rect.max - Vec2::X * margin);
+        ui.painter().rect_filled(line, 0.0, color::ACCENT);
+    }
+    let ink = if selected || look.hovered || look.focused { color::TEXT } else { color::TEXT_SECONDARY };
+    paint_line(ui, galley, Pos2::new(rect.left() + margin, rect.center().y), ink);
+    focus_ring(ui, rect.shrink(size::MARK), radius::CONTROL, look);
+    r
 }
 
 pub fn focus_mark(ui: &Ui, rect: Rect, r: &Response) {
@@ -328,11 +383,12 @@ pub struct Row<'a> {
     value: Option<&'a str>,
     selected: bool,
     role: Role,
+    height: f32,
 }
 
 impl<'a> Row<'a> {
     pub fn new(text: &'a str, selected: bool) -> Self {
-        Row { text, icon: None, value: None, selected, role: Role::Button }
+        Row { text, icon: None, value: None, selected, role: Role::Button, height: size::ROW }
     }
 
     pub fn icon(self, icon: Icon) -> Self {
@@ -346,6 +402,10 @@ impl<'a> Row<'a> {
     pub fn role(self, role: Role) -> Self {
         Row { role, ..self }
     }
+
+    pub fn dense(self) -> Self {
+        Row { height: size::ROW_DENSE, ..self }
+    }
 }
 
 impl Widget for Row<'_> {
@@ -358,7 +418,7 @@ impl Widget for Row<'_> {
         let room = if extend { f32::INFINITY } else { (ui.available_width() - around).max(0.0) };
         let galley = line_of(ui, self.text, theme::body(), room);
         let width = ui.available_width().max(galley.size().x + around);
-        let (rect, r) = ui.allocate_exact_size(Vec2::new(width, size::ROW), Sense::click());
+        let (rect, r) = ui.allocate_exact_size(Vec2::new(width, self.height), Sense::click());
         r.widget_info(|| WidgetInfo::selected(self.role, ui.is_enabled(), self.selected, self.text));
         row_ground(ui, rect, &r, self.selected);
         let mut x = rect.left() + space::M;
@@ -367,12 +427,13 @@ impl Widget for Row<'_> {
             icon::paint(ui.painter(), shape, Pos2::new(x + size::ICON / 2.0, rect.center().y), ink);
             x += icon;
         }
+        let cut = galley.elided;
         paint_line(ui, galley, Pos2::new(x, rect.center().y), color::TEXT);
         if let Some(value) = value {
             let left = rect.right() - space::M - value.size().x;
             paint_line(ui, value, Pos2::new(left, rect.center().y), color::TEXT_SECONDARY);
         }
-        r
+        if cut { tip(r, self.text) } else { r }
     }
 }
 

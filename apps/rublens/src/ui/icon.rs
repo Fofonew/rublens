@@ -21,11 +21,15 @@ pub enum Icon {
     Plus,
     Refresh,
     External,
+    ChevronUp,
+    ChevronRight,
+    Minus,
+    Pin,
 }
 
 impl Icon {
     #[cfg(any(debug_assertions, test))]
-    pub const ALL: [Icon; 18] = [
+    pub const ALL: [Icon; 22] = [
         Icon::Person,
         Icon::Target,
         Icon::Card,
@@ -44,6 +48,10 @@ impl Icon {
         Icon::Plus,
         Icon::Refresh,
         Icon::External,
+        Icon::ChevronUp,
+        Icon::ChevronRight,
+        Icon::Minus,
+        Icon::Pin,
     ];
 }
 
@@ -111,6 +119,14 @@ fn parts(icon: Icon) -> &'static [Part] {
         Icon::Check => &[Line(&[(3.25, 8.5), (6.5, 11.75), (12.75, 4.75)])],
         Icon::Close => &[Line(&[(4.0, 4.0), (12.0, 12.0)]), Line(&[(12.0, 4.0), (4.0, 12.0)])],
         Icon::ChevronDown => &[Line(&[(4.5, 6.5), (8.0, 10.0), (11.5, 6.5)])],
+        Icon::ChevronUp => &[Line(&[(4.5, 9.5), (8.0, 6.0), (11.5, 9.5)])],
+        Icon::ChevronRight => &[Line(&[(6.5, 4.5), (10.0, 8.0), (6.5, 11.5)])],
+        Icon::Minus => &[Line(&[(3.5, 8.0), (12.5, 8.0)])],
+        Icon::Pin => &[
+            Line(&[(5.0, 2.5), (11.0, 2.5)]),
+            Line(&[(6.0, 2.5), (6.0, 7.0), (3.75, 9.5), (12.25, 9.5), (10.0, 7.0), (10.0, 2.5)]),
+            Line(&[(8.0, 9.5), (8.0, 14.0)]),
+        ],
         Icon::Plus => &[Line(&[(8.0, 3.5), (8.0, 12.5)]), Line(&[(3.5, 8.0), (12.5, 8.0)])],
         Icon::Refresh => &[
             Line(&[
