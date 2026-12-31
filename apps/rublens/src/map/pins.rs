@@ -121,7 +121,7 @@ fn disc(p: &Painter, (icon, color, _): (Icon, Color32, bool), at: Pos2, r: f32, 
 }
 
 fn edge_of(light: bool) -> Color32 {
-    if light { color::WINDOW } else { Color32::WHITE }
+    if light { color::WINDOW } else { color::TEXT }
 }
 
 /// Size of a marker beside the others: smaller when the quest can do
@@ -142,7 +142,7 @@ fn pin(p: &Painter, m: &Marker, at: Pos2, r: f32, opacity: f32) {
         p.add(egui::epaint::EllipseShape::filled(at, Vec2::new(0.5, 0.18) * r, theme::outline(0.55 * opacity)));
         // A drop: the disc, and the tip where its sides meet at a right angle.
         let arc = (0..=24).map(|i| center + Vec2::angled((135.0 + 270.0 * i as f32 / 24.0).to_radians()) * r);
-        let edge = Stroke::new((r * 0.08).max(1.0), Color32::WHITE.gamma_multiply(opacity));
+        let edge = Stroke::new((r * 0.08).max(1.0), color::TEXT.gamma_multiply(opacity));
         p.add(Shape::convex_polygon(arc.chain([at]).collect(), look.1.gamma_multiply(opacity), edge));
         icons::draw(p, look.0, center, r * 1.2, color::TEXT.gamma_multiply(opacity));
     } else {
@@ -174,7 +174,7 @@ fn number(p: &Painter, layer: Layer, count: usize, at: Pos2, r: f32, opacity: f3
     p.circle(at, r, color::PANEL.gamma_multiply(opacity), edge);
     let text = if count > 99 { "99+".to_owned() } else { count.to_string() };
     let size = if text.len() > 2 { r * 0.85 } else { r * 1.15 };
-    p.text(at, Align2::CENTER_CENTER, text, FontId::proportional(size), Color32::WHITE.gamma_multiply(opacity));
+    p.text(at, Align2::CENTER_CENTER, text, FontId::proportional(size), color::TEXT.gamma_multiply(opacity));
 }
 
 /// Spawn points another one stands for: the closest to the middle of a group
@@ -275,7 +275,7 @@ fn ground(p: &Painter, corners: &[Pos2], color: Color32) {
 pub fn label(p: &Painter, rect: Rect, text: &str, size: f32, color: Color32, opacity: f32) {
     let edge = Stroke::new(1.0, color.gamma_multiply(opacity));
     p.rect(rect, rect.height() / 2.0, color::PANEL.gamma_multiply(0.92 * opacity), edge, StrokeKind::Inside);
-    p.text(rect.center(), Align2::CENTER_CENTER, text, FontId::proportional(size), Color32::WHITE.gamma_multiply(opacity));
+    p.text(rect.center(), Align2::CENTER_CENTER, text, FontId::proportional(size), color::TEXT.gamma_multiply(opacity));
 }
 
 impl MapApp {
@@ -341,7 +341,7 @@ impl MapApp {
     pub(super) fn name_pointed(&self, p: &Painter, m: &Marker, at: Pos2) {
         let name = if m.name.is_empty() { self.layer_name(m.layer) } else { &m.name };
         let size = 12.0 * self.settings.marker_size;
-        let text = p.layout_no_wrap(name.to_owned(), FontId::proportional(size), Color32::WHITE).size();
+        let text = p.layout_no_wrap(name.to_owned(), FontId::proportional(size), color::TEXT).size();
         let below = if style(m.layer, None).2 { 3.0 } else { RADIUS * self.settings.marker_size + 2.0 };
         let rect = Align2::CENTER_TOP.anchor_size(at + Vec2::new(0.0, below), text + Vec2::new(12.0, 3.0));
         label(p, rect, name, size, style_of(m).1, 1.0);

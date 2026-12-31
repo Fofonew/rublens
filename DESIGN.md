@@ -29,7 +29,11 @@ Near-black native desktop interface: compact, keyboard first, thin borders, cont
 
 The accent is for the selected item, what is turned on, the keyboard focus, the value being set, and one main button per screen. Nothing else.
 
-Data keeps a palette of its own (map markers, mates, chart series, extracts), in the same module. It never uses the accent.
+Data keeps a palette of its own (map markers, mates, chart series, extracts), in the same module (`theme::data`). Only the player uses the accent: their position, their path and the place they show.
+
+- Chart series: `#338CED` circle, `#E76624` diamond, `#00A888` triangle. The shape tells them apart without the color.
+- Quests on the map are white, so that they are not mistaken for the player or for what is selected.
+- The overlay over the game (`crates/ts-overlay/src/style.rs`) has the same colors; a test compares them. Its font, size and opacity are settings of the player.
 
 ### Type
 
@@ -55,8 +59,8 @@ Both fonts are embedded, with their license (SIL Open Font License 1.1) in `apps
 
 Two exceptions, for windows used over the game:
 
-- ammo chart: rows of 24 px, so that every caliber shows without scrolling;
-- raid map: a 32 px bar and no status bar, as the window goes down to 420 × 260.
+- ammo chart: rows of 24 px at most, so that every caliber shows without scrolling;
+- raid map: a 32 px bar, rows of 24 px for the layers and the floors, and no status bar, as the window goes down to 420 × 260.
 
 ### States
 
